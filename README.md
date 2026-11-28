@@ -11,9 +11,8 @@ know the names of your apps.
 
 ![Bunix at the shell](doc/readme-shell.png)
 
-Type
-`help` to see what the shell knows, or `tutorial` for a guided walk through the
-system.
+At `ush>` you can start working right away. Type `help` to see what the shell
+knows, or `tutorial` for a guided walk through the system.
 
 ![Bunix desktop](doc/readme-desktop.png)
 
