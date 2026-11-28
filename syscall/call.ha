@@ -41,6 +41,7 @@ export def SURFACE_RELEASE: u64 = 30;
 export def WAIT: u64 = 31;
 export def BELL: u64 = 32;
 export def SESSIONS: u64 = 33;
+export def SAMEFILE: u64 = 34;
 
 // A program cannot stop the machine by accident. The two diagnostic calls
 // need a word in the register as well as the call number.
@@ -360,6 +361,11 @@ fn handle(regs: *architecture::registers) uintptr = {
 		return regs: uintptr;
 	case READDIR =>
 		regs.rax = readdirpath(regs);
+		return regs: uintptr;
+	case SAMEFILE =>
+		const a = asstr(regs.rdi: uintptr, regs.rsi: size);
+		const b = asstr(regs.rdx: uintptr, regs.rcx: size);
+		regs.rax = if (fs::samefile(a, b)) 1 else 0;
 		return regs: uintptr;
 	case STAT =>
 		regs.rax = statpath(regs);

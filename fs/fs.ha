@@ -2228,6 +2228,11 @@ fn lookup_abs(path: []u8) size = {
 
 // Moves the process into a directory. The path is taken as it is written, so
 // a relative one is from where the process already is.
+export fn samefile(a: str, b: str) bool = {
+	const id = lookup(*(&a: *[]u8));
+	return id != NOCHILD && id == lookup(*(&b: *[]u8));
+};
+
 export fn chdir(path: str) bool = {
 	const id = lookup(*(&path: *[]u8));
 	if (id == NOCHILD || !nodes[id].isdir) {

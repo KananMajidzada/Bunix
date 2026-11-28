@@ -12,29 +12,34 @@ export @symbol("main") fn main() void = {
 		rt::println("usage: cksum <path>");
 		return;
 	};
-	const path = words[0];
-	const window = rt::page_alloc(16);
-	if (window == 0) {
-		rt::println("cksum: out of memory");
+	const word = words[0];
+	const path = *(&word: *str);
+	if (!rt::exists(path) || rt::isdir(path)) {
+		rt::println("cksum: cannot read file");
 		return;
 	};
-	const buf = (window: *[65536]u8)[..];
-	const flen = rt::readfile(*(&path: *str), buf);
-	if (flen == 0) {
-		rt::print("cksum: cannot read ");
-		rt::println(*(&path: *str));
-		return;
-	};
+	let buf: [4096]u8 = [0...];
+	let off: u64 = 0;
 	let sum: u64 = 0;
-	for (let i = 0z; i < flen; i += 1) {
-		// The sum is rotated a little as it goes, so that the order of
-		// the bytes matters.
-		sum = ((sum << 1) | (sum >> 15)) & 0xFFFF;
-		sum = (sum + (buf[i]: u64)) & 0xFFFF;
+	const expected = rt::filesize(path);
+	for (true) {
+		const got = rt::readat(path, off, buf[..]);
+		if (got == 0) {
+			break;
+		};
+		for (let i = 0z; i < got; i += 1) {
+			sum = ((sum << 1) | (sum >> 15)) & 0xFFFF;
+			sum = (sum + (buf[i]: u64)) & 0xFFFF;
+		};
+		off += got: u64;
+	};
+	if (expected != 0 && off != expected) {
+		rt::println("cksum: incomplete read");
+		return;
 	};
 	rt::printnum(sum);
 	rt::print(" ");
-	rt::printnum(flen: u64);
+	rt::printnum(off);
 	rt::print(" ");
-	rt::println(*(&path: *str));
+	rt::println(path);
 };

@@ -1,6 +1,12 @@
 use lib;
 use rt;
 
+type slicehdr = struct {
+	data: uintptr,
+	length: size,
+	capacity: size,
+};
+
 // Moves a file. The new name may be another name in the same directory, or
 // a path in another one. A move is a copy and then a removal, since the
 // filesystem has no way to rename a thing in one step.
@@ -20,24 +26,37 @@ export @symbol("main") fn main() void = {
 		rt::println(*(&from: *str));
 		return;
 	};
-	const window = rt::page_alloc(16);
+	const src = *(&from: *str);
+	const dst = *(&to: *str);
+	if (rt::samefile(src, dst)) {
+		return;
+	};
+	if (rt::isdir(src) || rt::isdir(dst)) {
+		rt::println("mv: expected regular files");
+		return;
+	};
+	const expected = rt::filesize(src): size;
+	const cap = if (expected == 0) 1z else expected;
+	const window = rt::page_alloc(((cap - 1) / 4096 + 1): u64);
 	if (window == 0) {
 		rt::println("mv: out of memory");
 		return;
 	};
-	const buf = (window: *[65536]u8)[..];
-	const flen = rt::readfile(*(&from: *str), buf);
-	if (flen == 0) {
+	const h = slicehdr { data = window, length = cap, capacity = cap };
+	const buf = *(&h: *[]u8);
+	const flen = rt::readfile(src, buf);
+	if (flen != expected) {
 		rt::print("mv: cannot read ");
 		rt::println(*(&from: *str));
 		return;
 	};
 	// The file is written where it is going, and the old one goes away.
-	if (!rt::exists(*(&to: *str))) {
-		_ = rt::create(*(&to: *str));
+	if (!rt::exists(dst) && !rt::create(dst)) {
+		rt::println("mv: cannot create destination");
+		return;
 	};
-	const wrote = rt::writefile(*(&to: *str), buf[..flen]);
-	if (wrote != flen) {
+	const wrote = rt::writefile(dst, buf[..flen]);
+	if (wrote != flen || rt::filesize(dst) != (flen: u64)) {
 		rt::print("mv: cannot write ");
 		rt::println(*(&to: *str));
 		return;

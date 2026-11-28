@@ -178,6 +178,14 @@ fn stat_of(path: str, bytes: *u64, kind: *u32) bool = {
 // Whether a path names something that is there. The size syscall answers
 // without moving any bytes, which a one-byte read could not: it cannot tell an
 // empty file from a name that is not there.
+@symbol("rt.sys_samefile") fn sys_samefile(a: uintptr, an: size, b: uintptr, bn: size) u64;
+
+export fn samefile(a: str, b: str) bool = {
+	const x = *(&a: *shdr);
+	const y = *(&b: *shdr);
+	return sys_samefile(x.data, x.length, y.data, y.length) != 0;
+};
+
 export fn exists(path: str) bool = {
 	let n: u64 = 0;
 	let k: u32 = 0;

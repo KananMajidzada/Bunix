@@ -3,8 +3,6 @@ use rt;
 
 const N_FLAG: str = "-n";
 
-def MAXLINES: size = 1024;
-
 // Prints the last lines of a file. By default ten of them.
 export @symbol("main") fn main() void = {
 	const a = rt::arg();
@@ -48,48 +46,57 @@ export @symbol("main") fn main() void = {
 		rt::println("usage: tail [-n count] <path>");
 		return;
 	};
-	const window = rt::page_alloc(16);
-	if (window == 0) {
-		rt::println("tail: out of memory");
+	const src = *(&path: *str);
+	if (!rt::exists(src) || rt::isdir(src)) {
+		rt::println("tail: cannot read file");
 		return;
 	};
-	const buf = (window: *[65536]u8)[..];
-	const flen = rt::readfile(*(&path: *str), buf);
-	if (flen == 0) {
-		rt::print("tail: cannot read ");
-		rt::println(*(&path: *str));
+	if (count == 0) {
 		return;
 	};
-	// The lines are kept in a ring, so only the last few are held and the
-	// rest of the file can be read in one go.
-	let rstart: [MAXLINES]size = [0...];
-	let rlen: [MAXLINES]size = [0...];
-	let rpos = 0z;
-	let rn = 0z;
-	let cap = if (count < (MAXLINES: u64)) (count: size) else MAXLINES;
-	if (cap == 0) {
-		return;
-	};
-	let start = 0z;
-	for (let i = 0z; i <= flen; i += 1) {
-		if (i == flen || buf[i] == ('\n': u8)) {
-			if (i == flen && start == flen) {
+	let buf: [4096]u8 = [0...];
+	let end = rt::filesize(src);
+	// Generated files can report a size of zero.
+	if (end == 0) {
+		for (true) {
+			const got = rt::readat(src, end, buf[..]);
+			if (got == 0) {
 				break;
 			};
-			rstart[rpos] = start;
-			rlen[rpos] = i - start;
-			rpos = (rpos + 1) % cap;
-			if (rn < cap) {
-				rn += 1;
-			};
-			start = i + 1;
+			end += got: u64;
 		};
 	};
-	// The oldest line is the one the ring is about to write over.
-	const first: size = if (rn == cap) rpos else 0z;
-	for (let k = 0z; k < rn; k += 1) {
-		const idx = (first + k) % cap;
-		rt::write(buf[rstart[idx]..rstart[idx] + rlen[idx]]);
-		rt::println("");
+	let pos = end;
+	let start: u64 = 0;
+	let left = count;
+	for (pos > 0 && left > 0) {
+		const n = if (pos > 4096) 4096z else pos: size;
+		const base = pos - (n: u64);
+		if (rt::readat(src, base, buf[..n]) != n) {
+			rt::println("tail: incomplete read");
+			return;
+		};
+		let i = n;
+		for (i > 0 && left > 0) {
+			i -= 1;
+			const at = base + (i: u64);
+			if (buf[i] == ('\n': u8) && at != end - 1) {
+				left -= 1;
+				if (left == 0) {
+					start = at + 1;
+				};
+			};
+		};
+		pos = base;
+	};
+	for (start < end) {
+		const remain = end - start;
+		const n = if (remain > 4096) 4096z else remain: size;
+		if (rt::readat(src, start, buf[..n]) != n) {
+			rt::println("tail: incomplete read");
+			return;
+		};
+		rt::write(buf[..n]);
+		start += n: u64;
 	};
 };

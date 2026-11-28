@@ -1409,18 +1409,6 @@ fn unescape(src: []u8) []u8 = {
 	return scratch[..n];
 };
 
-// Append by rewriting: the filesystem's write always lands at offset zero, so
-// the old bytes have to be carried along.
-fn append_text(path: str, text: []u8) size = {
-	const have = rt::readfile(path, arena[..]);
-	let n = have;
-	for (let i = 0z; i < len(text) && n < len(arena); i += 1) {
-		arena[n] = text[i];
-		n += 1;
-	};
-	return rt::writefile(path, arena[..n]);
-};
-
 // Writes a file, or adds to one that is already there.
 fn run_write(rest: []u8) void = {
 	let body = rest;
@@ -1473,7 +1461,7 @@ fn run_write(rest: []u8) void = {
 	const text = unescape(raw);
 	let k = 0z;
 	if (do_append) {
-		k = append_text(*(&path: *str), text);
+		k = rt::appendto(*(&path: *str), text);
 	} else {
 		k = rt::writefile(*(&path: *str), text);
 	};

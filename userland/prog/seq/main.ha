@@ -43,16 +43,12 @@ export @symbol("main") fn main() void = {
 		return;
 	};
 	let v = first;
-	for (true) {
-		if (step == 1) {
-			if (v > last) {
-				break;
-			};
-		} else if (v >= last) {
-			break;
-		};
+	for (v <= last) {
 		rt::printnum(v);
 		rt::println("");
+		if (step > last - v) {
+			break;
+		};
 		v += step;
 	};
 };

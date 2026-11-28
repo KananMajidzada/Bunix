@@ -79,6 +79,9 @@ fn slot() int = {
 };
 
 export fn open(p: str, flags: int) int = {
+	if (!rt::exists(p) && (flags & O_CREAT) == 0) {
+		return -1;
+	};
 	const i = slot();
 	if (i < 0) {
 		return -1;
@@ -98,6 +101,10 @@ export fn open(p: str, flags: int) int = {
 	case let q: *opaque =>
 		yield q: uintptr;
 	};
+	if (!rt::exists(p) && !rt::create(p)) {
+		rt::free_(b: *opaque);
+		return -1;
+	};
 	const j = i: size;
 	used[j] = true;
 	path[j] = p;
@@ -106,9 +113,6 @@ export fn open(p: str, flags: int) int = {
 	cursor[j] = 0;
 	if ((flags & (O_WRONLY | O_RDWR)) != 0) {
 		wronly[j] = true;
-		if ((flags & O_CREAT) != 0) {
-			_ = rt::create(p);
-		};
 		return i;
 	};
 	wronly[j] = false;

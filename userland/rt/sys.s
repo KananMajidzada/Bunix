@@ -204,6 +204,12 @@ rt.sys_sessions:
 	int $0x80
 	ret
 
+.global rt.sys_samefile
+rt.sys_samefile:
+	movq $34, %rax
+	int $0x80
+	ret
+
 .data
 .align 8
 .global rt.arg_ptr

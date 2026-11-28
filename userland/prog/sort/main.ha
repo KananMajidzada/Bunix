@@ -1,7 +1,11 @@
 use lib;
 use rt;
 
-def MAXLINES: size = 1024;
+type slicehdr = struct {
+	data: uintptr,
+	length: size,
+	capacity: size,
+};
 
 type line = struct {
 	off: size,
@@ -50,19 +54,45 @@ export @symbol("main") fn main() void = {
 		rt::println("usage: sort [-nru] <path>");
 		return;
 	};
-	const window = rt::page_alloc(16);
+	const src = *(&path: *str);
+	if (!rt::exists(src)) {
+		rt::println("sort: cannot open input");
+		return;
+	};
+	const expected = rt::filesize(src): size;
+	const cap = if (expected < 65536) 65536z else expected;
+	const window = rt::page_alloc(((cap - 1) / 4096 + 1): u64);
 	if (window == 0) {
 		rt::println("sort: out of memory");
 		return;
 	};
-	const buf = (window: *[65536]u8)[..];
-	const flen = rt::readfile(*(&path: *str), buf);
-	if (flen == 0) {
-		rt::print("sort: cannot read ");
-		rt::println(*(&path: *str));
+	const h = slicehdr { data = window, length = cap, capacity = cap };
+	const buf = *(&h: *[]u8);
+	const flen = rt::readfile(src, buf);
+	if (expected != 0 && flen != expected) {
+		rt::println("sort: incomplete read");
 		return;
 	};
-	let lines: [MAXLINES]line = [line { off = 0, ln = 0 }...];
+	if (flen == 0) {
+		return;
+	};
+	let count = 0z;
+	for (let i = 0z; i < flen; i += 1) {
+		if (buf[i] == ('\n': u8)) {
+			count += 1;
+		};
+	};
+	if (buf[flen - 1] != ('\n': u8)) {
+		count += 1;
+	};
+	const bytes = count * size(line);
+	const index = rt::page_alloc(((bytes - 1) / 4096 + 1): u64);
+	if (index == 0) {
+		rt::println("sort: out of memory");
+		return;
+	};
+	const lh = slicehdr { data = index, length = count, capacity = count };
+	let lines = *(&lh: *[]line);
 	let nl = 0z;
 	let start = 0z;
 	for (let i = 0z; i <= flen; i += 1) {
@@ -70,10 +100,8 @@ export @symbol("main") fn main() void = {
 			if (i == flen && start == flen) {
 				break;
 			};
-			if (nl < MAXLINES) {
-				lines[nl] = line { off = start, ln = i - start };
-				nl += 1;
-			};
+			lines[nl] = line { off = start, ln = i - start };
+			nl += 1;
 			start = i + 1;
 		};
 	};
