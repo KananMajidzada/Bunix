@@ -42,6 +42,28 @@ fn get64(b: []u8, at: size) u64 = {
 	return v;
 };
 
+// The kernel passes --init when it starts the desktop itself; it opens the
+// first shell just afterwards. A desktop started from a shell gets no such
+// help and has to open that shell itself.
+fn has_flag(flag: str) bool = {
+	const a = rt::arg();
+	const b = *(&a: *[]u8);
+	const f = *(&flag: *[]u8);
+	if (len(b) < len(f)) {
+		return false;
+	};
+	for (let i = 0z; i + len(f) <= len(b); i += 1) {
+		let j = 0z;
+		for (j < len(f) && b[i + j] == f[j]) {
+			j += 1;
+		};
+		if (j == len(f)) {
+			return true;
+		};
+	};
+	return false;
+};
+
 fn terminal() bool = {
 	let did = false;
 	for (let pass = 0z; pass < 16; pass += 1) {
@@ -205,6 +227,14 @@ fn report_state() void = {
 };
 
 export @symbol("main") fn main() void = {
+	const init = has_flag("--init");
+	if (!init) {
+		rt::println("wm: starting terminal shell");
+		// The text console was painting into the framebuffer before the
+		// desktop took over. From here on the first terminal owns it.
+		const off: [1]u8 = [0];
+		_ = rt::writefile("/dev/fbconsole", off[..]);
+	};
 	fb::init();
 	if (!fb::active()) {
 		rt::println("wm: no framebuffer");
@@ -212,7 +242,7 @@ export @symbol("main") fn main() void = {
 	};
 	new_win_hook = &on_new_window;
 	close_hook = &on_close_window;
-	begin();
+	begin(init);
 	let ev: [8]u8 = [0...];
 	for (true) {
 		let work = terminal();

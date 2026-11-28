@@ -233,11 +233,9 @@ export fn audio_write(data: []u8, off: u64) size = {
 			// Ten seconds without the card coming back. Keeping the
 			// caller here forever would hang it for a fault on
 			// hardware it cannot see.
-			architecture::cli();
 			return sent;
 		};
 	};
-	architecture::cli();
 	return sent;
 };
 

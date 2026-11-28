@@ -50,6 +50,9 @@ type shdr = struct {
 @symbol("rt.sys_surface_new") fn sys_surface_new(w: size, h: size) u64;
 @symbol("rt.sys_surface_map") fn sys_surface_map(id: size) uintptr;
 @symbol("rt.sys_surface_release") fn sys_surface_release(id: size) u64;
+@symbol("rt.sys_wait") fn sys_wait(ses: u64, gen: u64, timeout: u64) u64;
+@symbol("rt.sys_bell") fn sys_bell(pptr: uintptr, plen: size, ses: u64) u64;
+@symbol("rt.sys_sessions") fn sys_sessions(dptr: uintptr, dlen: size) u64;
 
 // The two ways to try the panic screen, for when you want to see it. A wrong
 // word is ignored by the kernel, so a program cannot stop the machine by a
@@ -65,6 +68,23 @@ export fn millis() u64 = sys_millis();
 export fn surface_new(w: size, h: size) u64 = sys_surface_new(w, h);
 export fn surface_map(id: size) uintptr = sys_surface_map(id);
 export fn surface_release(id: size) bool = sys_surface_release(id) != 0;
+
+// Tagged session records and their doorbells. A wait returns the generation it
+// woke on, or ~0 if the time ran out or the session number was not one the
+// kernel knows.
+export fn wait(ses: u64, gen: u64, timeout: u64) u64 =
+	sys_wait(ses, gen, timeout);
+
+export fn bell(ses: u64, tag: str) u64 = {
+	const t = *(&tag: *shdr);
+	return sys_bell(t.data, t.length, ses);
+};
+
+export fn sessions(dest: []u8) size = {
+	const d = *(&dest: *shdr);
+	return sys_sessions(d.data, d.length): size;
+};
+
 @symbol("rt.arg_ptr") let arg_ptr: u64;
 @symbol("rt.arg_len") let arg_len: u64;
 

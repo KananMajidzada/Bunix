@@ -1,0 +1,883 @@
+"""QEMU regression cases for Bunix.
+
+Each case gets a fresh work directory and fresh disk images. Cases use only
+ordinary shell commands; they do not add test hooks to the kernel or shell.
+"""
+import os
+import shutil
+import struct
+import subprocess
+import time
+import zlib
+
+from qemu import Boot, SkipCase
+
+PROMPT = "ush> "
+
+PROBE_LINES = [
+    "#include <stdio.h>",
+    'int main(void){printf("disk boot compile\\n");return 0;}',
+]
+
+SOURCE_READER = [
+    "#include <syscalls.h>",
+    "int main(void){",
+    "char b[32];",
+    'long n=bunix_readfile("/usr/src/tcc/config.h",b,24);',
+    "bunix_write(b,n);",
+    'bunix_write("\\n",1);',
+    "return 0;",
+    "}",
+]
+
+DOOM_KILLER = [
+    "#include <syscalls.h>",
+    "#include <dev.h>",
+    "int main(void){",
+    "char p[]={47,97,112,112,115,",
+    "47,100,111,111,109,47,100,",
+    "111,111,109,0};",
+    "unsigned long pid=bunix_spawn_shared(p);",
+    "bunix_sleepms(12000);",
+    "bunix_kill(pid);return 0;}",
+]
+
+# A pointer event is a 64-bit word from /dev/mouse. QEMU injects real PS/2
+# movement on the monitor, so this proves the whole path from the controller
+# to a program that only opens a file.
+MOUSE_PROBE = [
+    "#include <stdio.h>",
+    "#include <dev.h>",
+    "int main(void){",
+    "uint64_t e; unsigned long end=bunix_millis()+5000; int n=0;",
+    "while(bunix_millis()<end){",
+    "if(bunix_mouse_event(&e)){",
+    'printf("mouse %ld %ld %u\\n",(long)(short)(e&0xffff),',
+    "(long)(short)((e>>16)&0xffff),(unsigned)((e>>32)&0xff));",
+    "n++; if(n>=3) break;",
+    "}",
+    "bunix_sleepms(10);",
+    "}",
+    'printf("events %d\\n",n);',
+    "return n>0?0:1;",
+    "}",
+]
+
+# Writing PCM must return with interrupts on and let the card finish the
+# block. The counters in /proc/audio show both halves: a block was handed to
+# the hardware and its interrupt came back while the shell stayed alive.
+AUDIO_PROBE = [
+    "#include <stdio.h>",
+    "#include <string.h>",
+    "#include <dev.h>",
+    "static short pcm[4096];",
+    "int main(void){",
+    "memset(pcm,0,sizeof pcm);",
+    'printf("before\\n");',
+    "if(bunix_audio_format(44100,2,16)!=0){",
+    'printf("badfmt\\n");',
+    "return 1;",
+    "}",
+    "bunix_audio_write(pcm,sizeof pcm);",
+    'printf("after\\n");',
+    "bunix_sleepms(700);",
+    "return 0;",
+    "}",
+]
+
+# One guest-built program exercises both sides of a session doorbell. With an
+# argument it is the ringer; without one it is the waiter and reporter.
+SESSION_PROBE = [
+    "#include <stdio.h>",
+    "#include <syscalls.h>",
+    "#include <dev.h>",
+    "static void dump(void){",
+    "char b[512];",
+    "long n=bunix_sessions(b,sizeof b);",
+    "b[n]=0;",
+    'printf("%s",b);',
+    "}",
+    "int main(int argc,char **argv){",
+    "unsigned long g;",
+    "unsigned long pid;",
+    "if(argc>1){",
+    "bunix_sleepms(300);",
+    'g=bunix_bell(0,"rung");',
+    'printf("ring %lu\\n",g);',
+    "return 0;",
+    "}",
+    'printf("start\\n");',
+    "dump();",
+    'g=bunix_bell(0,"probe");',
+    'printf("bell %lu\\n",g);',
+    "dump();",
+    'printf("timeout %lu\\n",bunix_wait(0,g,200));',
+    'printf("immediate %lu\\n",bunix_wait(0,g-1,0));',
+    'pid=bunix_spawn_shared("/tmp/sessprobe ring");',
+    'printf("spawn %lu\\n",pid);',
+    'printf("woke %lu\\n",bunix_wait(0,g,2000));',
+    "while(bunix_alive(pid))bunix_yield();",
+    "dump();",
+    'printf("invalid %lu %lu\\n",bunix_wait(99,g,0),',
+    'bunix_bell(99,"bad"));',
+    'printf("done\\n");',
+    "return 0;",
+    "}",
+]
+
+SECT = 512
+RECOFF = 0x180
+SBBACK = 32
+SBLOG = 128
+DGEN = 464
+DCRC = 468
+LOGLEN = 112
+
+
+def quote(line):
+    """Escape one line for the shell's quoted write argument."""
+    return line.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def audio_counts(text):
+    """Return the latest (blocks, irqs) status, or None if there is none."""
+    found = None
+    for line in text.splitlines():
+        if not line.startswith("sb16 base "):
+            continue
+        f = line.split()
+        try:
+            found = (int(f[f.index("blocks") + 1]),
+                     int(f[f.index("irqs") + 1]))
+        except (ValueError, IndexError):
+            return None
+    return found
+
+
+def ask(b, res, cmd, needle, timeout=15, name=None, prompt=True):
+    # send() drains the serial line first, so a command does not need to sit
+    # waiting for a separate prompt after its expected output has arrived.
+    b.send(cmd)
+    ok = b.wait_text(needle, timeout)
+    return res.check(name or needle.strip() or "prompt", ok)
+
+
+def booted(b, res, name="boot", timeout=45):
+    return res.check(name, b.wait_text(PROMPT, timeout))
+
+
+def write_lines(b, res, path, lines, name="source written"):
+    for i, line in enumerate(lines):
+        verb = "write " if i == 0 else "write -a "
+        b.send('%s%s "%s\\n"' % (verb, path, quote(line)))
+        if not b.wait_text("wrote", 15):
+            return res.check("%s line %d" % (name, i), False)
+    return res.check(name, True)
+
+
+def compile_lines(b, res, path, lines, out, name):
+    if not write_lines(b, res, path, lines):
+        return False
+    return ask(b, res, "cc -o %s %s" % (out, path), PROMPT, 60, name)
+
+
+def install_disk(ctx, res, tag, disk, extra=()):
+    with ctx.boot(tag + "-install", disk=disk, extra=extra) as b:
+        if not booted(b, res, tag + "_boot"):
+            return False
+        if not ask(b, res, "install", "Bunix installer.", 20,
+                   tag + "_installer"):
+            return False
+        return ask(b, res, "yes", "Bunix is on the disk", 60,
+                   tag + "_installed")
+
+
+def prepare_probed_disk(ctx, res, tag, name="diskprobe.img"):
+    disk = ctx.disk(name)
+    if not install_disk(ctx, res, tag, disk):
+        return None
+    with ctx.boot(tag + "-build", kernel=None, disk=disk,
+                  extra=("-boot", "c")) as b:
+        if not booted(b, res, tag + "_build_boot"):
+            return None
+        if not compile_lines(b, res, "/mnt/diskprobe.c", PROBE_LINES,
+                             "/mnt/diskprobe", tag + "_build"):
+            return None
+        if not ask(b, res, "/mnt/diskprobe", "disk boot compile", 15,
+                   tag + "_build_run"):
+            return None
+    return disk
+
+
+# ---------------------------------------------------------------------------
+# Cases
+# ---------------------------------------------------------------------------
+
+def case_shell(ctx, res):
+    with ctx.boot("shell") as b:
+        if not booted(b, res):
+            return
+        s = b.serial()
+        res.check("bootlog", "initializing memory" in s and
+                  "starting user init." in s)
+        res.check("no_zero_stamp", "[0000000]" not in s)
+        res.check("no_boot_prefix", "boot:" not in s)
+        res.check("no_placeholder", "placeholder" not in s)
+
+        ask(b, res, "help", "bunix shell. The commands are", 15, "help")
+        b.wait_text("Type tutorial for a walk through the system.", 10)
+        text = b.serial().replace("\r", "")
+        start = text.rfind("bunix shell. The commands are:")
+        end = text.find("\n\nThe up and down arrows", start)
+        got = text[start:end] if start >= 0 and end > start else ""
+        golden = os.path.join(os.path.dirname(__file__), "golden", "help.txt")
+        with open(golden, "r") as f:
+            want = f.read().strip("\n")
+        res.check("help_unchanged", got == want)
+        if got != want:
+            res.note("help_diff", "expected %d bytes, got %d"
+                     % (len(want), len(got)))
+
+        ask(b, res, "version", "Bunix", 10, "version")
+        ask(b, res, "which cc", "a command of the shell", 10, "which_cc")
+        ask(b, res, "man cc", "compile", 10, "man_cc")
+        ask(b, res, "alias ll=ls -l", PROMPT, 10, "alias_set")
+        ask(b, res, "ll /bin", "reg", 10, "alias_runs")
+        ask(b, res, "history", "alias ll=ls -l", 10, "history")
+        ask(b, res, "unalias ll", PROMPT, 10, "alias_forget")
+
+        # After clear the prompt is at the left edge. Up used to move the
+        # cursor back over the prompt before clearing the line, so the recalled
+        # command appeared alone. It must stay after ush>.
+        ask(b, res, "clear", PROMPT, 10, "clear")
+        b.serdrain()
+        b.ser.sendall(b"\x1b[A")
+        time.sleep(0.3)
+        s = b.serial().replace("\r", "")
+        res.check("history_prompt", PROMPT + "\x1b[Kclear" in s)
+        res.check("history_no_prompt_erase",
+                  PROMPT + ("\x1b[D" * len("clear")) + "\x1b[K" not in s)
+        b.ser.sendall(b"\n")
+        time.sleep(0.3)
+
+
+def case_cc(ctx, res):
+    with ctx.boot("cc") as b:
+        if not booted(b, res):
+            return
+        if not write_lines(b, res, "/tmp/x.c", [
+                "#include <stdio.h>",
+                'int main(void){printf("abc\\n");return 0;}',
+        ]):
+            return
+        ask(b, res, "/bin/cc -o /tmp/x /tmp/x.c", PROMPT, 30, "direct_cc")
+        ask(b, res, "/tmp/x", "abc", 15, "direct_run")
+        ask(b, res, "cc /tmp/x.c", PROMPT, 30, "shell_default")
+        ask(b, res, "ls -l a.out", "a.out", 15, "a_out")
+        ask(b, res, "/a.out", "abc", 15, "default_run")
+        ask(b, res, "cc", "usage: cc", 10, "cc_usage")
+        ask(b, res, "cc -z /tmp/x.c", PROMPT, 15, "unknown_flag")
+        ask(b, res, "/a.out", "abc", 15, "still_works")
+        res.check("host_source_absent",
+                  not os.path.exists(ctx.host_path("x.c")))
+        res.check("no_placeholder", "placeholder" not in b.serial())
+
+
+def case_installer(ctx, res):
+    small = ctx.disk("small.img", "64M")
+    with ctx.boot("small-install", disk=small) as b:
+        if not booted(b, res, "small_boot"):
+            return
+        ask(b, res, "install", "Bunix installer.", 20, "small_installer")
+        ask(b, res, "yes", "The disk is too small to hold Bunix.", 20,
+            "small_rejected")
+        res.check("no_success_line", "Bunix is on the disk" not in b.serial())
+        with open(small, "rb") as f:
+            first = f.read(SECT)
+        res.check("small_unwritten", b"Bunix boot" not in first)
+
+    blank = ctx.disk("no.img")
+    with ctx.boot("no-install", disk=blank) as b:
+        if not booted(b, res, "no_boot"):
+            return
+        ask(b, res, "install", "Write to the disk?", 20, "no_prompt")
+        ask(b, res, "no", "Nothing was written.", 20, "no_declined")
+        with open(blank, "rb") as f:
+            first = f.read(SECT)
+        res.check("no_unwritten", b"Bunix boot" not in first)
+
+
+def case_disk(ctx, res):
+    disk = ctx.disk("disk.img")
+    if not install_disk(ctx, res, "disk", disk):
+        return
+    with ctx.boot("disk-boot", kernel=None, disk=disk,
+                  extra=("-boot", "c")) as b:
+        if not booted(b, res, "disk_prompt"):
+            return
+        s = b.serial()
+        res.check("bootsec", "Bunix boot" in s)
+        res.check("kernel_read", "Bunix: kernel read" in s)
+        res.check("jumping", "Bunix: jumping" in s)
+        res.check("wm_none", "wm:        none" in s)
+        res.check("installer_hint", "Type 'install'" in s)
+        res.note("bootlog", "starting user init." in s)
+        ask(b, res, "uname -a", "Bunix 0.1", 15, "shell_works")
+        shot = b.shot("shell")
+        bright = Boot.bright(shot)
+        dark = Boot.dark(shot)
+        res.note("screen_bright", bright)
+        res.note("screen_dark", dark)
+        # White paper with black ink, not the RGB test pattern of a VESA mode.
+        res.check("screen_visible", bright > 100000 and dark > 500)
+
+        # The old 80x25 grid left most of a 1024x768 display blank. Text has
+        # to be able to reach the last rows of the screen.
+        b.send("seq 1 60")
+        b.wait_text(PROMPT, 20)
+        filled = b.shot("filled")
+        last = Boot.dark_last_row(filled)
+        res.note("ink_last_row", last)
+        res.check("screen_full", last > 700)
+        if not compile_lines(b, res, "/mnt/diskprobe.c", PROBE_LINES,
+                             "/mnt/diskprobe", "disk_build"):
+            return
+        ask(b, res, "/mnt/diskprobe", "disk boot compile", 15, "disk_run")
+
+        # A disk boot has no desktop, but wm is an ordinary /bin program and
+        # can be started with one word from the shell. The kernel is not here
+        # to start the first terminal's shell, so the desktop must do it and
+        # bring a fresh ush> back.
+        b.serdrain()
+        b.send("wm")
+        res.check("wm_prompt", b.wait_text("ush> ", 20))
+        s = b.serial()
+        res.check("wm_shell", "wm: starting terminal shell" in s)
+        time.sleep(2)
+        desk = b.shot("wm_from_shell")
+        gray = Boot.gray(desk)
+        res.note("wm_screen_gray", gray)
+        res.check("wm_from_shell", gray > 10000)
+
+    with ctx.boot("disk-reboot", kernel=None, disk=disk,
+                  extra=("-boot", "c")) as b:
+        if not booted(b, res, "reboot_prompt"):
+            return
+        ask(b, res, "/mnt/diskprobe", "disk boot compile", 15, "persisted")
+
+
+def case_gpt(ctx, res):
+    if not shutil.which("parted"):
+        raise SkipCase("parted is not installed")
+    disk = ctx.disk("gpt.img")
+    subprocess.run(["parted", "-s", disk, "mklabel", "gpt",
+                    "mkpart", "primary", "1MiB", "2MiB"],
+                   check=True, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
+    with ctx.boot("gpt-install", disk=disk) as b:
+        if not booted(b, res, "gpt_boot"):
+            return
+        if not ask(b, res, "install", "Bunix installer.", 20,
+                   "gpt_installer"):
+            return
+        res.check("detected_gpt", "Partition table: gpt" in b.serial())
+        if not ask(b, res, "yes", "Bunix is on the disk", 60, "gpt_installed"):
+            return
+        res.check("wrote_gpt", "Writing the GPT... done." in b.serial())
+    info = subprocess.run(["parted", "-s", disk, "print"],
+                          capture_output=True, text=True)
+    res.check("host_gpt", "Partition Table: gpt" in info.stdout)
+    parts = (info.stdout.count("Bunix kernel") +
+             info.stdout.count("Bunix files"))
+    res.check("host_partitions", parts == 2)
+
+    with ctx.boot("gpt-boot", kernel=None, disk=disk,
+                  extra=("-boot", "c")) as b:
+        if not booted(b, res, "gpt_prompt"):
+            return
+        s = b.serial()
+        res.check("gpt_bootsec", "Bunix boot" in s)
+        res.check("gpt_kernel_read", "Bunix: kernel read" in s)
+        res.check("gpt_wm_none", "wm:        none" in s)
+        if not compile_lines(b, res, "/mnt/gptprobe.c", [
+                "#include <stdio.h>",
+                'int main(void){printf("gpt boot compile\\n");return 0;}',
+        ], "/mnt/gptprobe", "gpt_build"):
+            return
+        ask(b, res, "/mnt/gptprobe", "gpt boot compile", 15, "gpt_run")
+
+    with ctx.boot("gpt-reboot", kernel=None, disk=disk,
+                  extra=("-boot", "c")) as b:
+        if not booted(b, res, "gpt_reboot_prompt"):
+            return
+        ask(b, res, "/mnt/gptprobe", "gpt boot compile", 15, "gpt_persisted")
+
+
+def case_headless(ctx, res):
+    disk = ctx.disk("headless.img")
+    with ctx.boot("headless", disk=disk,
+                  extra=("-append", "console=serial")) as b:
+        if not booted(b, res, "headless_shell"):
+            return
+        s = b.serial()
+        res.check("serial_only", "console: serial only" in s)
+        res.check("no_video_line", "video:" not in s)
+        res.check("no_keyboard", "no keyboard or pointer needed" in s)
+        res.check("headless_wm_none", "wm:        none" in s)
+        res.note("headless_bootlog", "starting user init." in s)
+        ask(b, res, "help", "bunix shell. The commands are", 15,
+            "headless_help")
+        if not compile_lines(b, res, "/h.c", [
+                "#include <stdio.h>",
+                'int main(){puts("serial ok");return 0;}',
+        ], "/h", "headless_build"):
+            return
+        ask(b, res, "/h", "serial ok", 15, "headless_run")
+        ask(b, res, "clear", PROMPT, 15, "headless_clear")
+        ask(b, res, "install", "Write to the disk?", 20, "headless_install")
+        ask(b, res, "yes", "Bunix is on the disk", 60, "headless_written")
+        res.check("no_mbr_duplicate", b.serial().count("ush> install") == 1)
+
+    with ctx.boot("headless-disk", kernel=None, disk=disk, display="none",
+                  extra=("-boot", "c", "-vga", "none")) as b:
+        if not booted(b, res, "headless_disk_shell"):
+            return
+        s = b.serial()
+        res.check("disk_serial_only", "console: serial only" in s)
+        res.check("disk_no_keyboard", "no keyboard or pointer needed" in s)
+        res.check("disk_wm_none", "wm:        none" in s)
+        if not compile_lines(b, res, "/h.c", [
+                "#include <stdio.h>",
+                'int main(){puts("disk serial ok");return 0;}',
+        ], "/h", "headless_disk_build"):
+            return
+        ask(b, res, "/h", "disk serial ok", 15, "headless_disk_run")
+
+
+# Raw disk helpers for the filesystem damage cases.
+
+def rd(path, off, n):
+    with open(path, "rb") as f:
+        f.seek(off)
+        return bytearray(f.read(n))
+
+
+def wr(path, off, data):
+    with open(path, "r+b") as f:
+        f.seek(off)
+        f.write(data)
+
+
+def rle(buf, off):
+    return struct.unpack_from("<I", buf, off)[0]
+
+
+def wle(buf, off, val):
+    struct.pack_into("<I", buf, off, val & 0xFFFFFFFF)
+
+
+def crc(buf):
+    return zlib.crc32(bytes(buf)) & 0xFFFFFFFF
+
+
+def dstart(path):
+    return rle(rd(path, 0, SECT), RECOFF + 0x10)
+
+
+def sb_off(path):
+    return dstart(path) * SECT
+
+
+def root_off(path):
+    return (dstart(path) + 1) * SECT
+
+
+def root(path):
+    return rd(path, root_off(path), SECT)
+
+
+def find_entry(buf, name):
+    for i in range(buf[0]):
+        off = 1 + i * 42
+        nlen = buf[off + 1]
+        nm = bytes(buf[off + 2:off + 2 + nlen]).decode("ascii", "replace")
+        if nm == name:
+            return i, off
+    raise RuntimeError("entry not found: " + name)
+
+
+def save_root(path, buf):
+    wle(buf, DCRC, crc(buf[:DCRC]))
+    wr(path, root_off(path), buf)
+
+
+def make_log(gen, parent, idx, old, new, count):
+    log = bytearray(LOGLEN)
+    wle(log, 0, gen)
+    wle(log, 4, 1)
+    wle(log, 8, parent)
+    wle(log, 12, idx)
+    wle(log, 16, count)
+    wle(log, 20, count)
+    log[24:66] = old
+    log[66:108] = new
+    wle(log, 108, crc(log[:108]))
+    return log
+
+
+def disk_commands(ctx, res, tag, disk, commands):
+    with ctx.boot(tag, kernel=None, disk=disk, extra=("-boot", "c")) as b:
+        if not booted(b, res, tag + "_boot"):
+            return None
+        serial = ""
+        for name, cmd, needle, timeout in commands:
+            if not ask(b, res, cmd, needle, timeout, tag + "_" + name):
+                break
+        return b.serial()
+
+
+def case_fsck(ctx, res):
+    clean = prepare_probed_disk(ctx, res, "fsck")
+    if not clean:
+        return
+
+    serial = disk_commands(ctx, res, "fsck-clean", clean,
+                           [("check", "fsck", "no problems found", 30)])
+    if serial:
+        start = serial.rfind("Bunix filesystem check.")
+        res.check("clean_report", "superblock: two good copies" in
+                  serial[start:])
+
+    bad = ctx.copy_disk(clean, "fsck-bad.img")
+    buf = root(bad)
+    _, off = find_entry(buf, "diskprobe")
+    wle(buf, off + 34, 0xFFFFFFF0)
+    save_root(bad, buf)
+    serial = disk_commands(ctx, res, "fsck-bad", bad,
+                           [("check", "fsck", "file blocks are out of range",
+                             30)])
+    if serial:
+        res.check("bad_problems", "problems: 1" in serial)
+
+    fix = ctx.copy_disk(clean, "fsck-fix.img")
+    sb = rd(fix, sb_off(fix), SECT)
+    sb[0:SBBACK] = bytearray(SBBACK)
+    wr(fix, sb_off(fix), sb)
+    serial = disk_commands(ctx, res, "fsck-fix1", fix, [
+        ("check", "fsck", "one good copy", 30),
+        ("repair", "fsck --fix", "superblock rebuilt", 30),
+    ])
+    if serial:
+        res.check("fix_mount", "one good copy" in serial)
+    serial = disk_commands(ctx, res, "fsck-fix2", fix, [
+        ("check", "fsck", "no problems found", 30),
+        ("program", "/mnt/diskprobe", "disk boot compile", 15),
+    ])
+    if serial:
+        res.check("fix_clean", "two good copies" in serial)
+
+    rollback = ctx.copy_disk(clean, "fsck-rollback.img")
+    sb = rd(rollback, sb_off(rollback), SECT)
+    buf = root(rollback)
+    idx, off = find_entry(buf, "diskprobe")
+    old = bytes(buf[off:off + 42])
+    new = bytearray(old)
+    wle(new, 34, 2)
+    wle(new, 38, 1)
+    gen = rle(sb, 16) + 1
+    wr(rollback, sb_off(rollback) + SBLOG,
+       make_log(gen, 1, idx, old, new, buf[0]))
+    wle(buf, DGEN, gen - 1)
+    save_root(rollback, buf)
+    serial = disk_commands(ctx, res, "fsck-rollback", rollback, [
+        ("program", "/mnt/diskprobe", "disk boot compile", 15),
+        ("check", "fsck", "no problems found", 30),
+    ])
+    if serial:
+        res.check("rollback_recovery",
+                  "recovered an interrupted directory write" in serial)
+
+    forward = ctx.copy_disk(clean, "fsck-forward.img")
+    sb = rd(forward, sb_off(forward), SECT)
+    buf = root(forward)
+    idx, off = find_entry(buf, "diskprobe.c")
+    old = bytes(buf[off:off + 42])
+    new = bytearray(old)
+    wle(new, 34, 0)
+    wle(new, 38, 0)
+    gen = rle(sb, 16) + 1
+    wr(forward, sb_off(forward) + SBLOG,
+       make_log(gen, 1, idx, old, new, buf[0]))
+    buf[off:off + 42] = new
+    wle(buf, DGEN, gen)
+    save_root(forward, buf)
+    serial = disk_commands(ctx, res, "fsck-forward", forward, [
+        ("file", "wc -c /mnt/diskprobe.c", "0 /mnt/diskprobe.c", 15),
+        ("check", "fsck", "no problems found", 30),
+    ])
+    if serial:
+        res.check("forward_recovery",
+                  "recovered an interrupted directory write" in serial)
+
+
+def case_sources(ctx, res):
+    disk = ctx.disk("sources.img")
+    if not install_disk(ctx, res, "sources", disk):
+        return
+    with ctx.boot("sources-boot", kernel=None, disk=disk,
+                  extra=("-boot", "c")) as b:
+        if not booted(b, res, "sources_prompt"):
+            return
+        ask(b, res, "ls /usr/src", "tcc", 15, "usr_src_dirs")
+        ask(b, res, "ls /usr/src/tcc", "config.h", 15, "tcc_sources")
+        ask(b, res, "ls /usr/src/tcc/include", "stdarg.h", 15, "tcc_headers")
+        ask(b, res, "ls /usr/src/libc", "stdio.c", 15, "libc_sources")
+        ask(b, res, "ls /usr/src/bunix", "test_c.c", 15, "bunix_sources")
+        host_size = os.path.getsize(os.path.join(
+            os.path.dirname(os.path.dirname(__file__)), "tools", "tcc",
+            "tcc.c"))
+        ask(b, res, "wc -c /usr/src/tcc/tcc.c", str(host_size), 15,
+            "tcc_source_size")
+        ask(b, res, "cat /proc/files", "nodes in use", 15, "node_budget")
+
+        if not compile_lines(b, res, "/tmp/readsrc.c", SOURCE_READER,
+                             "/tmp/readsrc", "build_source_reader"):
+            return
+        ask(b, res, "/tmp/readsrc", "/* config.h - build s", 15,
+            "read_bundled_source")
+
+        ask(b, res, "tcc -c -nostdlib -I/usr/include -o /tmp/tcc.o "
+            "/usr/src/tcc/tcc.c", PROMPT, 180, "compile_tcc_source")
+        ask(b, res, "ls /tmp", "tcc.o", 15, "tcc_object_exists")
+        ask(b, res, "tcc -c -nostdlib -I/usr/include -o /tmp/stdio.o "
+            "/usr/src/libc/stdio.c", PROMPT, 60, "compile_libc_source")
+        ask(b, res, "ls /tmp", "stdio.o", 15, "libc_object_exists")
+        ask(b, res, "tcc -c -nostdlib -I/usr/include -o /tmp/testc.o "
+            "/usr/src/bunix/test_c.c", PROMPT, 60, "compile_bunix_source")
+        ask(b, res, "ls /tmp", "testc.o", 15, "bunix_object_exists")
+        ask(b, res, "fsck", "no problems found", 30, "fsck_after_sources")
+        s = b.serial()
+        i = s.rfind("nodes in use")
+        res.note("node_report", s[i:i + 40] if i >= 0 else "missing")
+
+
+def case_registry(ctx, res):
+    disk = ctx.disk("registry.img")
+    if not install_disk(ctx, res, "registry", disk):
+        return
+    with ctx.boot("registry-boot", kernel=None, disk=disk,
+                  extra=("-boot", "c")) as b:
+        if not booted(b, res, "registry_prompt"):
+            return
+        ask(b, res, "which reg", "/bin/reg", 15, "reg_in_bin")
+        if not compile_lines(b, res, "/mnt/regprobe.c", [
+                "#include <stdio.h>",
+                'int main(void){printf("registry probe\\n");return 0;}',
+        ], "/mnt/regprobe", "guest_build"):
+            return
+        ask(b, res, "/mnt/regprobe", "registry probe", 15, "direct_run")
+        ask(b, res, "reg", "reg: empty", 15, "empty_registry")
+        ask(b, res, "reg add regprobe /mnt/regprobe /mnt/regprobe.c",
+            "registered regprobe", 15, "registered")
+        ask(b, res, "reg", "/mnt/apps/regprobe/regprobe", 15, "listed")
+        ask(b, res, "reg path regprobe", "/mnt/apps/regprobe/regprobe", 15,
+            "resolved")
+        ask(b, res, "cat /mnt/apps/registry", "/mnt/apps/regprobe/regprobe",
+            15, "manifest")
+        ask(b, res, "reg run regprobe", "registry probe", 15, "run_by_name")
+        ask(b, res, "fsck", "no problems found", 30, "fsck_after_register")
+        ask(b, res, "cat /proc/files", "nodes in use", 15, "node_budget")
+
+    with ctx.boot("registry-reboot", kernel=None, disk=disk,
+                  extra=("-boot", "c")) as b:
+        if not booted(b, res, "registry_reboot_prompt"):
+            return
+        ask(b, res, "reg", "/mnt/apps/regprobe/regprobe", 15, "persisted_list")
+        ask(b, res, "reg run regprobe", "registry probe", 15,
+            "persisted_run")
+        ask(b, res, "reg rm regprobe", "removed regprobe", 15, "removed")
+        ask(b, res, "reg", "reg: empty", 15, "empty_after_remove")
+
+
+def case_session(ctx, res):
+    with ctx.boot("session") as b:
+        if not booted(b, res):
+            return
+        ask(b, res, "cat /proc/sessions", "0 - gen 0", 15,
+            "proc_sessions_initial")
+        if not compile_lines(b, res, "/tmp/sessprobe.c", SESSION_PROBE,
+                             "/tmp/sessprobe", "session_build"):
+            return
+        if not ask(b, res, "/tmp/sessprobe", "done", 30, "session_run"):
+            return
+        ask(b, res, "cat /proc/sessions", "0 rung gen 2", 15,
+            "proc_sessions_after")
+
+        s = b.serial().replace("\r", "")
+        start = s.rfind("start\n")
+        got = s[start:] if start >= 0 else ""
+        lines = [line.strip() for line in got.splitlines()]
+        maxu = str(2 ** 64 - 1)
+
+        def value(name):
+            for line in lines:
+                if line.startswith(name + " "):
+                    return line[len(name) + 1:]
+            return ""
+
+        res.check("initial_record", "0 - gen 0" in got)
+        res.check("first_bell", value("bell") == "1")
+        res.check("tagged_record", "0 probe gen 1" in got)
+        res.check("timeout", value("timeout") == maxu)
+        res.check("immediate", value("immediate") == "1")
+        pid = value("spawn")
+        res.check("spawned", pid.isdigit() and int(pid) != 2 ** 64 - 1)
+        res.check("woke", value("woke") == "2")
+        res.check("ringer", value("ring") == "2")
+        res.check("final_record", "0 rung gen 2" in got)
+        res.check("invalid", value("invalid") == maxu + " " + maxu)
+        res.check("program_done", "done" in lines)
+        res.check("no_cannot_run", "cannot run" not in s)
+        res.check("no_duplicate_prompt", "ush> ush>" not in s)
+
+
+def case_doom(ctx, res):
+    with ctx.boot("doom") as b:
+        if not booted(b, res):
+            return
+        s = b.serial()
+        res.check("bootlog", "initializing memory" in s and
+                  "starting user init." in s)
+        res.check("no_zero_stamp", "[0000000]" not in s)
+        res.check("no_boot_prefix", "boot:" not in s)
+        res.check("no_placeholder", "placeholder" not in s)
+        for cmd, want in [
+                ("help", "say what can be done"),
+                ("version", "Bunix"),
+                ("uname -a", "Bunix 0.1 x86_64"),
+                ("ls /bin", "cc"),
+                ("cat /proc/audio", "audio"),
+                ("vol", "volume"),
+                ("df", "filesystem"),
+                ("free", "free"),
+                ("which cc", "cc"),
+                ("man cc", "compile"),
+                ("history", "uname -a"),
+        ]:
+            ask(b, res, cmd, want, 15, "cmd_" + cmd.split()[0])
+
+        if not compile_lines(b, res, "/tmp/spawn.c", DOOM_KILLER,
+                             "/tmp/spawn", "spawn_source"):
+            return
+        ask(b, res, "/tmp/spawn", "I_InitGraphics", 20, "doom_spawned")
+        time.sleep(6)
+        colored = Boot.colored(b.shot("doom"))
+        res.note("doom_colored", colored)
+        res.check("doom_visible", colored > 0)
+        ask(b, res, "uname -a", "Bunix 0.1 x86_64", 15, "shell_after_doom")
+        ask(b, res, "ps", PROMPT, 15, "ps_after_doom")
+        ask(b, res, "ls /bin", "cc", 15, "programs_after_doom")
+        s = b.serial()
+        res.check("cannot_run", "cannot run" not in s)
+        res.check("duplicate_prompt", "ush> ush>" not in s)
+
+
+def case_mouse(ctx, res):
+    """Real PS/2 movement reaches a program through /dev/mouse."""
+    with ctx.boot("mouse") as b:
+        if not booted(b, res):
+            return
+        # The window manager is another reader of /dev/mouse. Stop it so the
+        # probe sees the injected movement instead of racing it for events.
+        b.send("ps")
+        b.wait_text(PROMPT, 10)
+        wmpid = None
+        for line in b.serial().replace("\r", "").splitlines():
+            f = line.split()
+            if len(f) >= 2 and f[1] == "/wm" and f[0].isdigit():
+                wmpid = f[0]
+        res.check("wm_found", wmpid is not None)
+        if wmpid:
+            ask(b, res, "kill " + wmpid, PROMPT, 10, "wm_stopped")
+        if not compile_lines(b, res, "/tmp/mouse.c", MOUSE_PROBE,
+                             "/tmp/mouse", "mouse_source"):
+            return
+        b.send("/tmp/mouse")
+        # Let the guest reach its polling loop before moving the pointer.
+        # The first movement after a fresh display can be swallowed while
+        # the virtual mouse is still being brought up.
+        time.sleep(0.3)
+        for i in range(8):
+            b.cmd("mouse_move %d %d" % ((i + 1) * 10, (i + 1) * 4), 0.3)
+        res.check("mouse_probe_done", b.wait_text("events ", 12))
+
+        events = []
+        for line in b.serial().replace("\r", "").splitlines():
+            f = line.split()
+            if len(f) == 4 and f[0] == "mouse":
+                try:
+                    events.append((int(f[1]), int(f[2]), int(f[3])))
+                except ValueError:
+                    pass
+        res.note("mouse_events", events)
+        res.check("mouse_words", len(events) > 0)
+        res.check("mouse_deltas", any(dx != 0 or dy != 0
+                                      for dx, dy, _ in events))
+        ask(b, res, "version", "Bunix 0.1", 15, "shell_after_mouse")
+        s = b.serial()
+        res.check("no_cannot_run", "cannot run" not in s)
+        res.check("no_duplicate_prompt", "ush> ush>" not in s)
+
+
+def case_sound(ctx, res):
+    """A PCM write plays a block, raises its interrupt, and returns safely."""
+    with ctx.boot("sound") as b:
+        if not booted(b, res):
+            return
+        ask(b, res, "cat /proc/audio", "blocks", 15, "audio_status")
+        before = audio_counts(b.serial())
+        res.check("audio_card", before is not None)
+        if before is None:
+            return
+        res.note("audio_before", before)
+
+        if not compile_lines(b, res, "/tmp/audio.c", AUDIO_PROBE,
+                             "/tmp/audio", "audio_source"):
+            return
+        ask(b, res, "/tmp/audio", "after", 15, "audio_written")
+        ask(b, res, "cat /proc/audio", "blocks", 15, "audio_status_after")
+        after = audio_counts(b.serial())
+        res.note("audio_after", after)
+        res.check("audio_blocks", after is not None and after[0] > before[0])
+        res.check("audio_irqs", after is not None and after[1] > before[1])
+        ask(b, res, "version", "Bunix 0.1", 15, "shell_after_audio")
+
+        s = b.serial().replace("\r", "")
+        res.check("no_bad_format", not any(
+            line.strip() == "badfmt" for line in s.splitlines()))
+        res.check("no_cannot_run", "cannot run" not in s)
+        res.check("no_duplicate_prompt", "ush> ush>" not in s)
+
+
+CASES = [
+    ("shell", case_shell, False),
+    ("cc", case_cc, False),
+    ("installer", case_installer, False),
+    ("disk", case_disk, False),
+    ("gpt", case_gpt, True),
+    ("headless", case_headless, True),
+    ("fsck", case_fsck, False),
+    ("sources", case_sources, True),
+    ("registry", case_registry, False),
+    ("session", case_session, False),
+    ("mouse", case_mouse, False),
+    ("sound", case_sound, False),
+    ("doom", case_doom, True),
+]
+
+
+def by_name(name):
+    for entry in CASES:
+        if entry[0] == name:
+            return entry[1]
+    raise KeyError(name)

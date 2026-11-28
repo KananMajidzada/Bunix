@@ -15,7 +15,7 @@ PROGS = hello wc grep cp cc test_c fbtest tone wm tcc mei doom \
 	ls sort uniq head tail tr rev seq expr basename dirname \
 	stat du df test find tree \
 	mv nl cut paste comm diff od strings cksum file uname id split \
-	ps kill install
+	ps kill install fsck reg
 
 # Programs written in Hare, built by the Hare compiler.
 HARE_PROGS = $(filter-out $(C_PROGS),$(PROGS))
@@ -30,8 +30,8 @@ all: bunix.bin
 # The kernel is a freestanding Hare program. HAREPATH is pointed at the tree
 # itself so the build only sees our runtime and modules.
 bunix: build/doom1.wad user/blob.ha user/progs.ha user/progs.s user/hdrs.ha \
-	       user/src.ha user/crt.ha user/libc.ha user/bootsec.ha user/wad.ha \
-	       user/bootwm.ha user/wad.s $(SRCS)
+	       user/src.ha user/csrc.ha user/crt.ha user/libc.ha user/bootsec.ha \
+	       user/wad.ha user/bootwm.ha user/wad.s $(SRCS)
 	HAREPATH=. $(HARE) build -F -a$(ARCH) -o $@
 
 # QEMU's built-in Multiboot loader only accepts 32-bit ELF, so hand it a flat
@@ -66,6 +66,11 @@ user/bootwm.ha: FORCE
 	@python3 -c 'import json,sys; open(sys.argv[2], "w").write("export const wm: str = %s;\n" % json.dumps(sys.argv[1]))' '$(BOOT_WM)' $@.tmp
 	@cmp -s $@.tmp $@ || mv $@.tmp $@
 	@rm -f $@.tmp
+
+# tcc's sources are used by more than one embedding rule below. Keep the name
+# here, before those rules, so make expands their wildcard prerequisites after
+# it is defined rather than seeing empty lists.
+TCC_DIR = tools/tcc
 
 # /usr/include holds the compiler's own headers and the C library's headers
 # together, so a program written inside Bunix can say #include <stdio.h> or
@@ -180,6 +185,32 @@ user/libc.ha: $(C_RT_DIR)/libc.a tools/embed.py
 	cp $(C_RT_DIR)/libc.a $(RT_STAGE)/libc.a
 	python3 tools/embed.py $(RT_STAGE) $@ libc
 
+# The C sources that produced the compiler and its runtime go into the kernel
+# too. A machine that boots from its own disk can then read and compile the
+# sources of the tools it is running instead of taking them on trust. The
+# examples stay in their old /usr/src location; these sources sit beside them
+# in named directories, so "find /usr/src -name '*.c'" still works as before.
+CSRC_STAGE = build/csrc
+CSRC_SRCS = $(wildcard $(TCC_DIR)/*.c) $(wildcard $(TCC_DIR)/*.h) \
+	    $(wildcard $(TCC_DIR)/*.def) $(wildcard $(TCC_DIR)/include/*.h) \
+	    $(wildcard $(TCC_DIR)/examples/*.c) \
+	    $(wildcard $(C_RT_DIR)/*.c) $(wildcard $(C_RT_DIR)/*.S) \
+	    $(wildcard $(C_RT_DIR)/*.h) $(wildcard $(C_RT_DIR)/sys/*.h) \
+	    $(C_RT_DIR)/c.ld $(wildcard tools/bcc/*.c)
+
+user/csrc.ha: $(CSRC_SRCS) tools/embed.py
+	@rm -rf $(CSRC_STAGE)
+	@mkdir -p $(CSRC_STAGE)/tcc/include $(CSRC_STAGE)/tcc/examples
+	@mkdir -p $(CSRC_STAGE)/libc/sys $(CSRC_STAGE)/bunix
+	@cp $(TCC_DIR)/*.c $(TCC_DIR)/*.h $(TCC_DIR)/*.def $(CSRC_STAGE)/tcc/
+	@cp $(TCC_DIR)/include/*.h $(CSRC_STAGE)/tcc/include/
+	@cp $(TCC_DIR)/examples/*.c $(CSRC_STAGE)/tcc/examples/
+	@cp $(C_RT_DIR)/*.c $(C_RT_DIR)/*.S $(C_RT_DIR)/*.h \
+		$(C_RT_DIR)/c.ld $(CSRC_STAGE)/libc/
+	@cp $(C_RT_DIR)/sys/*.h $(CSRC_STAGE)/libc/sys/
+	@cp tools/bcc/*.c $(CSRC_STAGE)/bunix/
+	python3 tools/embed.py $(CSRC_STAGE) $@ csrc
+
 # C programs: bcc compiles and links against the runtime above, producing a real
 # ELF at 0x400000 whose __image_end covers .bss as well as text and data.
 define C_PROG_RULE
@@ -197,7 +228,6 @@ $(foreach p,$(C_PROGS),$(eval $(call C_PROG_RULE,$(p))))
 # all it takes. Its own headers come first, then the runtime's. Every one of
 # its sources is a prerequisite: tcc.c #includes the rest, so a Makefile that
 # only watched tcc.c would keep a stale compiler after an edit anywhere else.
-TCC_DIR = tools/tcc
 TCC_SRCS = $(wildcard $(TCC_DIR)/*.c) $(wildcard $(TCC_DIR)/*.h)
 # The runtime's headers come first: bcc compiles tcc with the host
 # compiler, which has a correct va_list of its own.
@@ -327,8 +357,21 @@ run-wav: bunix.bin
 	       -audiodev wav,id=snd0,path=/tmp/bunix.wav \
 	       -device sb16,audiodev=snd0 -M pcspk-audiodev=snd0
 
+# QEMU regressions. Each case creates its own disks under tests/work and boots
+# the image just built; none of the test hooks go into the kernel or shell.
+test: bunix.bin
+	$(PYTHON) tests/run.py --kernel bunix.bin --qemu "$(QEMU)" \
+		--qemu-img "$(QEMU_IMG)"
+
+test-quick: bunix.bin
+	$(PYTHON) tests/run.py --kernel bunix.bin --qemu "$(QEMU)" \
+		--qemu-img "$(QEMU_IMG)" --quick
+
+test-list:
+	$(PYTHON) tests/run.py --list
+
 clean:
 	rm -rf bunix bunix.bin build user/blob.ha user/progs.ha user/progs.s \
-	user/bootsec.ha user/wad.ha user/wad.s
+	user/bootsec.ha user/wad.ha user/wad.s user/csrc.ha
 
-.PHONY: all run run-nographic run-wav clean
+.PHONY: all run run-nographic run-wav test test-quick test-list clean

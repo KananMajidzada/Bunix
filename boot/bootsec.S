@@ -37,14 +37,18 @@ maploop:
 	movw $0x6000, %di
 	int $0x15
 	jc mapdone
-	# The last place is marked with a zero, and the map ends there.
-	cmpl $0, %ebx
-	jz mapdone
+	# The BIOS must answer with SMAP in AX, and at least the twenty bytes
+	# of base, length and kind that the kernel reads.
+	cmpw $0x4150, %ax		# the low half of SMAP
+	jne mapdone
+	cmpl $20, %ecx
+	jb mapdone
 	# The map has room for so many places, and no more.
 	movw mapdest, %ax
 	cmpw $0x7700, %ax
 	jae mapdone
-	# The size, the base, the length and the kind.
+	# Store this place before looking at EBX: a zero there means this was
+	# the last one, not that this one should be thrown away.
 	movw mapdest, %di
 	movl $20, (%di)
 	movl 0x6000, %eax
@@ -57,16 +61,24 @@ maploop:
 	movl %eax, 16(%di)
 	movl 0x6010, %eax
 	movl %eax, 20(%di)
-	# Keep the highest place the memory reaches.
+	# Only usable memory counts towards the top of RAM. A base plus a
+	# length that reaches past four gigabytes cannot fit in mem_upper,
+	# so it is left out rather than wrapped around.
+	movl 0x6010, %eax
+	cmpl $1, %eax
+	jne 1f
 	movl 0x6000, %eax
-	movl 0x6008, %ecx
-	addl %ecx, %eax
+	addl 0x6008, %eax
+	jc 1f
 	cmpl highest, %eax
 	jbe 1f
 	movl %eax, highest
 1:	addw $24, %di
 	movw %di, mapdest
 	addl $24, maplen
+	# The last place is marked with a zero, now that it has been stored.
+	cmpl $0, %ebx
+	jz mapdone
 	jmp maploop
 mapdone:
 	# How much memory there is above the first megabyte, and how long the
@@ -78,15 +90,29 @@ mapdone:
 	movl maplen, %eax
 	movl %eax, 0x7D9C
 
-	# Say something, so that a machine that cannot read the disk says so.
-	movw $message, %si
-	call puts
-
-	# The second stage: the four sectors after this one, to 0x8000. It is
-	# read the old way, with the cylinder, the head and the sector named,
-	# because that is the one every BIOS understands.
+	# The second stage normally sits in the four sectors after this one, but
+	# a GPT disk needs those sectors for its header and partition entries.
+	# The installer leaves the real place in the record; one means the old
+	# CHS read, anything else means an LBA read through a disk address packet.
 	movw $0x0800, %ax
 	movw %ax, %es
+	cmpl $1, stage2lba
+	je chsread
+	movw $0x7DF0, %si	# a scratch packet inside this sector
+	movb $0x10, (%si)
+	movb $0, 1(%si)
+	movw $4, 2(%si)
+	movw $0x8000, 4(%si)
+	movw $0, 6(%si)
+	movl stage2lba, %eax
+	movl %eax, 8(%si)
+	movl $0, 12(%si)
+	movw $0x4200, %ax
+	movb bootdrive, %dl
+	int $0x13
+	jc diskerr
+	jmp stage2go
+chsread:
 	xorw %bx, %bx
 	movb $0x02, %ah		# read sectors
 	movb $4, %al		# how many sectors
@@ -95,41 +121,15 @@ mapdone:
 	movb bootdrive, %dl	# the drive
 	int $0x13
 	jc diskerr
-
+stage2go:
 	# On to the second stage.
 	ljmp $0x0000, $0x8000
 
-# Prints the string at %si, which ends in a zero, on the serial line.
-puts:
-	pushw %ax
-	pushw %dx
-1:	lodsb
-	testb %al, %al
-	je 2f
-	movb %al, %ah
-3:	movw $0x3FD, %dx
-	inb %dx, %al
-	testb $0x20, %al
-	jz 3b
-	movb %ah, %al
-	movw $0x3F8, %dx
-	outb %al, %dx
-	jmp 1b
-2:	popw %dx
-	popw %ax
-	ret
-
 diskerr:
-	movw $errmsg, %si
-	call puts
+	jmp diskstop
 diskstop:
 	hlt
 	jmp diskstop
-
-message:
-	.asciz "Bunix boot\r\n"
-errmsg:
-	.asciz "Bunix: no disk\r\n"
 
 .section .data
 	# The record the installer fills in. It is at a fixed place in the
@@ -152,6 +152,11 @@ entryoff:	.long 0x1000
 	.long 0			# the length of the map
 	.org 0x20
 bootdrive:	.byte 0
+serialok:	.byte 0
 mapdest:	.word 0
 maplen:		.long 0
 highest:	.long 0
+	.org 0x2C
+stage2lba:	.long 1
+	.org 0x30
+tabletype:	.byte 0

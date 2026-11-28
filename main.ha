@@ -16,6 +16,22 @@ use sys;
 use syscall;
 use user;
 
+// Compares one boot-command word with a name. The command line lives in
+// firmware memory, not in a null-terminated Hare string, so this cannot use
+// the shell's string helpers.
+fn word_eq(v: []u8, word: str) bool = {
+	const w = *(&word: *[]u8);
+	if (len(v) != len(w)) {
+		return false;
+	};
+	for (let i = 0z; i < len(v); i += 1) {
+		if (v[i] != w[i]) {
+			return false;
+		};
+	};
+	return true;
+};
+
 fn on_fault(regs: *architecture::registers) uintptr = {
 	if ((regs.cs & 3) == 3) {
 		// A fault in user space is usually one address that was meant for
@@ -65,20 +81,41 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 	architecture::outb(0x3F8, 0x0D);
 	architecture::outb(0x3F8, 0x0A);
 	const mb = boot::at(mbi);
+	// A serial console can be asked for by name, and is used on its own when
+	// the loader reports no framebuffer. Nothing in this path needs a screen
+	// or a PS/2 controller, which is what a bring-up over a cable needs.
+	const consoleopt = boot::option(mb, "console=");
+	const serialopt = word_eq(consoleopt, "serial");
+	console::set_serial_only(serialopt);
 	let mem_mib = 0u64;
 	if ((mb.flags & boot::FLAG_MMAP) != 0) {
 		mem_mib = boot::available(mb) / (1024 * 1024);
 	};
 
+	console::println("initializing memory");
 	mem::init(mb);
 	loader::reserve();
+	console::println("paging ready");
 	paging::init();
-	fb::init(mb);
-	if (!fb::active()) {
-		fb::vbe();
+	if (!serialopt) {
+		console::println("setting up framebuffer");
+		fb::init(mb);
+		if (!fb::active()) {
+			fb::vbe();
+		};
+	};
+	// A loader with no video information is not necessarily headless: the
+	// fallback above may still have found a card. Only when neither source
+	// gives a framebuffer does the shell move entirely to the serial line.
+	const headless = serialopt || !fb::active();
+	console::configure(headless);
+	if (headless) {
+		console::println("console: serial only");
+	} else {
+		console::println("console: serial and screen");
 	};
 
-	if (fb::active()) {
+	if (!headless && fb::active()) {
 		console::print("video:     ");
 		console::printnum(fb::width());
 		console::print("x");
@@ -105,7 +142,9 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 		console::println(" MiB");
 	};
 
+	console::println("mounting filesystems");
 	fs::init();
+	console::println("probing audio");
 	sound::audio_init();
 	console::print("frames:    ");
 	console::printnum(mem::free_frames());
@@ -115,9 +154,15 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 
 	console::print("disk:      ");
 	if (block::present_drive()) {
-		console::print("present, ");
+		console::print(block::model());
+		console::print(", ");
 		console::printnum(block::nsect());
-		console::println(" sectors");
+		console::print(" sectors, ");
+		console::print(block::table_name());
+		if (block::is_removable()) {
+			console::print(", removable");
+		};
+		console::println("");
 	} else {
 		console::println("none");
 	};
@@ -131,20 +176,25 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 	};
 	console::println("");
 
+	console::println("interrupts and timers");
 	architecture::fault_hook = &on_fault;
 	architecture::idt_init();
 	architecture::pic_remap();
 	architecture::timer_init();
 	architecture::irq_hook = &on_irq;
 	architecture::pic_unmask(0);
-	architecture::pic_unmask(1);
+	if (headless) {
+		console::println("no keyboard or pointer needed");
+	} else {
+		architecture::pic_unmask(1);
+		console::keyboard_init();
+	};
 	if (sound::audio_present()) {
 		architecture::pic_unmask(sound::audio_irq_line());
 	};
 	architecture::tss_init();
 	sched::fpu_init();
 
-	console::println("");
 	console::println("starting user init.");
 	syscall::init();
 	sched::start();
@@ -156,12 +206,43 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 	// can name another one, so a new desktop can be tried without rebuilding
 	// the kernel: wm=/mywm.
 	const chosen = boot::option(mb, "wm=");
-	const wm = if (len(chosen) > 0) *(&chosen: *str) else user::wm;
+	let wm: str = if (len(chosen) > 0) *(&chosen: *str) else user::wm;
+	if (headless && wm != "none" && wm != "shell") {
+		wm = "none";
+	};
 	console::print("wm:        ");
 	console::println(wm);
-	_ = loader::run(wm);
-	const init_id = loader::run("/sh");
-	sched::bind_shell(init_id, 0);
-	console::println("");
-	shell::monitor(init_id);
+	if (wm != "none" && wm != "shell") {
+		console::use_framebuffer(false);
+	};
+	if (wm == "none" || wm == "shell") {
+		console::println("no desktop, starting shell only");
+		const init_id = loader::run("/sh");
+		sched::bind_shell(init_id, 0);
+		console::println("No desktop started. Type 'install' to put Bunix on a disk.");
+		shell::monitor(init_id);
+	} else {
+		// The kernel starts the first terminal's shell just after the desktop.
+		// Tell this copy of the window manager not to start one itself. A copy
+		// launched later from a shell has no such help, so it gets no flag and
+		// opens its own shell in the first window.
+		let wmcmd: [512]u8 = [0...];
+		let n = 0z;
+		const wmb = *(&wm: *[]u8);
+		for (let i = 0z; i < len(wmb) && n + 1 < len(wmcmd); i += 1) {
+			wmcmd[n] = wmb[i];
+			n += 1;
+		};
+		const flag = " --init";
+		const flb = *(&flag: *[]u8);
+		for (let i = 0z; i < len(flb) && n + 1 < len(wmcmd); i += 1) {
+			wmcmd[n] = flb[i];
+			n += 1;
+		};
+		_ = loader::run(*(&wmcmd[..n]: *str));
+		const init_id = loader::run("/sh");
+		sched::bind_shell(init_id, 0);
+		console::println("");
+		shell::monitor(init_id);
+	};
 };

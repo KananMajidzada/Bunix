@@ -76,7 +76,7 @@ type entry = struct {
 	paths: bool,
 };
 
-const MANUAL: [82]entry = [
+const MANUAL: [83]entry = [
 	entry { name = "cat", help = "print files", builtin = true , paths = true },
 	entry { name = "cd", help = "move to another directory", builtin = true , paths = false },
 	entry { name = "pwd", help = "say where this is", builtin = true , paths = false },
@@ -152,6 +152,7 @@ const MANUAL: [82]entry = [
 	entry { name = "ps", help = "the processes that are running", builtin = false , paths = false },
 	entry { name = "kill", help = "stop a process", builtin = false , paths = false },
 	entry { name = "install", help = "put Bunix on a disk", builtin = false , paths = false },
+	entry { name = "fsck", help = "check the disk filesystem: --fix to repair", builtin = false , paths = false },
 	entry { name = "hello", help = "say hello from a program of its own", builtin = false , paths = false },
 	entry { name = "mei", help = "an editor, Ctrl-S to save and quit", builtin = false , paths = false },
 	entry { name = "tcc", help = "the C compiler that cc drives", builtin = false , paths = false },
@@ -1631,105 +1632,21 @@ fn put_into(out: []u8, at: *size, s: []u8) void = {
 	};
 };
 
-// The command line for the compiler inside Bunix. tcc links against our own
-// startup objects and library and must not go looking for a host system, so the
-// flags are spelled out once here rather than at every prompt.
-fn cc_line(args: []u8) void = {
-	const head: str = "tcc ";
-	// The space at the end of this is load bearing: args is put in right
-	// after it, and without the space the two join into one token and tcc
-	// reads "-I/usr/include-o ..." as a single include path, leaving the
-	// output name to be taken for an input file.
-	const flags: str = "-static -nostdlib -B/usr/lib -L/usr/lib -I/usr/include ";
-	const crt1: str = " /usr/lib/crt1.o";
-	const crti: str = " /usr/lib/crti.o";
-	const libc: str = " /usr/lib/libc.a";
-	const crtn: str = " /usr/lib/crtn.o";
-	let buf: [600]u8 = [0...];
-	let n = 0z;
-	put_into(buf[..], &n, *(&head: *[]u8));
-	put_into(buf[..], &n, *(&flags: *[]u8));
-	put_into(buf[..], &n, args);
-	put_into(buf[..], &n, *(&crt1: *[]u8));
-	put_into(buf[..], &n, *(&crti: *[]u8));
-	put_into(buf[..], &n, *(&libc: *[]u8));
-	put_into(buf[..], &n, *(&crtn: *[]u8));
-	run(buf[..n]);
-};
-
-// cc [-o out] source...  compiles and links against the Bunix runtime.
+// cc is a program with an image of its own. The shell only hands it the words
+// that came after the command name, just as it does for every other command.
 fn run_cc(rest: []u8) void = {
-	if (len(rest) == 0) {
-		rt::println("usage: cc [-o outfile] file.c ...");
-		return;
-	};
-	const gap: str = " ";
-	// tcc is always given -o, so an output name has to be there even when
-	// none was asked for.
-	const defout: str = "a.out";
-	let outp: [256]u8 = [0...];
-	let outn = 0z;
-	put_into(outp[..], &outn, *(&defout: *[]u8));
-	let srcs: [400]u8 = [0...];
+	let line: [4096]u8 = [0...];
 	let n = 0z;
-	let i = 0z;
-	let want_out = false;
-	for (true) {
-		for (i < len(rest) && (rest[i] == (' ': u8) || rest[i] == ('\t': u8))) {
-			i += 1;
-		};
-		const start = i;
-		for (i < len(rest) && rest[i] != (' ': u8) && rest[i] != ('\t': u8)) {
-			i += 1;
-		};
-		if (start == i) {
-			break;
-		};
-		const tok = rest[start..i];
-		// -o name, and the shorter -oname, both mean the same thing.
-		if (want_out) {
-			want_out = false;
-			let k = len(tok);
-			if (k > len(outp)) {
-				k = len(outp);
-			};
-			for (let j = 0z; j < k; j += 1) {
-				outp[j] = tok[j];
-			};
-			outn = k;
-			continue;
-		};
-		if (str_eq(tok, "-o")) {
-			want_out = true;
-			continue;
-		};
-		if (len(tok) > 2 && tok[0] == ('-': u8) && tok[1] == ('o': u8)) {
-			const v = tok[2..];
-			let k = len(v);
-			if (k > len(outp)) {
-				k = len(outp);
-			};
-			for (let j = 0z; j < k; j += 1) {
-				outp[j] = v[j];
-			};
-			outn = k;
-			continue;
-		};
-		put_into(srcs[..], &n, tok);
-		put_into(srcs[..], &n, *(&gap: *[]u8));
-	};
-	if (n == 0) {
-		rt::println("cc: no input files");
+	put_into(line[..], &n, *(&"/bin/cc ": *[]u8));
+	put_into(line[..], &n, rest);
+	const pid = rt::spawn_shared(*(&line[..n]: *str));
+	if (pid == ~0u64) {
+		rt::println("cannot run");
 		return;
 	};
-	let args: [600]u8 = [0...];
-	let an = 0z;
-	const dasho: str = "-o ";
-	put_into(args[..], &an, *(&dasho: *[]u8));
-	put_into(args[..], &an, outp[..outn]);
-	put_into(args[..], &an, *(&gap: *[]u8));
-	put_into(args[..], &an, srcs[..n]);
-	cc_line(args[..an]);
+	for (rt::alive(pid)) {
+		rt::cop();
+	};
 };
 
 // Makes a directory. With -p the directories above it are made as well.
@@ -2080,13 +1997,15 @@ fn read_line(buf: []u8) size = {
 			if (c2 == ('A': u8)) {
 				// Up: the command before this one.
 				if (hist_count > 0 && hist_pos > 0) {
+					const old = lpos;
 					hist_pos -= 1;
 					n = hist_copy(buf, hist_pos);
 					lpos = n;
-					repaint(buf, n, lpos);
+					repaint(buf, n, lpos, old);
 				};
 			} else if (c2 == ('B': u8)) {
 				// Down: the command after this one.
+				const old = lpos;
 				if (hist_count > 0 && hist_pos + 1 < hist_count) {
 					hist_pos += 1;
 					n = hist_copy(buf, hist_pos);
@@ -2095,7 +2014,7 @@ fn read_line(buf: []u8) size = {
 					n = 0;
 				};
 				lpos = n;
-				repaint(buf, n, lpos);
+				repaint(buf, n, lpos, old);
 			} else if (c2 == ('C': u8)) {
 				// Right.
 				if (lpos < n) {
@@ -2118,7 +2037,8 @@ fn read_line(buf: []u8) size = {
 		if (c == 8 || c == 127) {
 			// Backspace.
 			if (lpos > 0) {
-				const at_end = lpos == n;
+				const old = lpos;
+				const at_end = old == n;
 				for (let i = lpos; i < n; i += 1) {
 					buf[i - 1] = buf[i];
 				};
@@ -2127,14 +2047,15 @@ fn read_line(buf: []u8) size = {
 				if (at_end) {
 					out("\b \b");
 				} else {
-					repaint(buf, n, lpos);
+					repaint(buf, n, lpos, old);
 				};
 			};
 			continue;
 		};
 		if (c >= (' ': u8) && c < 0x7F) {
 			if (n + 1 < len(buf)) {
-				const at_end = lpos == n;
+				const old = lpos;
+				const at_end = old == n;
 				for (let i = n; i > lpos; i -= 1) {
 					buf[i] = buf[i - 1];
 				};
@@ -2144,7 +2065,7 @@ fn read_line(buf: []u8) size = {
 				if (at_end) {
 					rt::putc(c);
 				} else {
-					repaint(buf, n, lpos);
+					repaint(buf, n, lpos, old);
 				};
 			};
 		};
@@ -2164,10 +2085,12 @@ fn wait_byte() u8 = {
 	return 0;
 };
 
-// Draws the line again, with the cursor where it belongs.
-fn repaint(buf: []u8, n: size, lpos: size) void = {
+// Draws the line again, with the cursor where it belongs. The cursor starts
+// old_lpos bytes into the input, so that is how far back it has to move before
+// clearing; using the new position would step over the prompt and erase it.
+fn repaint(buf: []u8, n: size, lpos: size, old_lpos: size) void = {
 	// Back to the start of the line, clear it, and print it again.
-	for (let i = 0z; i < lpos; i += 1) {
+	for (let i = 0z; i < old_lpos; i += 1) {
 		out("\x1b[D");
 	};
 	out("\x1b[K");

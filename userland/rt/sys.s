@@ -186,6 +186,24 @@ rt.sys_surface_release:
 	int $0x80
 	ret
 
+.global rt.sys_wait
+rt.sys_wait:
+	movq $31, %rax
+	int $0x80
+	ret
+
+.global rt.sys_bell
+rt.sys_bell:
+	movq $32, %rax
+	int $0x80
+	ret
+
+.global rt.sys_sessions
+rt.sys_sessions:
+	movq $33, %rax
+	int $0x80
+	ret
+
 .data
 .align 8
 .global rt.arg_ptr

@@ -38,6 +38,122 @@ export fn set_target(ses: size) void = targetses = ses;
 // as it enters, and a shell's first words are printed immediately after that.
 export fn set_spawn(ses: size) void = sched_set_spawn(ses);
 
+// A session record is a small piece of kernel state a compositor can tag. The
+// kernel still knows nothing about windows: a tag is just a label someone gave
+// to an opaque session number, and the generation changes when a bell is rung.
+// Programs can read the records and wait for a generation to change instead of
+// spinning on a file or a clock.
+export def MAXSESSIONS: size = 6;
+export def TAGLEN: size = 32;
+
+type record = struct {
+	used: bool,
+	tag: [TAGLEN]u8,
+	taglen: size,
+	gen: u64,
+};
+
+let records: [MAXSESSIONS]record = [record {
+	used = false, tag = [0...], taglen = 0, gen = 0,
+}...];
+
+// A session exists as soon as a thread is put in it, even before anyone has
+// named it. Session 0 is the one the boot shell starts in.
+export fn note(ses: size) void = {
+	if (ses < MAXSESSIONS) {
+		records[ses].used = true;
+	};
+};
+
+fn putn(buf: []u8, v: u64) size = {
+	let tmp: [20]u8 = [0...];
+	let i = 0z;
+	let x = v;
+	if (x == 0) {
+		tmp[0] = '0': u8;
+		i = 1;
+	} else {
+		for (x > 0) {
+			tmp[i] = ((x % 10): u8) + ('0': u8);
+			i += 1;
+			x /= 10;
+		};
+	};
+	let n = 0z;
+	for (i > 0 && n < len(buf)) {
+		i -= 1;
+		buf[n] = tmp[i];
+		n += 1;
+	};
+	return n;
+};
+
+fn puts(buf: []u8, s: str) size = {
+	const b = *(&s: *[]u8);
+	let n = 0z;
+	for (let i = 0z; i < len(b) && n < len(buf); i += 1) {
+		buf[n] = b[i];
+		n += 1;
+	};
+	return n;
+};
+
+// Rings a session's bell. The new tag replaces the old one, and the generation
+// is what waiters compare against. Only printable, non-space bytes are kept so
+// a tag stays one word in the text listing of records.
+export fn bell(ses: size, data: []u8) u64 = {
+	if (ses >= MAXSESSIONS) {
+		return ~0u64;
+	};
+	const r = &records[ses];
+	r.used = true;
+	r.taglen = 0;
+	for (let i = 0z; i < len(data) && r.taglen < TAGLEN; i += 1) {
+		const ch = data[i];
+		if (ch < 0x21 || ch > 0x7e) {
+			break;
+		};
+		r.tag[r.taglen] = ch;
+		r.taglen += 1;
+	};
+	r.gen += 1;
+	return r.gen;
+};
+
+export fn generation(ses: size) u64 = {
+	if (ses >= MAXSESSIONS) {
+		return ~0u64;
+	};
+	return records[ses].gen;
+};
+
+// /proc/sessions and the SESSIONS syscall share this text form: one record per
+// line, "session tag gen generation". An untagged session uses "-" for a tag.
+export fn list(buf: []u8) size = {
+	let n = 0z;
+	for (let i = 0z; i < MAXSESSIONS; i += 1) {
+		if (!records[i].used) {
+			continue;
+		};
+		n += putn(buf[n..], i: u64);
+		n += puts(buf[n..], " ");
+		if (records[i].taglen == 0) {
+			n += puts(buf[n..], "-");
+		} else {
+			for (let j = 0z; j < records[i].taglen; j += 1) {
+				if (n < len(buf)) {
+					buf[n] = records[i].tag[j];
+					n += 1;
+				};
+			};
+		};
+		n += puts(buf[n..], " gen ");
+		n += putn(buf[n..], records[i].gen);
+		n += puts(buf[n..], "\n");
+	};
+	return n;
+};
+
 // A byte of console output, tagged with the session it came from. Two bytes
 // per character: the session number, then the byte.
 export fn putc(ch: u8, ses: size) void = {

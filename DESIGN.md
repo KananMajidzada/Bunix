@@ -456,6 +456,11 @@ back the surface id; the program writes pixels into them and rings `/dev/flip`,
 and the manager composes the finished picture without copying it across a
 system call. Doom and `fbtest` both use that one path.
 
+Sessions carry a short tag and a generation as well. A program can ring a
+session bell to change the tag and wake waiters; another can park in a wait
+until the generation moves on or a deadline passes. The kernel does no window
+policy here, and the shell has no special command for it.
+
 Started: the port environment. A POSIX shim in userspace gives the user program
 `open`, `read`, `write`, `close`, and `lseek` over the native whole-file calls.
 `wc`, `grep`, and `cp` are written against it, and each is a loadable image of

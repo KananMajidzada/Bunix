@@ -112,7 +112,7 @@ fn read_version() u16 = {
 fn irq_of(magic: u8) u8 = {
 	switch (magic) {
 	case 1 =>
-		return 9;
+		return 2;
 	case 2 =>
 		return 5;
 	case 4 =>
@@ -124,14 +124,31 @@ fn irq_of(magic: u8) u8 = {
 	};
 };
 
-// The lowest set bit of each nibble: the mixer packs the 8-bit DMA channel
-// in the low half and the 16-bit channel in the high half.
-fn channel_of(mask: u8, shift: u8) u8 = {
-	const m = (mask >> shift) & 0x0F;
-	for (let i = 0u8; i < 4; i += 1) {
-		if ((m & (1: u8 << i)) != 0) {
-			return i;
+// Mixer register 0x81 names the DMA channels by bit number: bit 0 is
+// channel 0, bit 1 is channel 1, bit 3 is channel 3, and bits 5, 6 and 7
+// are the 16-bit channels 5, 6 and 7. Bit 2 and bit 4 are reserved. The
+// bits are not packed from zero, so a shift would name the wrong wire.
+fn channel_of(mask: u8, high: bool) u8 = {
+	if (high) {
+		if ((mask & 0x20) != 0) {
+			return 5;
 		};
+		if ((mask & 0x40) != 0) {
+			return 6;
+		};
+		if ((mask & 0x80) != 0) {
+			return 7;
+		};
+		return 0xFF;
+	};
+	if ((mask & 0x01) != 0) {
+		return 0;
+	};
+	if ((mask & 0x02) != 0) {
+		return 1;
+	};
+	if ((mask & 0x08) != 0) {
+		return 3;
 	};
 	return 0xFF;
 };
@@ -146,8 +163,9 @@ fn probe(b: u16) bool = {
 	// settings come from it rather than from a guess.
 	const magic = mix_read(0x80);
 	irqline = irq_of(magic);
-	const low = channel_of(mix_read(0x81), 0);
-	const high = channel_of(mix_read(0x81), 4);
+	const mix81 = mix_read(0x81);
+	const low = channel_of(mix81, false);
+	const high = channel_of(mix81, true);
 	if (low < 4) {
 		dma_low = low;
 	};

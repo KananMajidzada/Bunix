@@ -5,6 +5,33 @@ use rt;
 
 let lastbtn: u8 = 0;
 let in_poll = false;
+let serial_only = false;
+let display_started = false;
+
+// The boot command line can ask for a serial console before the machine's
+// video has been probed. The display itself is started later, once the kernel
+// knows whether a framebuffer exists.
+export fn set_serial_only(only: bool) void = {
+	serial_only = only;
+};
+
+export fn configure(only: bool) void = {
+	serial_only = only;
+	if (!only && !display_started) {
+		vga_init();
+		mouse_init();
+		vga_use_framebuffer(true);
+		display_started = true;
+	};
+};
+
+// A window manager owns the framebuffer once it starts. Until then, and on a
+// disk boot that has no desktop, the text console paints into it directly.
+export fn use_framebuffer(on: bool) void = {
+	if (!serial_only && display_started) {
+		vga_use_framebuffer(on);
+	};
+};
 
 // Everything goes to both screens. The serial port carries the bytes straight
 // through for a terminal to interpret; the compositor draws them in the
@@ -18,6 +45,9 @@ let in_poll = false;
 // the picture really does change all over, such as a scroll or a resize.
 export fn putc(ch: u8) void = {
 	serial_putc(ch);
+	if (serial_only) {
+		return;
+	};
 	vga_putc(ch);
 	session::putc(ch, session::target());
 };
@@ -71,6 +101,11 @@ export fn println(s: str) void = {
 };
 
 export fn clear() void = {
+	if (serial_only) {
+		// A terminal understands this; the text console has its own clear.
+		print("\x1B[2J\x1B[H");
+		return;
+	};
 	vga_clear();
 };
 
@@ -119,6 +154,10 @@ export fn getch() u8 = {
 		if (serial_has_data()) {
 			return serial_getc();
 		};
+		if (serial_only) {
+			architecture::pause();
+			continue;
+		};
 		if (keyboard_has_data()) {
 			const ch = keyboard_getc();
 			if (ch != 0) {
@@ -133,6 +172,9 @@ export fn getch() u8 = {
 // one thread can be waiting for input, so a guard keeps a preempted draw from
 // being interleaved by another one.
 export fn poll_mouse() void = {
+	if (serial_only) {
+		return;
+	};
 	const irq = architecture::irq_save();
 	if (in_poll) {
 		architecture::irq_restore(irq);
@@ -164,6 +206,9 @@ export fn pollch() u8 = {
 		sched::queue_input_to(sched::focus_thread(), b);
 		return b;
 	};
+	if (serial_only) {
+		return 0;
+	};
 	if (keyboard_has_data()) {
 		return keyboard_getc();
 	};
@@ -181,10 +226,11 @@ export fn keyev() u64 = {
 	// The machine checks the permission for input and output against the
 	// task state segment, and there is none until it is set up.
 	architecture::tss_init();
-	architecture::outb(0x3F8, 0x43);
 	serial_init();
-	vga_init();
-	mouse_init();
-	keyboard_init();
+	// The display and pointer are set up once the boot command line has been
+	// read in main. A headless bring-up must not touch either of them.
+	// The keyboard is brought up in main, after the IDT and the PIC know
+	// where IRQ1 goes. Enabling it here would raise interrupts into a table
+	// that has not been installed yet.
 	rt::con_write = &write;
 };

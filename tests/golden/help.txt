@@ -1,0 +1,84 @@
+bunix shell. The commands are:
+  cat      print files
+  cd       move to another directory
+  pwd      say where this is
+  ls       list a directory
+  echo     say a line back
+  write    write a file, -a to append
+  mkdir    make a directory, -p for its parents
+  touch    make an empty file
+  rm       remove a file, -r for a whole tree
+  hd       dump a file in hex
+  weave    graft a tree into this namespace: weave src dst
+  unweave  take a graft back out: unweave dst
+  post     publish a directory under /dock: post name path
+  withdraw take a posted service down: withdraw name
+  cc       compile and link a C program
+  env      list the environment
+  export   set an environment variable
+  unset    remove an environment variable
+  alias    name a command for something else
+  unalias  forget an alias
+  history  list the commands that have been run
+  which    say where a command is
+  man      say what a command does
+  uptime   say how long the machine has been up
+  free     say how much memory is left
+  vol      say or set the sound volume: vol [0-100]
+  sleep    wait for a number of seconds
+  clear    clear the screen
+  true     do nothing, and succeed
+  false    do nothing, and fail
+  user     start a program of its own
+  multi    start three programs at once
+  version  say what this is
+  panic    show the panic screen on purpose
+  fault    force a fault into the panic screen
+  help     say what can be done
+  tutorial a walk through the system
+  exit     leave the shell
+  halt     stop the machine
+  poweroff stop the machine
+  sort     sort the lines: -n numbers, -r back, -u one of each
+  uniq     drop the lines that repeat
+  head     the first lines: -n N or -N
+  tail     the last lines: -n N or -N
+  tr       translate characters, as in a-z, or -d to drop
+  rev      turn the lines of a file around
+  seq      print a run of numbers
+  expr     do arithmetic
+  basename the last part of a path
+  dirname  the directory a path is in
+  stat     say what a path is
+  du       say how big a tree is
+  df       say how much room is left
+  test     ask about a path
+  find     look for a name in a tree: -name pattern
+  tree     print a tree
+  wc       count lines, words and bytes: -l -w -c
+  grep     print lines holding a pattern: -i -v -n -c
+  cp       copy: -r a tree, or many files to a directory
+  mv       move a file
+  nl       number the lines of a file
+  cut      take parts of each line
+  paste    put files side by side
+  comm     three columns of two sorted files: -1 -2 -3
+  diff     what is different between two files
+  od       dump a file in octal and hex
+  strings  the printable parts of a file
+  cksum    a checksum of a file
+  file     say what a file is
+  uname    the machine this is
+  id       which process this is
+  split    split a file into pieces: -l lines, a name
+  ps       the processes that are running
+  kill     stop a process
+  install  put Bunix on a disk
+  fsck     check the disk filesystem: --fix to repair
+  hello    say hello from a program of its own
+  mei      an editor, Ctrl-S to save and quit
+  tcc      the C compiler that cc drives
+  test_c   test the C runtime
+  type     say what a command is
+  pushd    remember a directory and move
+  popd     go back to a remembered directory

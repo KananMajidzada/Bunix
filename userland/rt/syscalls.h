@@ -47,6 +47,9 @@ typedef long ssize_t;
 #define SYS_SURFACE_NEW 28
 #define SYS_SURFACE_MAP 29
 #define SYS_SURFACE_RELEASE 30
+#define SYS_WAIT        31
+#define SYS_BELL        32
+#define SYS_SESSIONS    33
 
 #define BUNIX_PANIC_MAGIC 0x42554E49u
 
@@ -258,6 +261,24 @@ static inline uint32_t *bunix_surface_map(uint64_t id) {
 
 static inline int bunix_surface_release(uint64_t id) {
     return (int)syscall1(SYS_SURFACE_RELEASE, id);
+}
+
+// Tagged session records. WAIT parks the caller until the generation moves on
+// from `gen`, returning the new generation, or ~0 on timeout or a bad session.
+// Pass ~0 as the session to mean "the session this program is in". BELL writes
+// a new tag and wakes waiters. SESSIONS reads the text listing of records.
+static inline uint64_t bunix_wait(uint64_t ses, uint64_t gen,
+                                  uint64_t timeout_ms) {
+    return syscall3(SYS_WAIT, ses, gen, timeout_ms);
+}
+
+static inline uint64_t bunix_bell(uint64_t ses, const char *tag) {
+    uint64_t n = path_len(tag);
+    return syscall3(SYS_BELL, (uint64_t)tag, n, ses);
+}
+
+static inline size_t bunix_sessions(char *buf, size_t count) {
+    return (size_t)syscall2(SYS_SESSIONS, (uint64_t)buf, count);
 }
 
 #endif

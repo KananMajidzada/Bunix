@@ -174,11 +174,34 @@ export fn keyboard_init() void = {
 	architecture::outb(0x64, 0x20);			// ask for the configuration byte
 	kb_wait_read();
 	const cfg = architecture::inb(0x60);
-	// Bit 0 off asks the controller to raise an interrupt for each key.
+	// Bit 0 on asks the controller to raise IRQ1 for each key. Leaving it
+	// clear makes the ring buffer fill with scancodes nobody ever takes.
 	kb_wait_write();
 	architecture::outb(0x64, 0x60);			// this is the configuration byte
 	kb_wait_write();
-	architecture::outb(0x60, cfg & 0xFE);
+	architecture::outb(0x60, cfg | 1);
+	// The tables below speak scancode set 1, so ask for it rather than
+	// trusting whatever set the firmware left selected. A byte sent to the
+	// keyboard goes through the controller's "write to keyboard" command,
+	// and each byte is acknowledged by the keyboard.
+	kb_send(0xF0);
+	kb_send(0x01);
+};
+
+fn kb_send(v: u8) void = {
+	kb_wait_write();
+	// 0xD2 writes to the keyboard. 0xD4 would send these bytes to the
+	// mouse and knock it out of reporting mode, which is why the pointer
+	// stopped moving after the keyboard was set up.
+	architecture::outb(0x64, 0xD2);
+	kb_wait_write();
+	architecture::outb(0x60, v);
+	for (let i = 0; i < 100000; i += 1) {
+		if ((architecture::inb(0x64) & 1) != 0) {
+			_ = architecture::inb(0x60);	// the acknowledgement
+			break;
+		};
+	};
 };
 
 // Called from the keyboard interrupt.
@@ -351,6 +374,7 @@ let kevn: size = 0;
 // event queue's own tracking. It is separate from the character queue's ext
 // because the two are drained at different times and must not share a flag.
 let kevext = false;
+let pauseleft: u8 = 0;
 
 fn kevput(e: u64) void = {
 	if (kevn == KEV) {
@@ -367,12 +391,19 @@ fn kevput(e: u64) void = {
 // Records one scancode as an edge. The E0 prefix is remembered rather than
 // queued, so an extended key arrives as a single event carrying KEY_EXT.
 fn note_event(sc: u8) void = {
+	if (pauseleft > 0) {
+		// Pause sends E1 1D 45 E1 9D C5. All six bytes belong to it;
+		// letting the rest through would press phantom keys.
+		pauseleft -= 1;
+		kevext = false;
+		return;
+	};
 	if (sc == 0xE0) {
 		kevext = true;
 		return;
 	};
 	if (sc == 0xE1) {
-		// Pause sends E1 1D 45 E1 9D C5 and has no edge worth keeping.
+		pauseleft = 5;
 		kevext = false;
 		return;
 	};

@@ -55,6 +55,8 @@ export type node = struct {
 	disk: bool,
 	dblock: u32,
 	dlen: u32,
+	// Generation of this directory's last good on-disk block.
+	dgen: u32,
 	// A name that stands for another node. Walking through it carries on in
 	// the target, while the name it was posted under stays the one people see.
 	alias: size,
@@ -134,7 +136,7 @@ let nodes: [MAXNODE]node = [node {
 	nam = [0...], nlen = 0, isdir = false, nchild = 0, children = [0...],
 	content = [], gen = null, gdsk = null, writable = false, wdev = null,
 	wdsk = null, wlen = 0, wbuf = 0, wcap = 0, disk = false, dblock = 0, dlen = 0,
-	alias = 0, fsize = 0,
+	dgen = 0, alias = 0, fsize = 0,
 }...];
 let nnodes: size = 0;
 let root: size = 0;
@@ -166,6 +168,35 @@ def DROOT: u32 = 1;
 def DBLK: u32 = 4;
 let dnext: u32 = DROOT + 1;
 let mntroot: size = 0;
+
+// The superblock sector carries two copies of its small header and one
+// write-ahead log. A write records the directory entry it is about to change
+// before it touches that directory, so an interrupted write can be rolled
+// back or rolled forward from the log at the next mount.
+def SBBACK: size = 32;
+def SBLOG: size = 128;
+def SBLOGEND: size = 240;
+def DENTS: size = 11;
+def DGEN: size = 464;
+def DCRC: size = 468;
+def LOGGEN: size = 0;
+def LOGOP: size = 4;
+def LOGPARENT: size = 8;
+def LOGIDX: size = 12;
+def LOGOLDC: size = 16;
+def LOGNEWC: size = 20;
+def LOGOLD: size = 24;
+def LOGNEW: size = 66;
+def LOGCRC: size = 108;
+def LOGLEN: size = 112;
+let sbgen: u32 = 1;
+let sblog: [LOGLEN]u8 = [0...];
+// A corrupt directory can point back at itself. The walk keeps a short list
+// of blocks already visited so that mounting stops instead of recursing
+// forever through the same block.
+def DSEEN: size = 32;
+let dseen: [DSEEN]u32 = [0...];
+let dseenn: size = 0;
 
 // Where the filesystem on the disk begins. A disk that has been installed
 // on has a partition table at the front of it, and the installer leaves a
@@ -224,6 +255,7 @@ fn mknode(name: str, isdir: bool) size = {
 	nd.disk = false;
 	nd.dblock = 0;
 	nd.dlen = 0;
+	nd.dgen = 0;
 	nd.alias = 0;
 	nd.fsize = 0;
 	nused += 1;
@@ -488,6 +520,10 @@ fn gen_self(buf: []u8) size = {
 	return n;
 };
 
+// The kernel's tagged session records, one per line. Programs can get the same
+// text through the SESSIONS syscall; this file is for people and shell pipes.
+fn gen_sessions(buf: []u8) size = return sched::session_list(buf);
+
 // The kernel's own image, as it was loaded. The machine reads it to put
 // itself on a disk.
 fn kernel_gen(buf: []u8, off: u64, n: size) size = {
@@ -522,6 +558,18 @@ fn gen_disk(buf: []u8) size = {
 	n += 1;
 	n += put_str(buf[n..], "drive ");
 	n += put_str(buf[n..], if (block::present_drive()) "present" else "absent");
+	buf[n] = '\n': u8;
+	n += 1;
+	n += put_str(buf[n..], "model ");
+	n += put_str(buf[n..], block::model());
+	buf[n] = '\n': u8;
+	n += 1;
+	n += put_str(buf[n..], "removable ");
+	n += put_str(buf[n..], if (block::is_removable()) "yes" else "no");
+	buf[n] = '\n': u8;
+	n += 1;
+	n += put_str(buf[n..], "table ");
+	n += put_str(buf[n..], block::table_name());
 	buf[n] = '\n': u8;
 	n += 1;
 	// Where the filesystem is, so that the installer can say so in the
@@ -747,6 +795,18 @@ fn session_focus_write(data: []u8, off: u64) size = {
 		return 0;
 	};
 	session::set_focus(data[0]: size);
+	return len(data);
+};
+
+// /dev/fbconsole: a compositor writes zero when it takes the screen over, so
+// the text console stops painting characters into the same pixels. Writing a
+// one hands the screen back to the text console.
+fn fb_console_write(data: []u8, off: u64) size = {
+	_ = off;
+	if (len(data) < 1) {
+		return 0;
+	};
+	console::use_framebuffer(data[0] != 0);
 	return len(data);
 };
 
@@ -1120,10 +1180,12 @@ fn spk_ws(c: u8) bool = {
 		|| c == ('\r': u8);
 };
 
-// Byte-order helpers for the on-disk format. The superblock lives in sector 0:
-// magic "BUNX2" at byte 0, the root directory block at byte 8, the next free
-// block at byte 12. A directory block is a count byte followed by 42-byte
-// entries: type, name length, name, data block, length in bytes.
+// Byte-order helpers for the on-disk format. A superblock sector carries two
+// copies of a small header (magic "BUNX3", root, next block, generation,
+// checksum) and one write-ahead log of a directory entry change. A directory
+// block is a count byte, up to eleven 42-byte entries, a generation and a
+// checksum. The magic changed from BUNX2 because those disks have neither
+// copies nor checksums and must not be mistaken for this format.
 fn wle(b: []u8, off: size, v: u32) void = {
 	b[off] = v: u8;
 	b[off + 1] = (v >> 8): u8;
@@ -1136,16 +1198,53 @@ fn rle(b: []u8, off: size) u32 = {
 		| ((b[off + 2]: u32) << 16) | ((b[off + 3]: u32) << 24);
 };
 
-fn sb_write() void = {
+fn dcrc(b: []u8) u32 = {
+	let crc = 0xFFFFFFFFu32;
+	for (let i = 0z; i < len(b); i += 1) {
+		crc ^= b[i]: u32;
+		for (let j = 0z; j < 8; j += 1) {
+			const poly = if ((crc & 1) != 0) 0xEDB88320u32 else 0u32;
+			crc = (crc >> 1) ^ poly;
+		};
+	};
+	return crc ^ 0xFFFFFFFFu32;
+};
+
+fn sb_copy(b: []u8, base: size, gen: u32) void = {
+	for (let i = 0z; i < 32; i += 1) {
+		b[base + i] = 0;
+	};
+	b[base] = 'B': u8;
+	b[base + 1] = 'U': u8;
+	b[base + 2] = 'N': u8;
+	b[base + 3] = 'X': u8;
+	b[base + 4] = '3': u8;
+	wle(b, base + 8, DROOT);
+	wle(b, base + 12, dnext);
+	wle(b, base + 16, gen);
+	wle(b, base + 20, dcrc(b[base..base + 20]));
+};
+
+fn sb_copy_gen(b: []u8, base: size, next: *u32) u32 = {
+	if (b[base] != 'B' || b[base + 1] != 'U' || b[base + 2] != 'N'
+			|| b[base + 3] != 'X' || b[base + 4] != '3') {
+		return 0;
+	};
+	if (rle(b, base + 20) != dcrc(b[base..base + 20])) {
+		return 0;
+	};
+	*next = rle(b, base + 12);
+	return rle(b, base + 16);
+};
+
+fn sb_write() bool = {
 	let b: [512]u8 = [0...];
-	b[0] = 'B': u8;
-	b[1] = 'U': u8;
-	b[2] = 'N': u8;
-	b[3] = 'X': u8;
-	b[4] = '2': u8;
-	wle(b, 8, DROOT);
-	wle(b, 12, dnext);
-	block::write(dsect(0), b[..]);
+	sb_copy(b, 0, sbgen);
+	sb_copy(b, SBBACK, sbgen);
+	for (let i = 0z; i < LOGLEN; i += 1) {
+		b[SBLOG + i] = sblog[i];
+	};
+	return block::write(dsect(0), b[..]);
 };
 
 fn sb_read() bool = {
@@ -1153,17 +1252,126 @@ fn sb_read() bool = {
 	if (!block::read(dsect(0), b[..])) {
 		return false;
 	};
-	if (b[0] != 'B' || b[1] != 'U' || b[2] != 'N' || b[3] != 'X' || b[4] != '2') {
+	let n1 = 0u32;
+	let n2 = 0u32;
+	const g1 = sb_copy_gen(b, 0, &n1);
+	const g2 = sb_copy_gen(b, SBBACK, &n2);
+	if (g1 == 0 && g2 == 0) {
 		return false;
 	};
-	dnext = rle(b, 12);
+	if (g1 >= g2) {
+		dnext = n1;
+		sbgen = g1;
+	} else {
+		dnext = n2;
+		sbgen = g2;
+	};
+	for (let i = 0z; i < LOGLEN; i += 1) {
+		sblog[i] = b[SBLOG + i];
+	};
+	if (!log_valid(sblog[..])) {
+		log_zero();
+	};
 	return true;
+};
+
+fn log_zero() void = {
+	for (let i = 0z; i < LOGLEN; i += 1) {
+		sblog[i] = 0;
+	};
+};
+
+fn log_valid(buf: []u8) bool = {
+	return rle(buf, LOGCRC) == dcrc(buf[..LOGCRC]);
+};
+
+fn log_set(gen: u32, parent: u32, idx: size, old: []u8, new: []u8,
+		oldcnt: size, newcnt: size) void = {
+	log_zero();
+	wle(sblog, LOGGEN, gen);
+	wle(sblog, LOGOP, 1);
+	wle(sblog, LOGPARENT, parent);
+	wle(sblog, LOGIDX, idx: u32);
+	wle(sblog, LOGOLDC, oldcnt: u32);
+	wle(sblog, LOGNEWC, newcnt: u32);
+	for (let i = 0z; i < 42; i += 1) {
+		sblog[LOGOLD + i] = old[i];
+		sblog[LOGNEW + i] = new[i];
+	};
+	wle(sblog, LOGCRC, dcrc(sblog[..LOGCRC]));
+};
+
+fn log_done(gen: u32) void = {
+	log_zero();
+	if (gen > sbgen) {
+		sbgen = gen;
+	};
+	_ = sb_write();
+};
+
+fn entry_put(b: []u8, off: size, typ: u8, name: []u8,
+		dblock: u32, dlen: u32) void = {
+	for (let i = 0z; i < 42; i += 1) {
+		b[off + i] = 0;
+	};
+	b[off] = typ;
+	const n = if (len(name) < 32) len(name) else 32z;
+	b[off + 1] = n: u8;
+	for (let i = 0z; i < n; i += 1) {
+		b[off + 2 + i] = name[i];
+	};
+	wle(b, off + 34, dblock);
+	wle(b, off + 38, dlen);
+};
+
+fn entry_from_node(b: []u8, off: size, id: size) void = {
+	const cn = &nodes[id];
+	entry_put(b, off, if (cn.isdir) 2 else 1, cn.nam[..cn.nlen],
+		cn.dblock, cn.dlen);
+};
+
+// Rolls back an entry whose directory block was not written with the logged
+// generation, or acknowledges one that was. The log is then cleared in both
+// superblock copies so the same write is never replayed twice.
+fn recover_log() void = {
+	if (!log_valid(sblog[..]) || rle(sblog, LOGOP) == 0) {
+		return;
+	};
+	const gen = rle(sblog, LOGGEN);
+	const parent = rle(sblog, LOGPARENT);
+	if (parent != DROOT && parent >= dnext) {
+		log_zero();
+		return;
+	};
+	let b: [512]u8 = [0...];
+	if (!block::read(dsect(parent), b[..])) {
+		return;
+	};
+	const applied = rle(b, DCRC) == dcrc(b[..DCRC]) && rle(b, DGEN) == gen;
+	if (!applied) {
+		const idx = rle(sblog, LOGIDX): size;
+		if (idx >= DENTS) {
+			return;
+		};
+		b[0] = (rle(sblog, LOGOLDC)): u8;
+		const off = 1 + idx * 42;
+		for (let i = 0z; i < 42; i += 1) {
+			b[off + i] = sblog[LOGOLD + i];
+		};
+		wle(b, DGEN, gen + 1);
+		wle(b, DCRC, dcrc(b[..DCRC]));
+		if (!block::write(dsect(parent), b[..])) {
+			return;
+		};
+	};
+	console::println("fs: recovered an interrupted directory write");
+	log_done(gen + 1);
 };
 
 fn dalloc() u32 = {
 	const blk = dnext;
 	dnext += 1;
-	sb_write();
+	_ = sb_write();
 	return blk;
 };
 
@@ -1182,26 +1390,47 @@ fn dfind_parent(id: size) size = {
 	return NOCHILD;
 };
 
-fn dsave_dir(id: size) void = {
+fn dfind_index(parent: size, id: size) size = {
+	const nd = &nodes[parent];
+	for (let i = 0z; i < nd.nchild; i += 1) {
+		if (nd.children[i] == id) {
+			return i;
+		};
+	};
+	return NOCHILD;
+};
+
+fn dir_build(id: size, b: []u8, gen: u32) bool = {
 	const nd = &nodes[id];
-	let b: [512]u8 = [0...];
+	if (nd.nchild > DENTS) {
+		return false;
+	};
+	for (let i = 0z; i < 512; i += 1) {
+		b[i] = 0;
+	};
 	b[0] = nd.nchild: u8;
 	for (let i = 0z; i < nd.nchild; i += 1) {
-		const c = nd.children[i];
-		const cn = &nodes[c];
-		const off = 1 + i * 42;
-		b[off] = if (cn.isdir) 2 else 1;
-		b[off + 1] = cn.nlen: u8;
-		for (let j = 0z; j < cn.nlen && j < 32; j += 1) {
-			b[off + 2 + j] = cn.nam[j];
-		};
-		for (let j = cn.nlen; j < 32; j += 1) {
-			b[off + 2 + j] = 0;
-		};
-		wle(b, off + 34, cn.dblock);
-		wle(b, off + 38, cn.dlen);
+		entry_from_node(b[..], 1 + i * 42, nd.children[i]);
 	};
-	block::write(dsect(nd.dblock), b[..]);
+	wle(b, DGEN, gen);
+	wle(b, DCRC, dcrc(b[..DCRC]));
+	return true;
+};
+
+fn dsave_dir_gen(id: size, gen: u32) bool = {
+	let b: [512]u8 = [0...];
+	if (!dir_build(id, b[..], gen)) {
+		return false;
+	};
+	if (!block::write(dsect(nodes[id].dblock), b[..])) {
+		return false;
+	};
+	nodes[id].dgen = gen;
+	return true;
+};
+
+fn dsave_dir(id: size) bool = {
+	return dsave_dir_gen(id, nodes[id].dgen + 1);
 };
 
 fn dpull(id: size) void = {
@@ -1209,38 +1438,63 @@ fn dpull(id: size) void = {
 	if (nd.dlen == 0) {
 		return;
 	};
+	// Reserve the whole file first. Growing a buffer a sector at a time loses
+	// what was copied so far: wreserve carries nd.wlen bytes over, and that
+	// count is only known once every sector has been read.
+	const todo = nd.dlen: size;
+	if (!wreserve(nd, todo)) {
+		return;
+	};
 	let loc: [512]u8 = [0...];
 	let got = 0z;
-	let todo = nd.dlen: size;
 	let blk = nd.dblock;
-	for (todo > 0) {
+	for (got < todo) {
 		if (!block::read(dsect(blk), loc[..])) {
 			break;
 		};
-		const take = if (512z < todo) 512z else todo;
-		if (!wreserve(nd, got + take)) {
-			break;
-		};
+		const take = if (512z < todo - got) 512z else todo - got;
 		for (let i = 0z; i < take; i += 1) {
 			*((nd.wbuf + (got + i)): *u8) = loc[i];
 		};
 		got += take;
-		todo -= take;
 		blk += 1;
 	};
 	nd.wlen = got;
 };
 
 fn dload_dir(id: size, blk: u32) void = {
+	if (dseenn >= DSEEN || nnodes >= MAXNODE - 8) {
+		return;
+	};
+	for (let i = 0z; i < dseenn; i += 1) {
+		if (dseen[i] == blk) {
+			console::print("fs: directory loop at block ");
+			console::printnum(blk: u64);
+			console::println("");
+			return;
+		};
+	};
+	dseen[dseenn] = blk;
+	dseenn += 1;
 	let b: [512]u8 = [0...];
 	if (!block::read(dsect(blk), b[..])) {
 		return;
 	};
 	const cnt = b[0]: size;
+	if (cnt > DENTS || rle(b, DCRC) != dcrc(b[..DCRC])) {
+		console::print("fs: bad directory block ");
+		console::printnum(blk: u64);
+		console::println("");
+		return;
+	};
+	nodes[id].dgen = rle(b, DGEN);
 	for (let i = 0z; i < cnt; i += 1) {
 		const off = 1 + i * 42;
 		const isdir = b[off] == 2;
 		const nlen = b[off + 1]: size;
+		if (nlen == 0 || nlen > 31) {
+			continue;
+		};
 		const nm = b[off + 2..off + 2 + nlen];
 		const child = mknode(*(&nm: *str), isdir);
 		nodes[child].disk = true;
@@ -1257,34 +1511,62 @@ fn dload_dir(id: size, blk: u32) void = {
 	};
 };
 
-fn dstore(id: size) void = {
+fn dstore(id: size) bool = {
 	const nd = &nodes[id];
-	if (nd.dblock == 0 && nd.wlen > 0) {
-		nd.dblock = dnext;
-		dnext += DBLK;
-		sb_write();
+	const parent = dfind_parent(id);
+	if (parent == NOCHILD) {
+		return false;
 	};
-	if (nd.dblock != 0) {
-		let b: [512]u8 = [0...];
-		let pos = 0z;
-		const last = nd.dblock + DBLK;
-		for (let blk = nd.dblock; blk < last; blk += 1) {
-			for (let j = 0z; j < 512; j += 1) {
-				b[j] = 0;
-			};
-			const take = if (512z < nd.wlen - pos) 512z else nd.wlen - pos;
-			for (let j = 0z; j < take; j += 1) {
-				b[j] = *((nd.wbuf + (pos + j)): *u8);
-			};
-			block::write(dsect(blk), b[..]);
-			pos += take;
-			if (pos >= nd.wlen) {
-				break;
-			};
+	const idx = dfind_index(parent, id);
+	if (idx == NOCHILD || idx >= DENTS) {
+		return false;
+	};
+	let oldent: [42]u8 = [0...];
+	entry_from_node(oldent[..], 0, id);
+	let newent: [42]u8 = [0...];
+	// A zero length is a real write: it truncates the file. Every nonempty
+	// write takes a fresh run. Reusing the old blocks would leave the old
+	// directory entry describing half-written data if the machine stopped in
+	// the middle; old runs are left for fsck to reclaim.
+	const need = ((nd.wlen + 511) / 512): u32;
+	let first = 0u32;
+	if (need == 0) {
+		nd.dblock = 0;
+	};
+	if (need > 0) {
+		first = dnext;
+		dnext += need;
+		_ = sb_write();
+		nd.dblock = first;
+	};
+	let b: [512]u8 = [0...];
+	let pos = 0z;
+	for (let blk = first; blk < first + need; blk += 1) {
+		for (let j = 0z; j < 512; j += 1) {
+			b[j] = 0;
 		};
-		nd.dlen = nd.wlen: u32;
-		dsave_dir(dfind_parent(id));
+		const take = if (512z < nd.wlen - pos) 512z else nd.wlen - pos;
+		for (let j = 0z; j < take; j += 1) {
+			b[j] = *((nd.wbuf + (pos + j)): *u8);
+		};
+		if (!block::write(dsect(blk), b[..])) {
+			return false;
+		};
+		pos += take;
+		if (pos >= nd.wlen) {
+			break;
+		};
 	};
+	nd.dlen = nd.wlen: u32;
+	entry_from_node(newent[..], 0, id);
+	const gen = nodes[parent].dgen + 1;
+	log_set(gen, nodes[parent].dblock, idx, oldent[..], newent[..],
+		nodes[parent].nchild, nodes[parent].nchild);
+	if (!dsave_dir_gen(parent, gen)) {
+		return false;
+	};
+	log_done(gen + 1);
+	return true;
 };
 
 fn dmount() void = {
@@ -1308,10 +1590,14 @@ fn dmount() void = {
 		};
 	};
 	if (sb_read()) {
+		recover_log();
+		dseenn = 0;
 		dload_dir(mntroot, DROOT);
 	} else {
-		sb_write();
-		dsave_dir(mntroot);
+		sbgen = 1;
+		log_zero();
+		_ = sb_write();
+		_ = dsave_dir(mntroot);
 	};
 };
 
@@ -1386,6 +1672,12 @@ export fn init() void = {
 		const c = mknode(*(&user::srcs[i].nam: *str), false);
 		nodes[c].content = user::srcs[i].bytes;
 		link(share, c);
+	};
+	// The compiler, its runtime and the small C programs are built from these
+	// sources. They are in the kernel like the headers are, so a disk boot can
+	// inspect and rebuild the tools it is using without a host tree.
+	for (let i = 0z; i < len(user::csrcs); i += 1) {
+		link_into(share, *(&user::csrcs[i].nam: *[]u8), user::csrcs[i].bytes);
 	};
 
 	// /dock is where services wait to be found. A program posts a name here
@@ -1497,6 +1789,10 @@ export fn init() void = {
 	nodes[sessionfocus].wdsk = &session_focus_write;
 	link(dev, sessionfocus);
 
+	const fbconsole = mknode("fbconsole", false);
+	nodes[fbconsole].wdsk = &fb_console_write;
+	link(dev, fbconsole);
+
 	const sessionspawn = mknode("sessionspawn", false);
 	nodes[sessionspawn].wdsk = &session_spawn_write;
 	link(dev, sessionspawn);
@@ -1577,6 +1873,10 @@ export fn init() void = {
 	const self = mknode("self", false);
 	nodes[self].gen = &gen_self;
 	link(proc, self);
+
+	const sessions = mknode("sessions", false);
+	nodes[sessions].gen = &gen_sessions;
+	link(proc, sessions);
 
 	const files = mknode("files", false);
 	nodes[files].gen = &gen_files;
@@ -2036,6 +2336,21 @@ export fn read_at(path: str, off: u64, dest: []u8) size = {
 		copy_bytes(dest, nd.content[(off: size)..], n);
 		return n;
 	};
+	// A writable file is held whole in its node buffer, so an offset read can
+	// copy straight out of it. Staging it through filebuf would cap every read
+	// at BUFSZ, which stops a program from copying an executable it just built.
+	if (!nd.isdir && nd.writable) {
+		const held = nd.wlen;
+		if (off >= (held: u64)) {
+			return 0;
+		};
+		let n = held - (off: size);
+		if (n > len(dest)) {
+			n = len(dest);
+		};
+		copy_out(dest, nd.wbuf + (off: size), n);
+		return n;
+	};
 	// Everything else is read whole and served from the offset on.
 	const whole = read_node(id, filebuf[..]);
 	if (off >= (whole: u64)) {
@@ -2127,7 +2442,7 @@ export fn write_file(path: str, data: []u8) size = {
 	// not leave a tail behind.
 	nd.wlen = len(data);
 	if (nd.disk) {
-		dstore(id);
+		_ = dstore(id);
 	};
 	return len(data);
 };
@@ -2150,12 +2465,19 @@ export fn write_at(path: str, data: []u8, off: u64) size = {
 	if (!nd.writable) {
 		return 0;
 	};
-	const whole = read_node(id, filebuf[..]);
-	let n = len(data);
-	const end = off + (n: u64);
-	if (end > (whole: u64)) {
-		n = whole - (off: size);
+	// The whole file is already in its node buffer, including one loaded
+	// from disk. An offset past the end is an error, not an underflow that
+	// would turn the remaining length into a huge copy.
+	const whole = nd.wlen;
+	if (off > (whole: u64)) {
+		return 0;
 	};
+	let n = len(data);
+	const room = (whole: u64) - off;
+	if ((n: u64) > room) {
+		n = room: size;
+	};
+	const end = off + (n: u64);
 	if (n == 0) {
 		return 0;
 	};
@@ -2169,7 +2491,7 @@ export fn write_at(path: str, data: []u8, off: u64) size = {
 		nd.wlen = end: size;
 	};
 	if (nd.disk) {
-		dstore(id);
+		_ = dstore(id);
 	};
 	return n;
 };
@@ -2202,7 +2524,7 @@ export fn append_at(path: str, data: []u8, off: u64) size = {
 		nd.wlen = end: size;
 	};
 	if (nd.disk) {
-		dstore(id);
+		_ = dstore(id);
 	};
 	return len(data);
 };
@@ -2251,6 +2573,9 @@ export fn create(path: str, isdir: bool) bool = {
 	if (nodes[pid].nchild >= MAXCHILD || nnodes >= MAXNODE) {
 		return false;
 	};
+	if (nodes[pid].disk && nodes[pid].nchild >= DENTS) {
+		return false;
+	};
 	if (find(pid, base) != NOCHILD) {
 		return false;
 	};
@@ -2261,9 +2586,20 @@ export fn create(path: str, isdir: bool) bool = {
 		nodes[child].disk = true;
 		if (isdir) {
 			nodes[child].dblock = dalloc();
-			dsave_dir(child);
+			_ = dsave_dir(child);
 		};
-		dsave_dir(pid);
+		// The parent gains one entry at the end. Logging the empty old
+		// entry makes an interruption recoverable either way.
+		let oldent: [42]u8 = [0...];
+		let newent: [42]u8 = [0...];
+		entry_from_node(newent[..], 0, child);
+		const idx = nodes[pid].nchild - 1;
+		const gen = nodes[pid].dgen + 1;
+		log_set(gen, nodes[pid].dblock, idx, oldent[..], newent[..], idx, idx + 1);
+		if (!dsave_dir_gen(pid, gen)) {
+			return false;
+		};
+		log_done(gen + 1);
 	};
 	return true;
 };
@@ -2283,10 +2619,27 @@ export fn remove(path: str) bool = {
 	};
 	const parent = dfind_parent(id);
 	const wasdisk = nodes[id].disk;
+	let oldent: [42]u8 = [0...];
+	let idx = NOCHILD;
+	let oldcnt = 0z;
+	if (wasdisk && parent != NOCHILD) {
+		idx = dfind_index(parent, id);
+		oldcnt = nodes[parent].nchild;
+		if (idx != NOCHILD) {
+			entry_from_node(oldent[..], 0, id);
+		};
+	};
 	unlink(id);
 	free_node(id);
-	if (wasdisk && parent != NOCHILD) {
-		dsave_dir(parent);
+	if (wasdisk && parent != NOCHILD && idx != NOCHILD) {
+		let newent: [42]u8 = [0...];
+		const gen = nodes[parent].dgen + 1;
+		log_set(gen, nodes[parent].dblock, idx, oldent[..], newent[..],
+			oldcnt, oldcnt - 1);
+		if (!dsave_dir_gen(parent, gen)) {
+			return false;
+		};
+		log_done(gen + 1);
 	};
 	return true;
 };

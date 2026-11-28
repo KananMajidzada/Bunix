@@ -1,5 +1,6 @@
 # Bunix build configuration.
 
+PYTHON = python3
 HARE = hare
 HAREC = harec
 QBE = qbe
@@ -23,3 +24,4 @@ BOOT_WM = /wm
 # backends, so it cannot open a window or play through the host's speakers.
 # The system QEMU has gtk/sdl and pulseaudio; use it for `make run`.
 QEMU = /usr/bin/qemu-system-x86_64
+QEMU_IMG = qemu-img

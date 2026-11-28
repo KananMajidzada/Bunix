@@ -5,9 +5,12 @@ user/blob.ha
 user/progs.ha
 user/progs.s
 user/bootsec.ha
+user/csrc.ha
 userland/rt/libc.a
 userland/rt/*.o
 userland/rt/*.ha.o
 tools/bcc/__pycache__/
 tools/bcc/a.out
 tools/bcc/a.out.bin
+tests/work/
+tests/__pycache__/

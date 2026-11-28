@@ -38,6 +38,9 @@ export def MILLIS: u64 = 27;
 export def SURFACE_NEW: u64 = 28;
 export def SURFACE_MAP: u64 = 29;
 export def SURFACE_RELEASE: u64 = 30;
+export def WAIT: u64 = 31;
+export def BELL: u64 = 32;
+export def SESSIONS: u64 = 33;
 
 // A program cannot stop the machine by accident. The two diagnostic calls
 // need a word in the register as well as the call number.
@@ -228,6 +231,55 @@ fn killpid(regs: *architecture::registers) u64 = {
 	return if (sched::kill(regs.rdi: size)) 1 else 0;
 };
 
+// ~0 means "the session this program is running in"; any other value is an
+// opaque session number chosen by a compositor.
+fn session_id(v: u64) size = {
+	if (v == ~0u64) {
+		return sched::current_session();
+	};
+	return v: size;
+};
+
+// Waits for a session's generation to move on from the one the caller saw. If
+// it already moved, the call answers at once. Otherwise the thread parks in
+// the scheduler and only comes back with a bell, a timeout, or a kill.
+fn session_wait(regs: *architecture::registers) uintptr = {
+	const ses = session_id(regs.rdi);
+	if (ses >= session::MAXSESSIONS) {
+		regs.rax = ~0u64;
+		return regs: uintptr;
+	};
+	const gen = session::generation(ses);
+	if (gen != regs.rsi) {
+		regs.rax = gen;
+		return regs: uintptr;
+	};
+	regs.rax = ~0u64;
+	sched::wait_start(ses, regs.rsi, regs.rdx);
+	return sched::tick(regs);
+};
+
+// Rings a session's doorbell with a new tag and wakes its waiters.
+fn session_bell(regs: *architecture::registers) u64 = {
+	const ses = session_id(regs.rdx);
+	if (ses >= session::MAXSESSIONS) {
+		return ~0u64;
+	};
+	let n = regs.rsi: size;
+	if (n > session::TAGLEN) {
+		n = session::TAGLEN;
+	};
+	const s = asstr(regs.rdi: uintptr, n);
+	const tag = *(&s: *[]u8);
+	const gen = session::bell(ses, tag);
+	_ = sched::wake_session(ses);
+	return gen;
+};
+
+fn session_records(regs: *architecture::registers) u64 = {
+	return session::list(asbuf(regs.rdi: uintptr, regs.rsi: size)): u64;
+};
+
 // Reads a file from an offset. The offset is in the fifth register, which
 // is where the fifth argument of a call goes.
 fn readat(regs: *architecture::registers) u64 = {
@@ -381,6 +433,14 @@ fn handle(regs: *architecture::registers) uintptr = {
 		return regs: uintptr;
 	case SURFACE_RELEASE =>
 		regs.rax = if (sched::surface_release(regs.rdi: size)) 1 else 0;
+		return regs: uintptr;
+	case WAIT =>
+		return session_wait(regs);
+	case BELL =>
+		regs.rax = session_bell(regs);
+		return regs: uintptr;
+	case SESSIONS =>
+		regs.rax = session_records(regs);
 		return regs: uintptr;
 	case =>
 		regs.rax = 0xFFFFFFFFFFFFFFFF;

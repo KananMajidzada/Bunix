@@ -114,6 +114,8 @@ fn cleanup(id: size) void = {
 		return;
 	};
 	threads[id].cleaned = true;
+	waiting[id] = false;
+	waituntil[id] = 0;
 	free_user(id);
 	clear_input(id);
 	// A drawing session made for this thread has nothing left to draw into it,
@@ -151,6 +153,7 @@ export fn start() void = {
 	};
 	nthreads = 1;
 	current = 0;
+	session::note(0);
 };
 
 // Points a thread that has just been created at a particular session, for a
@@ -165,6 +168,7 @@ export fn bind_session(id: size, wi: size) void = {
 	// process belonging to another one.
 	const old = threads[id].ses;
 	threads[id].ses = wi;
+	session::note(wi);
 	if (old < MAXSES && ses_fg[old] == id) {
 		ses_fg[old] = MAXSES;
 	};
@@ -188,7 +192,7 @@ let incount: [MAXTHREADS]size = [0...];
 // is the one that must read the keyboard, exactly as a terminal hands input to
 // the foreground job rather than to the shell behind it. NONE means the session
 // has no job of its own, and the shell behind it takes the input.
-def MAXSES: size = 6;
+def MAXSES: size = session::MAXSESSIONS;
 let ses_fg: [MAXSES]size = [MAXSES...];
 
 // The shell behind each session. A session's foreground job may come and go, and
@@ -204,6 +208,14 @@ let ses_shell: [MAXSES]size = [MAXSES...];
 // program that lost its session taking the display over behind the desktop's
 // back.
 let gfxof: [MAXTHREADS]bool = [false...];
+
+// Threads blocked in a session wait. A doorbell wakes them, and a deadline
+// wakes them without a bell. Waiting is a real scheduler state: a program that
+// waits gives its slice away rather than spinning on the clock.
+let waiting: [MAXTHREADS]bool = [false...];
+let waitses: [MAXTHREADS]size = [0...];
+let waitexp: [MAXTHREADS]u64 = [0...];
+let waituntil: [MAXTHREADS]u64 = [0...];
 
 // Remembers that a thread now draws into a session of its own.
 export fn set_gfx(id: size, v: bool) void = {
@@ -487,6 +499,10 @@ fn enter(id: size, stack: uintptr, fp: uintptr, space: uintptr) void = {
 	// A thread that has never run has no registers worth keeping, so it gets
 	// a cleared area rather than whatever the last user of the slot left.
 	clear_input(id);
+	waiting[id] = false;
+	waitses[id] = 0;
+	waitexp[id] = 0;
+	waituntil[id] = 0;
 	const save = thread_fpu(id);
 	for (let i = 0z; i < FPU_SZ; i += 1) {
 		*((save + (i: uintptr)): *u8) = 0;
@@ -519,6 +535,7 @@ fn enter(id: size, stack: uintptr, fp: uintptr, space: uintptr) void = {
 	if (w < MAXSES) {
 		ses_fg[w] = id;
 	};
+	session::note(w);
 	spawn_ses = MAXSES;
 	fpuready[id] = true;
 };
@@ -634,7 +651,62 @@ export fn surface_new(w: size, h: size) size = gfx::surface_new(w, h);
 
 export fn surface_release(id: size) bool = gfx::surface_release(id);
 
+// Writes a wait result into the saved register frame of a thread that is not
+// running, so it sees the answer as soon as it is scheduled again.
+fn finish_wait(id: size, result: u64) void = {
+	if (id >= MAXTHREADS || !waiting[id]) {
+		return;
+	};
+	waiting[id] = false;
+	waituntil[id] = 0;
+	if (threads[id].frame != 0) {
+		const r = (threads[id].frame): *architecture::registers;
+		r.rax = result;
+	};
+};
+
+fn wake_expired() void = {
+	const now = architecture::millis();
+	for (let i = 0z; i < nthreads; i += 1) {
+		if (waiting[i] && waituntil[i] != 0 && now >= waituntil[i]) {
+			finish_wait(i, ~0u64);
+		};
+	};
+};
+
+// Parks the running thread on a session until its bell changes. A timeout of
+// zero waits forever; otherwise the clock wakes it even with no bell.
+export fn wait_start(ses: size, expected: u64, timeout: u64) void = {
+	const id = current;
+	waiting[id] = true;
+	waitses[id] = ses;
+	waitexp[id] = expected;
+	waituntil[id] = if (timeout == 0) 0 else architecture::millis() + timeout;
+};
+
+// Rings a session's doorbell for every thread waiting on it. The result each
+// one sees is the generation the record reached, so a caller can tell whether
+// it slept through more than one bell.
+export fn wake_session(ses: size) size = {
+	if (ses >= MAXSES) {
+		return 0;
+	};
+	const gen = session::generation(ses);
+	let n = 0z;
+	for (let i = 0z; i < nthreads; i += 1) {
+		if (threads[i].alive && waiting[i] && waitses[i] == ses
+				&& waitexp[i] != gen) {
+			finish_wait(i, gen);
+			n += 1;
+		};
+	};
+	return n;
+};
+
+export fn session_list(buf: []u8) size = return session::list(buf);
+
 fn pick_next() uintptr = {
+	wake_expired();
 	// Park the outgoing thread's FPU and SSE registers before touching the
 	// incoming one's, so the two never share an area.
 	if (fpuready[current]) {
@@ -643,12 +715,17 @@ fn pick_next() uintptr = {
 	let next = current;
 	for (let i = 1z; i <= nthreads; i += 1) {
 		const j = (current + i) % nthreads;
-		if (threads[j].alive) {
+		if (threads[j].alive && !waiting[j]) {
 			next = j;
 			break;
 		};
 	};
 	current = next;
+	// If nobody else can run, a waiter has to be let go rather than left
+	// asleep with no thread left to ring its bell.
+	if (waiting[current]) {
+		finish_wait(current, ~0u64);
+	};
 	// Output follows the running thread into its own session.
 	session::set_target(threads[current].ses);
 	if (fpuready[current]) {

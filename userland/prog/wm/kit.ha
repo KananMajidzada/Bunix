@@ -959,7 +959,8 @@ export fn flush() void = {
 export let new_win_hook: nullable *fn(wi: size) void = null;
 
 // True while begin() is making the very first window, which must not ask for a
-// shell because the kernel is already about to start one.
+// shell because the kernel is already about to start one. A desktop started
+// later from a shell passes false so the first window asks for its own shell.
 let booting = true;
 
 fn new_window(x: size, y: size) void = {
@@ -1787,7 +1788,7 @@ export fn sync() void = {
 	};
 };
 
-export fn begin() void = {
+export fn begin(kernel_shell: bool) void = {
 	if (!fb::active()) {
 		return;
 	};
@@ -1810,7 +1811,7 @@ export fn begin() void = {
 	const wh = TITLE + 2 * BORD + 22 * fb::CH;
 	mx = fb::width() / 2;
 	my = fb::height() / 2;
-	booting = true;
+	booting = kernel_shell;
 	new_window((fb::width() - ww) / 2, (fb::height() - wh) / 2);
 	booting = false;
 	fresh = false;		// the shell prints the first prompt itself
