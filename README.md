@@ -11,7 +11,7 @@ know the names of your apps.
 
 ![Bunix at the shell](doc/readme-shell.png)
 
-At `ush>` the whole screen is a white text console with black letters. Type
+Type
 `help` to see what the shell knows, or `tutorial` for a guided walk through the
 system.
 
