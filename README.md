@@ -210,7 +210,7 @@ runs.
 
 ```text
 ush> top
-Bunix top  up 12s  tasks 3  memory: 255 MiB free
+Bunix top  up 12s  tasks 3  frames free 65280 of 65536
   PID COMMAND
 ...
 q quit  r refresh  k kill pid
@@ -404,8 +404,7 @@ from the shell prompt. It checks startup text, the help screen, C compilation,
 damage and repair, embedded sources, the program registry, session events,
 file edge cases, the process viewer, desktop themes, sound, mouse, DOOM and
 shell behavior after it. It also records a small latency baseline for boot,
-shell builtins and program starts, so
-optimization work can be compared on the same machine.
+shell builtins and program starts.
 
 Each case creates its own disks and sockets under `tests/work`. It does not
 touch disks outside that directory. The GPT case needs `parted` and is skipped

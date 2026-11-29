@@ -275,9 +275,7 @@ export @symbol("main") fn main() void = {
 		report_state();
 		flush();
 		sync();
-		// Frames arrive faster than this loop can drain them, so give the
-		// drawing program and the shell a turn every time rather than after eight
-		// expensive repaints.
+		// Give the drawing program and the shell a turn each loop.
 		rt::cop();
 	};
 };

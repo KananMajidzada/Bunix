@@ -1,9 +1,7 @@
 use lib;
 use rt;
 
-// The user side of Bunix themes. Colors live in a small text file under /usr,
-// so they can be edited with mei or with this command. The window manager polls
-// the same file and a small reload marker, so changes appear on the next frame.
+// Theme colors live in /usr/etc/theme. The WM reads the file and the reload marker.
 
 def PATH: str = "/usr/etc/theme";
 def RELOAD: str = "/usr/etc/theme.reload";
@@ -46,8 +44,7 @@ fn hex(c: u8) u64 = {
 	return 16;
 };
 
-// Accepts 0xRRGGBB and #RRGGBB. The value is only checked here; the WM has its
-// own copy of the parser so that a hand-edited file is still safe.
+// Accepts 0xRRGGBB and #RRGGBB. The WM parses the file again too.
 fn valid_color(s: []u8) bool = {
 	let i = 0z;
 	if (len(s) >= 2 && s[0] == ('0': u8) &&

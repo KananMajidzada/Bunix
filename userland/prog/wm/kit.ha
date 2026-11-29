@@ -28,10 +28,7 @@ def MINCOLS: size = 16;
 def MINROWS: size = 4;
 def NONE: size = 1000;
 
-// Colors are loaded from /usr/etc/theme by theme.ha. These defaults match the
-// desktop as it looked before themes existed, so an absent or broken config
-// changes nothing. All drawing below uses these variables, never fb::BLACK or
-// fb::WHITE directly: those stay kernel defaults for the text console.
+// Desktop colors come from /usr/etc/theme. The console keeps its own.
 let DESKTOP: u32 = 0xC9C9C9;
 let FRAME: u32 = 0x5A5A5A;
 let FRAMEHI: u32 = 0x000000;
@@ -55,18 +52,14 @@ let PTRFILL: u32 = fb::BLACK;
 
 def MI: size = 6;
 def IH: size = 20;
-// The size a drawing window starts at: the program's own picture, one pixel of
-// it to one pixel of the window, with nothing scaled until the user asks for
-// more window than that.
+// Drawing windows start at the program's own pixel size.
 def GDEFW: size = 640;
 def GDEFH: size = 400;
 
 const MITEMS: [6]str = ["new", "resize", "move", "delete", "hide", "exit"];
 
-// Pointer: a 14x14 arrow, stored as art. 0 leaves the pixel alone, 1 is the
-// white outline and 2 is the black it fills, so the shape carries its own
-// edge and nothing has to be drawn around it afterwards. The tip in the top
-// left corner is the hotspot: it lands on where the pointer really is.
+// Pointer: 14x14 arrow. 0 leaves the pixel alone, 1 is the outline, 2 the fill.
+// The top left tip is the hotspot.
 def PW: size = 14;
 def PH: size = 14;
 def CUR_EDGE: u8 = 1;	// the white line round the shape
@@ -95,9 +88,7 @@ type win = struct {
 	wx: size, wy: size, ww: size, wh: size,
 	cols: size, rows: size,
 	total: size, top: size, crow: size, ccol: size,
-	// A drawing window holds pixels rather than text: a program writes its
-	// frame straight into the window, and kit keeps the last one so the
-	// window can be put back when something else has been drawn over it.
+	// A drawing window carries the program's last frame for repaints.
 	graphic: bool,
 	gbuf: uintptr,		// the picture, gw by gh 32-bit pixels
 	gpages: size,		// the frames gbuf was taken from
@@ -121,10 +112,7 @@ let my = 0z;
 let lastbtn: u8 = 0;
 let hover: size = NONE;
 
-// The buttons a drawing program has down, taken while the pointer was over
-// its picture. They stay the program's until they come up again, so a press
-// made there is always answered with its release, wherever the pointer has
-// wandered to by then.
+// Buttons held from a drawing window until they come up.
 let appbtn: u8 = 0;
 
 let grab: u8 = 0;	// 1 move, 2 resize, held with button 1
@@ -149,18 +137,10 @@ let menu_win: size = NONE;
 let menu_x = 0z;
 let menu_y = 0z;
 
-// Set when the text buffers changed but the screen has not caught up yet.
-// Terminal writes only mark this; the frame is drawn once the waiting loop
-// next polls for input, so a burst of output costs one repaint instead of one
-// per character or per line.
-// The window that has the focus. Keystrokes belong to it rather than to
-// whichever thread happened to be running when they arrived.
+// Focused window: keystrokes go here.
 export fn focus_win() size = return focus;
 
-// The window output is currently going to. A thread writes to the window it
-// was started in rather than to whichever one happens to have the focus, so a
-// program left running in one terminal does not paint over another. NONE means
-// there is no window to write to yet, and the focused window is used instead.
+// Window a thread's text goes to; NONE uses the focused window.
 let out_win: size = NONE;
 
 // The scheduler calls this on every thread switch.
@@ -168,14 +148,10 @@ export fn set_out_win(wi: size) void = {
 	out_win = wi;
 };
 
-// The window a byte written now should land in. A drawing window has no room
-// for words, so a program drawing into one still has its own output go to the
-// terminal it started in; when that terminal is gone the words are dropped
-// rather than left lying about the picture.
+// Target for a thread's words; drawing windows write to their own terminal.
 let feedwin: size = NONE;
 
-// A byte forwarded from the kernel's terminal stream lands in the window
-// the kernel says it was written to, not in whichever one has the focus.
+// A forwarded byte lands in the window the kernel names.
 export fn feed(wi: size, ch: u8) void = {
 	feedwin = wi;
 	putc(ch);
@@ -202,9 +178,7 @@ export fn out_target() size = {
 	return wi;
 };
 
-// The drawing window of whichever thread the kernel is running now, which is
-// where its writes to /dev/fb land. NONE for a program that draws at the
-// screen itself, such as a test that fills the display with a pattern.
+// Drawing window for the running thread, or NONE for the screen itself.
 export fn gfx_window() size = {
 	if (on && out_win != NONE && out_win < MAXWIN && wins[out_win].used
 			&& wins[out_win].graphic) {

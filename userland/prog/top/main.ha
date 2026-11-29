@@ -1,10 +1,7 @@
 use lib;
 use rt;
 
-// A small system monitor. The kernel reports a process number and the command
-// it was started with; the monitor adds uptime, live threads and free frames,
-// then refreshes them while it runs. It is deliberately honest about what it
-// knows: Bunix does not keep per-process CPU or memory counters yet.
+// top reads ps and /proc; it does not invent CPU or memory counters.
 
 def REFRESH_MS: u64 = 1000;
 

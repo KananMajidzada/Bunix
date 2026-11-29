@@ -78,7 +78,7 @@ bunix shell. The commands are:
   install  put Bunix on a disk
   fsck     check the disk filesystem: --fix to repair
   hello    say hello from a program of its own
-  mei      an editor: ^S save, ^X save and quit
+  mei      an editor: ^S save, ^X save+quit, ^Q quit
   tcc      the C compiler that cc drives
   test_c   test the C runtime
   type     say what a command is

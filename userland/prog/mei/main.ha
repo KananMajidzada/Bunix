@@ -1,43 +1,32 @@
 // mei - a small full-screen editor for Bunix.
 //
-// The console hands out one byte at a time and writes one byte at a time, and
-// escape sequences pass through it untouched, so a full-screen editor works
-// here after all: mei turns the serial terminal into the only screen (the VGA
-// text console would only render the escapes as rubbish), clears it, and draws
-// the file itself. Cursor keys arrive from the kernel as the escape sequences a
-// terminal sends, so they are handled the same way.
+// The console passes bytes and escape sequences through unchanged, so mei
+// draws the file itself on the serial terminal. It uses the CSI keys the
+// kernel forwards.
 //
-// Everything is held in memory: the buffer is the file, and saving writes it
-// out whole after checking it can be read back, so a failed write never leaves
-// a half-written file. The editor is limited by MAXLINES, MAXCOLS and MAXFILE;
-// a file larger than that opens read-only instead of being silently cut short.
+// The whole file is held in memory. Saving writes it through a temporary file,
+// reads it back, then replaces the original; a file too large to hold opens
+// read-only.
 //
 // Keys:
-//   arrows, Home/End/PgUp/PgDn  move
-//   Backspace, Delete           delete the character before / under the cursor
-//   Enter                       split the line
-//   Tab                         insert spaces to the next multiple of 4
-//   Ctrl-S                      save            Ctrl-Q  quit
-//   Ctrl-X                      save and quit   Ctrl-K  delete the line
-//   Escape                     clear the message  Ctrl-Home / Ctrl-End  first / last line
+//   arrows, Home/End/PgUp/PgDn  move        Ctrl-S  save
+//   Backspace, Delete           delete      Ctrl-X  save and quit
+//   Enter                       split line  Ctrl-Q  quit
+//   Tab                         spaces      Ctrl-K  delete line
+//   Escape                      clear message
 //
-// mei takes the file to edit as its argument, like `mei /tmp/x.c`.
+// Usage: mei <file>
 
 use lib;
 use rt;
 
 def MAXLINES: size = 512;
 def MAXCOLS: size = 200;
-// The largest whole file mei can hold: every line plus its newline. The save
-// buffer, the readback buffer and the original all need this much room, so a
-// file that does not fit is opened read-only instead of being cut short.
+// Whole-file limit: three buffers must hold every line plus its newline.
 def MAXFILE: size = MAXLINES * (MAXCOLS + 1) + 1;
 def TABSTOP: size = 4;
 
-// The cursor and Home/End keys travel over the serial line as CSI A through
-// CSI F. They are given codes above the typed range the moment they are read,
-// because A to F are ordinary letters and an editor has to be able to type
-// them: treating a typed A as "up" makes half the alphabet unreachable.
+// Cursor keys get codes outside the typed range so A-F stay letters.
 def KEY_UP: u8 = 0xE1;
 def KEY_DOWN: u8 = 0xE2;
 def KEY_RIGHT: u8 = 0xE3;
@@ -56,8 +45,7 @@ let SCRCOLS: size = 78;
 let lines: [MAXLINES][MAXCOLS]u8 = [[0...]...];
 let llens: [MAXLINES]size = [0...];
 let nlines: size = 1;
-// outbuf holds what is being written, checkbuf verifies it, and origbuf lets a
-// failed write be rolled back. None of them may silently truncate a file.
+// Buffers for the write, the readback check, and the old file.
 let outbuf: [MAXFILE]u8 = [0...];
 let checkbuf: [MAXFILE]u8 = [0...];
 let origbuf: [MAXFILE]u8 = [0...];
@@ -74,9 +62,8 @@ let msgbuf: [120]u8 = [0...];
 let msglen: size = 0;
 let msgset = false;
 
-// Where the cursor is: a line and a column within it. leftcol is the first
-// column shown when a line is wider than the screen, and wantcol is the column
-// Up and Down try to come back to.
+// Cursor line and column. leftcol scrolls wide lines; wantcol is kept by
+// vertical moves.
 let curline: size = 0;
 let curcol: size = 0;
 let leftcol: size = 0;
@@ -296,8 +283,7 @@ fn serialize() size = {
 			outbuf[n] = lines[i][j];
 			n += 1;
 		};
-		// Keep the kind of file that was opened: one that ended in a newline
-		// still does, and one that did not still does not.
+		// Keep the file's original ending, with or without a final newline.
 		if (i + 1 < nlines || ends_nl) {
 			outbuf[n] = '\n';
 			n += 1;
@@ -323,10 +309,8 @@ fn restore_original() void = {
 	};
 };
 
-// Saving goes through a temporary file, which is read back before the real
-// file is touched. The real file is read back too; if either check fails the
-// original bytes are put back. Nothing is ever written with a length that did
-// not come from the whole buffer.
+// Save through a temporary file. If either write fails verification, put the
+// original bytes back.
 fn save() bool = {
 	if (readonly) {
 		say("mei: file is read-only");
@@ -390,10 +374,8 @@ fn gutter_past_end() void = {
 	rt::write(*(&s: *[]u8));
 };
 
-// Redraw the whole window. Simple, and at this size cheap enough.
-// Which rows need drawing again. Keeping this narrow is what stops the screen
-// being wiped and rebuilt for every keystroke: a full-screen program that
-// redraws everything each time flickers, however quickly the kernel draws it.
+// Rows that need drawing again, kept narrow so a keystroke does not wipe
+// the whole screen.
 let dlo: size = 0;
 let dhi: size = 0;
 let drew_top: size = 0;
@@ -751,8 +733,7 @@ fn insert_newline_before() void = {
 	touch(curline);
 };
 
-// One more byte of a key sequence, waiting briefly but never forever. An
-// Escape on its own has to come back as Escape instead of hanging the editor.
+// One more key byte, with a short timeout so a lone Escape does not hang.
 fn nextbyte(wait: u64) u8 = {
 	const deadline = rt::millis() + wait;
 	for (true) {
@@ -795,10 +776,8 @@ fn param_num(s: []u8, nth: size) size = {
 	return v;
 };
 
-// Read the next input byte. Escape sequences arrive one byte at a time, so an
-// escape is collected here and the bytes after it decide what the key was.
-// Both CSI (ESC [) and SS3 (ESC O) are handled, including parameters such as
-// `1;5~` for Ctrl-Home. Unknown sequences are ignored, never typed as text.
+// Read a key, collecting CSI and SS3 sequences. Unknown sequences become Escape
+// and are not typed as text.
 fn key() u8 = {
 	const c = getch();
 	if (c != 0x1B) {
@@ -871,8 +850,7 @@ fn key() u8 = {
 };
 
 fn quit_check() bool = {
-	// Returns true when it is fine to leave. The first Ctrl-Q with unsaved
-	// changes warns; a second one really quits and discards them.
+	// First Ctrl-Q with unsaved changes warns; the second leaves.
 	if (!dirty) {
 		return true;
 	};
@@ -904,8 +882,7 @@ export @symbol("main") fn main() void = {
 	load();
 
 	// An initial message, replaced by the status line once anything happens.
-	// A load warning is more important, so it stays until the first key.
-	// A load warning is more important, so it stays until the first key.
+	// A load warning stays until the first key.
 	if (!readonly) {
 		if (nlines == 1 && llens[0] == 0) {
 			say("mei: new file. type to write, ^S save, ^Q quit");
@@ -925,7 +902,6 @@ export @symbol("main") fn main() void = {
 			if (quit_check()) {
 				running = false;
 			} else {
-				// Show the warning now; the loop is about to keep running.
 				draw();
 			};
 		} else if (k == 0x13) {          // Ctrl-S
@@ -996,10 +972,7 @@ export @symbol("main") fn main() void = {
 		scroll_to_cursor();
 	};
 
-	// The window, the gutter and the status line all belong to the editor and
-	// mean nothing once it has closed, so the screen is cleared and the cursor
-	// put back at the top. Otherwise the shell's next prompt lands in the
-	// middle of the tilde rows.
+	// Clear the editor's screen so the shell's prompt starts at the top.
 	clear();
 	rt::print("mei: left ");
 	rt::println(path());

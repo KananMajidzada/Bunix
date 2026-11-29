@@ -156,7 +156,7 @@ const MANUAL: [85]entry = [
 	entry { name = "install", help = "put Bunix on a disk", builtin = false , paths = false },
 	entry { name = "fsck", help = "check the disk filesystem: --fix to repair", builtin = false , paths = false },
 	entry { name = "hello", help = "say hello from a program of its own", builtin = false , paths = false },
-	entry { name = "mei", help = "an editor: ^S save, ^X save and quit", builtin = false , paths = false },
+	entry { name = "mei", help = "an editor: ^S save, ^X save+quit, ^Q quit", builtin = false , paths = false },
 	entry { name = "tcc", help = "the C compiler that cc drives", builtin = false , paths = false },
 	entry { name = "test_c", help = "test the C runtime", builtin = false , paths = false },
 	entry { name = "type", help = "say what a command is", builtin = true , paths = false },

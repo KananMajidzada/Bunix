@@ -928,8 +928,7 @@ def case_perf(ctx, res):
             return
         res.note("boot_seconds", round(time.time() - t0, 2))
 
-        # The shell builtins should stay cheap; this is a relative baseline,
-        # not a hard threshold, because QEMU speed varies between machines.
+        # Relative timing only; QEMU speed varies by machine.
         count = 20
         t0 = time.time()
         ok = True
@@ -1012,8 +1011,7 @@ def case_theme(ctx, res):
         res.check("theme_reset_applied", b.color_count(reset_shot,
                   (0xC9, 0xC9, 0xC9)) > 10000)
 
-        # A hand-written file may carry junk. Good colors stay, unknown keys
-        # and bad values are ignored, and the desktop does not break.
+        # Bad keys and values are ignored; the good color stays.
         write_lines(b, res, "/usr/etc/theme", [
             "# hand written",
             "desktop=0x102030",

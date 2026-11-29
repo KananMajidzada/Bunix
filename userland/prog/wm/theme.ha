@@ -1,9 +1,7 @@
 use lib;
 use rt;
 
-// Theme files are plain text and live under /usr, which every namespace can
-// see. The WM owns the colors: the kernel console and panic screen keep their
-// fixed defaults because they draw before any file can be read.
+// The WM owns desktop colors. The kernel console keeps its own.
 
 def PATH: str = "/usr/etc/theme";
 def RELOAD: str = "/usr/etc/theme.reload";
@@ -66,9 +64,7 @@ fn trim(b: []u8) []u8 = {
 	return b[a..z];
 };
 
-// Colors are only written back when a parsed value really differs. Rewriting
-// the file with the same colors, or with only comments and bad keys, therefore
-// costs one read and no repaint.
+// Repaint only when a parsed color changes.
 fn apply(field: *u32, value: u32, changed: *bool) void = {
 	if (*field != value) {
 		*field = value;
@@ -187,10 +183,7 @@ fn parse(b: []u8) bool = {
 	return changed;
 };
 
-// Called on every WM loop. The file is small, so comparing it is cheaper than
-// worrying about a watch service. The reload marker lets `theme reload` force
-// a fresh read even when the file bytes did not change; a repaint only happens
-// if that read actually changed a color.
+// Poll the file each WM loop; the marker forces a read when bytes did not change.
 export fn poll() void = {
 	const force = rt::exists(RELOAD);
 	const n = rt::readfile(PATH, curbuf[..]);
