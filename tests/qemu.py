@@ -145,6 +145,10 @@ class Boot:
         return ppm_colored(path)
 
     @staticmethod
+    def color_count(path, rgb):
+        return ppm_color_count(path, rgb)
+
+    @staticmethod
     def bright(path):
         return ppm_bright(path)
 
@@ -232,6 +236,19 @@ def ppm_pixels(path):
     if pos >= len(data):
         return None
     return data[pos + 1:]
+
+
+def ppm_color_count(path, rgb):
+    """Count pixels whose RGB triple is exactly rgb in a QEMU screendump."""
+    pixels = ppm_pixels(path)
+    if pixels is None:
+        return -1
+    r, g, b = rgb
+    n = 0
+    for i in range(0, len(pixels) - 2, 3):
+        if pixels[i] == r and pixels[i + 1] == g and pixels[i + 2] == b:
+            n += 1
+    return n
 
 
 def ppm_colored(path):

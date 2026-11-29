@@ -73,10 +73,14 @@ bunix shell. The commands are:
   split    split a file into pieces: -l lines, a name
   ps       the processes that are running
   kill     stop a process
+  top      a live process view; q quits, k kills
+  theme    show or set desktop colors
   install  put Bunix on a disk
   fsck     check the disk filesystem: --fix to repair
   hello    say hello from a program of its own
-  mei      an editor, Ctrl-S to save and quit
+  mei      an editor: ^S save, ^X save and quit
+  tetris   falling blocks; arrows move, up turns
+  minescape a tiny block world to explore
   tcc      the C compiler that cc drives
   test_c   test the C runtime
   type     say what a command is

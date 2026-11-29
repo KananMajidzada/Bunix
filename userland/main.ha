@@ -76,7 +76,7 @@ type entry = struct {
 	paths: bool,
 };
 
-const MANUAL: [83]entry = [
+const MANUAL: [87]entry = [
 	entry { name = "cat", help = "print files", builtin = true , paths = true },
 	entry { name = "cd", help = "move to another directory", builtin = true , paths = false },
 	entry { name = "pwd", help = "say where this is", builtin = true , paths = false },
@@ -151,10 +151,14 @@ const MANUAL: [83]entry = [
 	entry { name = "split", help = "split a file into pieces: -l lines, a name", builtin = false , paths = true },
 	entry { name = "ps", help = "the processes that are running", builtin = false , paths = false },
 	entry { name = "kill", help = "stop a process", builtin = false , paths = false },
+	entry { name = "top", help = "a live process view; q quits, k kills", builtin = false , paths = false },
+	entry { name = "theme", help = "show or set desktop colors", builtin = false , paths = false },
 	entry { name = "install", help = "put Bunix on a disk", builtin = false , paths = false },
 	entry { name = "fsck", help = "check the disk filesystem: --fix to repair", builtin = false , paths = false },
 	entry { name = "hello", help = "say hello from a program of its own", builtin = false , paths = false },
-	entry { name = "mei", help = "an editor, Ctrl-S to save and quit", builtin = false , paths = false },
+	entry { name = "mei", help = "an editor: ^S save, ^X save and quit", builtin = false , paths = false },
+	entry { name = "tetris", help = "falling blocks; arrows move, up turns", builtin = false , paths = false },
+	entry { name = "minescape", help = " a tiny block world to explore", builtin = false , paths = false },
 	entry { name = "tcc", help = "the C compiler that cc drives", builtin = false , paths = false },
 	entry { name = "test_c", help = "test the C runtime", builtin = false , paths = false },
 	entry { name = "type", help = "say what a command is", builtin = true , paths = false },

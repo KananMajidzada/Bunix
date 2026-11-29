@@ -42,6 +42,18 @@ DOOM_KILLER = [
     "bunix_kill(pid);return 0;}",
 ]
 
+GAME_KILLER = [
+    "#include <syscalls.h>",
+    "#include <dev.h>",
+    "#include <stdio.h>",
+    "int main(int argc, char **argv){",
+    "unsigned long pid=bunix_spawn_shared(argv[1]);",
+    'printf("spawned %lu\\n",(unsigned long)pid);',
+    "bunix_sleepms(6000);",
+    "bunix_kill(pid);",
+    'printf("killed\\n");return 0;}',
+]
+
 # A pointer event is a 64-bit word from /dev/mouse. QEMU injects real PS/2
 # movement on the monitor, so this proves the whole path from the controller
 # to a program that only opens a file.
@@ -920,8 +932,270 @@ def case_file_edges(ctx, res):
         res.check("no_duplicate_prompt", "ush> ush>" not in s)
 
 
+def case_perf(ctx, res):
+    """Small, stable latency baseline: boot, builtins, and program starts."""
+    t0 = time.time()
+    with ctx.boot("perf") as b:
+        if not booted(b, res, "perf_boot"):
+            return
+        res.note("boot_seconds", round(time.time() - t0, 2))
+
+        # The shell builtins should stay cheap; this is a relative baseline,
+        # not a hard threshold, because QEMU speed varies between machines.
+        count = 20
+        t0 = time.time()
+        ok = True
+        for _ in range(count):
+            b.send("true")
+            if not b.wait_text(PROMPT, 10):
+                ok = False
+                break
+        res.check("builtin_loop", ok)
+        res.note("builtin_ms", round(1000.0 * (time.time() - t0) / count, 1))
+
+        # A real program goes through lookup, ELF load, and a new process.
+        count = 10
+        t0 = time.time()
+        ok = True
+        for _ in range(count):
+            b.send("seq 1 1")
+            if not b.wait_text(PROMPT, 15):
+                ok = False
+                break
+        res.check("program_loop", ok)
+        res.note("program_ms", round(1000.0 * (time.time() - t0) / count, 1))
+
+        s = b.serial().replace("\r", "")
+        res.check("no_cannot_run", "cannot run" not in s)
+        res.check("no_duplicate_prompt", "ush> ush>" not in s)
+
+
+def case_top(ctx, res):
+    """The process viewer should describe live work and leave the shell alive."""
+    with ctx.boot("top") as b:
+        if not booted(b, res, "top_boot"):
+            return
+
+        ask(b, res, "top -n 1", "PID COMMAND", 15, "top_snapshot")
+        s = b.serial().replace("\r", "")
+        res.check("top_header", "Bunix top" in s and "frames free" in s)
+        res.check("top_lists_shell", "/sh" in s)
+
+        b.send("top")
+        if b.wait_text("q quit", 15):
+            res.check("top_interactive", True)
+            b.send("q")
+            res.check("top_quit", b.wait_text(PROMPT, 10))
+        else:
+            res.check("top_interactive", False)
+
+        ask(b, res, "version", "Bunix 0.1", 15, "shell_after_top")
+        s = b.serial().replace("\r", "")
+        res.check("top_no_cannot_run", "cannot run" not in s)
+        res.check("top_no_duplicate_prompt", "ush> ush>" not in s)
+
+
+def case_theme(ctx, res):
+    """The desktop reads /usr/etc/theme and repaints when the file changes."""
+    with ctx.boot("theme") as b:
+        if not booted(b, res, "theme_boot"):
+            return
+        time.sleep(0.5)
+        default_shot = b.shot("default")
+        default_px = b.color_count(default_shot, (0xC9, 0xC9, 0xC9))
+        custom_px = b.color_count(default_shot, (0x10, 0x20, 0x30))
+        res.note("default_pixels", default_px)
+        res.check("theme_default", default_px > 10000 and custom_px == 0)
+
+        ask(b, res, "theme set desktop 0x102030", "desktop will refresh", 15,
+            "theme_set")
+        ask(b, res, "theme get desktop", "0x102030", 15, "theme_get")
+        time.sleep(0.5)
+        changed_shot = b.shot("changed")
+        res.note("changed_pixels", b.color_count(changed_shot, (0x10, 0x20, 0x30)))
+        res.check("theme_applied", b.color_count(changed_shot,
+                  (0x10, 0x20, 0x30)) > 10000)
+        res.check("theme_default_gone", b.color_count(changed_shot,
+                  (0xC9, 0xC9, 0xC9)) == 0)
+
+        ask(b, res, "theme default", "desktop will refresh", 15, "theme_reset")
+        time.sleep(0.5)
+        reset_shot = b.shot("reset")
+        res.check("theme_reset_applied", b.color_count(reset_shot,
+                  (0xC9, 0xC9, 0xC9)) > 10000)
+
+        # A hand-written file may carry junk. Good colors stay, unknown keys
+        # and bad values are ignored, and the desktop does not break.
+        write_lines(b, res, "/usr/etc/theme", [
+            "# hand written",
+            "desktop=0x102030",
+            "bogus=0xABCDEF",
+            "desktop=oops",
+        ], "theme_bad_source")
+        ask(b, res, "theme reload", "refresh requested", 15,
+            "theme_bad_reload")
+        time.sleep(0.5)
+        bad_shot = b.shot("bad")
+        bad_px = b.color_count(bad_shot, (0x10, 0x20, 0x30))
+        res.note("bad_pixels", bad_px)
+        res.check("theme_bad_keeps_good", bad_px > 10000)
+
+        # A file with no colors leaves the current ones alone.
+        write_lines(b, res, "/usr/etc/theme", ["# no colors here"],
+                    "theme_empty_source")
+        ask(b, res, "theme reload", "refresh requested", 15,
+            "theme_empty_reload")
+        time.sleep(0.5)
+        empty_shot = b.shot("empty")
+        res.check("theme_empty_keeps_colors", b.color_count(empty_shot,
+                  (0x10, 0x20, 0x30)) > 10000)
+
+        # Losing the file is safe too. An explicit default restores the look.
+        ask(b, res, "rm /usr/etc/theme", "removed", 15, "theme_remove")
+        ask(b, res, "theme reload", "refresh requested", 15,
+            "theme_missing_reload")
+        time.sleep(0.5)
+        missing_shot = b.shot("missing")
+        res.check("theme_missing_keeps_colors", b.color_count(missing_shot,
+                  (0x10, 0x20, 0x30)) > 10000)
+        ask(b, res, "theme default", "desktop will refresh", 15,
+            "theme_recreate")
+        time.sleep(0.5)
+        recreated_shot = b.shot("recreated")
+        res.check("theme_recreate_applied", b.color_count(recreated_shot,
+                  (0xC9, 0xC9, 0xC9)) > 10000)
+
+        ask(b, res, "version", "Bunix 0.1", 15, "shell_after_theme")
+        s = b.serial().replace("\r", "")
+        res.check("theme_no_cannot_run", "cannot run" not in s)
+        res.check("theme_no_duplicate_prompt", "ush> ush>" not in s)
+
+
+def case_games(ctx, res):
+    """The bundled games draw into windows and let the shell take over again."""
+    with ctx.boot("games") as b:
+        if not booted(b, res, "games_boot"):
+            return
+        if not compile_lines(b, res, "/tmp/gamekill.c", GAME_KILLER,
+                             "/tmp/gamekill", "game_killer_build"):
+            return
+        for name, rgb in [
+                ("tetris", (8, 8, 15)),
+                ("minescape", (0x6A, 0x8C, 0xB0)),
+        ]:
+            b.send("/tmp/gamekill /bin/" + name)
+            res.check(name + "_spawn", b.wait_text("spawned", 15))
+            time.sleep(3)
+            res.check(name + "_window", "window" in b.serial())
+            shot = b.shot(name)
+            pixels = b.color_count(shot, rgb)
+            res.note(name + "_pixels", pixels)
+            res.check(name + "_visible", pixels > 10000)
+            res.check(name + "_killed", b.wait_text("killed", 15))
+            ask(b, res, "version", "Bunix 0.1", 15,
+                "shell_after_" + name)
+
+        s = b.serial().replace("\r", "")
+        res.check("games_no_cannot_run", "cannot run" not in s)
+        res.check("games_no_duplicate_prompt", "ush> ush>" not in s)
+
+
+def mei_raw(b, data, pause=0.15):
+    """Send editor keystrokes without the newline send() would add."""
+    b.ser.sendall(data)
+    time.sleep(pause)
+
+
+def output_after(s, command, index=0):
+    """Take one shell output that follows a command echo."""
+    parts = s.split(command)
+    if len(parts) <= index + 1:
+        return ""
+    return parts[index + 1].split(PROMPT, 1)[0]
+
+
+def open_mei(b, res, path, name):
+    b.send("mei " + path)
+    return res.check(name, b.wait_text("^S save", 15))
+
+
+def case_mei(ctx, res):
+    """The editor saves whole files, guards quitting and reads keys safely."""
+    with ctx.boot("mei") as b:
+        if not booted(b, res, "mei_boot"):
+            return
+        write_lines(b, res, "/tmp/mei.txt", ["one", "two"], "mei_source_written")
+
+        # A first Ctrl-Q warns, a second one leaves the file alone.
+        if not open_mei(b, res, "/tmp/mei.txt", "mei_open"):
+            return
+        mei_raw(b, b"X")
+        mei_raw(b, b"\x11")
+        res.check("mei_quit_warning", b.wait_text("unsaved changes", 10))
+        mei_raw(b, b"\x11")
+        res.check("mei_quit_guard", b.wait_text("mei: left", 10))
+        ask(b, res, "cat /tmp/mei.txt", "two", 15, "mei_shell_after_quit")
+        s = b.serial().replace("\r", "")
+        res.check("mei_discard_kept_file",
+                  output_after(s, "cat /tmp/mei.txt").startswith("\none\ntwo"))
+
+        # Ctrl-S writes the whole buffer and Ctrl-X saves and leaves.
+        if not open_mei(b, res, "/tmp/mei.txt", "mei_reopen"):
+            return
+        mei_raw(b, b"Z")
+        mei_raw(b, b"\x13")
+        res.check("mei_save", b.wait_text("mei: wrote", 10))
+        mei_raw(b, b"\x18")
+        res.check("mei_ctrl_x_quits", b.wait_text("mei: left", 10))
+        ask(b, res, "cat /tmp/mei.txt", "Zone", 15, "mei_saved_content")
+
+        # Escape, CSI cursor keys and modified Home/End must not hang or type.
+        if not open_mei(b, res, "/tmp/mei.txt", "mei_open_keys"):
+            return
+        mei_raw(b, b"\x1b", 0.25)
+        mei_raw(b, b"\x1b[A\x1b[B\x1b[1;5~\x1b[4;5~", 0.4)
+        mei_raw(b, b"\x11")
+        res.check("mei_escape_and_csi", b.wait_text("mei: left", 10))
+        ask(b, res, "cat /tmp/mei.txt", "Zone", 15, "mei_keys_untyped")
+        s = b.serial().replace("\r", "")
+        keyed = output_after(s, "cat /tmp/mei.txt", 1)
+        res.check("mei_keys_no_junk", keyed.startswith("\nZone\ntwo"))
+
+        # A wide line keeps the cursor on screen and reports its real column.
+        if not open_mei(b, res, "/tmp/mei.txt", "mei_open_wide"):
+            return
+        mei_raw(b, b"Q" * 90, 0.5)
+        s = b.serial().replace("\r", "")
+        res.check("mei_wide_line_col", "col 91" in s)
+        res.check("mei_wide_scroll", "<" in s and ">" in s)
+        mei_raw(b, b"\x11")
+        mei_raw(b, b"\x11")
+        res.check("mei_wide_quit", b.wait_text("mei: left", 10))
+
+        # A file too large for the editor opens read-only, and stays that way.
+        ask(b, res, "seq 1 30000 > /tmp/mei-big.txt", PROMPT, 30,
+            "mei_big_source")
+        b.send("mei /tmp/mei-big.txt")
+        res.check("mei_big_readonly", b.wait_text("file is too large", 15))
+        mei_raw(b, b"\x18")
+        res.check("mei_big_save_refused", b.wait_text("read-only", 10))
+        mei_raw(b, b"\x11")
+        res.check("mei_big_quit", b.wait_text("mei: left", 10))
+        ask(b, res, "wc -l /tmp/mei-big.txt", "30000", 15, "mei_big_untouched")
+
+        ask(b, res, "version", "Bunix 0.1", 15, "shell_after_mei")
+        s = b.serial().replace("\r", "")
+        res.check("mei_no_cannot_run", "cannot run" not in s)
+        res.check("mei_no_duplicate_prompt", "ush> ush>" not in s)
+
+
 CASES = [
     ("shell", case_shell, False),
+    ("perf", case_perf, False),
+    ("top", case_top, False),
+    ("theme", case_theme, False),
+    ("mei", case_mei, False),
+    ("games", case_games, False),
     ("file-edges", case_file_edges, False),
     ("cc", case_cc, False),
     ("installer", case_installer, False),

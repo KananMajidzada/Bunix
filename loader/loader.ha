@@ -1,3 +1,4 @@
+use architecture;
 use fs;
 use mem;
 use paging;
@@ -129,8 +130,8 @@ fn finish(
 		return sched::NOID;
 	};
 	paging::map_user(space, ARG, aframe, true);
-	for (let i = 0z; i < len(payload); i += 1) {
-		*((aframe + (i: uintptr)): *u8) = payload[i];
+	if (len(payload) > 0) {
+		architecture::memcpy(aframe, (&payload[0]: uintptr), len(payload));
 	};
 	// The C runtime splits this string in place and terminates each argument
 	// as it goes, which needs a byte at the very end that the payload itself
@@ -251,7 +252,11 @@ fn run_elf(path: []u8, payload: []u8) size = {
 	};
 	// Freshly allocated frames are not zeroed, and the gap between a segment's
 	// file bytes and its memory size has to read back as zeroes.
-	for (let i = 0u64; i < span; i += 1) {
+	const zero_words = span / 8;
+	if (zero_words > 0) {
+		architecture::store64(frames, 0, zero_words: size);
+	};
+	for (let i = zero_words * 8; i < span; i += 1) {
 		*((frames + (i: uintptr)): *u8) = 0;
 	};
 	for (let i = 0u16; i < phnum; i += 1) {
@@ -274,8 +279,8 @@ fn run_elf(path: []u8, payload: []u8) size = {
 		if (poff + n > st.length) {
 			n = if (poff < st.length) st.length - poff else 0;
 		};
-		for (let j = 0u64; j < n; j += 1) {
-			*((dst + (j: uintptr)): *u8) = *((bytes + ((poff + j): uintptr)): *u8);
+		if (n > 0) {
+			architecture::memcpy(dst, bytes + (poff: uintptr), n: size);
 		};
 	};
 	mem::release(bytes);
@@ -329,10 +334,14 @@ fn run_with(arg: str, fresh: bool) size = {
 	for (let i = 0u64; i < image_pages; i += 1) {
 		paging::map_user(space, BASE + i * PAGE, frames + (i * PAGE): uintptr, true);
 	};
-	for (let i = 0z; i < len(blob); i += 1) {
-		*((frames + (i: uintptr)): *u8) = blob[i];
+	if (len(blob) > 0) {
+		architecture::memcpy(frames, (&blob[0]: uintptr), len(blob));
 	};
-	for (let i = len(blob); i < image_bytes: size; i += 1) {
+	const tail_words = ((image_bytes: size) - len(blob)) / 8;
+	if (tail_words > 0) {
+		architecture::store64(frames + (len(blob): uintptr), 0, tail_words);
+	};
+	for (let i = len(blob) + tail_words * 8; i < image_bytes: size; i += 1) {
 		*((frames + (i: uintptr)): *u8) = 0;
 	};
 

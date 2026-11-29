@@ -240,6 +240,7 @@ export @symbol("main") fn main() void = {
 		rt::println("wm: no framebuffer");
 		return;
 	};
+	load();
 	new_win_hook = &on_new_window;
 	close_hook = &on_close_window;
 	begin(init);
@@ -270,6 +271,7 @@ export @symbol("main") fn main() void = {
 			_ = mouse(e.dx: int, e.dy: int, e.btn);
 			work = true;
 		};
+		poll();
 		report_state();
 		flush();
 		sync();

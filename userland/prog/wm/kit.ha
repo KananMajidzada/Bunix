@@ -28,14 +28,30 @@ def MINCOLS: size = 16;
 def MINROWS: size = 4;
 def NONE: size = 1000;
 
-def DESKTOP: u32 = 0xC9C9C9;
-def FRAME: u32 = 0x5A5A5A;
-def FRAMEHI: u32 = 0x000000;
-def TITLEBG: u32 = 0x3B3B3B;
-def TITLEIDLE: u32 = 0xB0B0B0;
-def TRACK: u32 = 0xDCDCDC;
-def THUMB: u32 = 0x8C8C8C;
-def MENUSEL: u32 = 0x3B3B3B;
+// Colors are loaded from /usr/etc/theme by theme.ha. These defaults match the
+// desktop as it looked before themes existed, so an absent or broken config
+// changes nothing. All drawing below uses these variables, never fb::BLACK or
+// fb::WHITE directly: those stay kernel defaults for the text console.
+let DESKTOP: u32 = 0xC9C9C9;
+let FRAME: u32 = 0x5A5A5A;
+let FRAMEHI: u32 = 0x000000;
+let TITLEBG: u32 = 0x3B3B3B;
+let TITLEIDLE: u32 = 0xB0B0B0;
+let TRACK: u32 = 0xDCDCDC;
+let THUMB: u32 = 0x8C8C8C;
+let MENUSEL: u32 = 0x3B3B3B;
+
+let WINDOW_BG: u32 = fb::WHITE;
+let TERMFG: u32 = fb::BLACK;
+let CURSORFG: u32 = fb::WHITE;
+let CURSORBG: u32 = fb::BLACK;
+let TITLEFG: u32 = fb::WHITE;
+let MENUBG: u32 = fb::WHITE;
+let MENUFG: u32 = fb::BLACK;
+let MENUSELFG: u32 = fb::WHITE;
+let MENUBORDER: u32 = fb::BLACK;
+let PTREDGE: u32 = fb::WHITE;
+let PTRFILL: u32 = fb::BLACK;
 
 def MI: size = 6;
 def IH: size = 20;
@@ -663,7 +679,7 @@ fn line(wi: size, r: size) void = {
 		const ch = if (li < HIST) bufs[at(wi, li, c)] else (' ': u8);
 		fb::cell(wins[wi].wx + BORD + c * fb::CW,
 			wins[wi].wy + TITLE + BORD + r * fb::CH,
-			ch, fb::BLACK, fb::WHITE);
+			ch, TERMFG, WINDOW_BG);
 	};
 };
 
@@ -678,7 +694,7 @@ fn draw_tcursor(wi: size) void = {
 	const r = cw - wins[wi].top;
 	fb::cell(wins[wi].wx + BORD + wins[wi].ccol * fb::CW,
 		wins[wi].wy + TITLE + BORD + r * fb::CH,
-		bufs[at(wi, cw, wins[wi].ccol)], fb::WHITE, fb::BLACK);
+		bufs[at(wi, cw, wins[wi].ccol)], CURSORFG, CURSORBG);
 };
 
 fn draw_scrollbar(wi: size) void = {
@@ -737,9 +753,9 @@ fn draw_gfx(wi: size) void = {
 	} else {
 		fb::fill(wins[wi].wx + BORD, wins[wi].wy + TITLE + BORD,
 			wins[wi].ww - 2 * BORD, wins[wi].wh - TITLE - 2 * BORD,
-			fb::WHITE);
+			WINDOW_BG);
 	};
-	const tc = if (wi == focus) fb::WHITE else TITLEIDLE;
+	const tc = if (wi == focus) TITLEFG else TITLEIDLE;
 	fb::text(wins[wi].wx + 6, wins[wi].wy + 3, title_of(wi), tc, TITLEBG);
 };
 
@@ -763,8 +779,8 @@ fn draw_window(wi: size) void = {
 	fb::fill(wins[wi].wx, wins[wi].wy + wins[wi].wh - BORD, wins[wi].ww, BORD,
 		fc);
 	fb::fill(wins[wi].wx + BORD, wins[wi].wy + TITLE + BORD,
-		wins[wi].ww - 2 * BORD, wins[wi].wh - TITLE - 2 * BORD, fb::WHITE);
-	const tc = if (wi == focus) fb::WHITE else TITLEIDLE;
+		wins[wi].ww - 2 * BORD, wins[wi].wh - TITLE - 2 * BORD, WINDOW_BG);
+	const tc = if (wi == focus) TITLEFG else TITLEIDLE;
 	fb::text(wins[wi].wx + 6, wins[wi].wy + 3, title_of(wi), tc, TITLEBG);
 	for (let r = 0z; r < wins[wi].rows; r += 1) {
 		line(wi, r);
@@ -778,13 +794,13 @@ fn draw_window(wi: size) void = {
 fn draw_menu() void = {
 	const mw = menu_w();
 	const mh = menu_h();
-	fb::fill(menu_x, menu_y, mw, mh, fb::WHITE);
-	outline(menu_x, menu_y, mw, mh, fb::BLACK);
+	fb::fill(menu_x, menu_y, mw, mh, MENUBG);
+	outline(menu_x, menu_y, mw, mh, MENUBORDER);
 	for (let i = 0z; i < MI; i += 1) {
 		const iy = menu_y + 4 + i * IH;
 		const sel = (i: int) == menu_sel;
-		const bg = if (sel) MENUSEL else fb::WHITE;
-		const fg = if (sel) fb::WHITE else fb::BLACK;
+		const bg = if (sel) MENUSEL else MENUBG;
+		const fg = if (sel) MENUSELFG else MENUFG;
 		fb::fill(menu_x + 1, iy, mw - 2, IH, bg);
 		fb::text(menu_x + 8, iy + 2, MITEMS[i], fg, bg);
 	};
@@ -811,9 +827,9 @@ fn draw_pointer() void = {
 		for (let i = 0z; i < PW; i += 1) {
 			const c = CUR[j * PW + i];
 			if (c == CUR_EDGE) {
-				fb::set(x + i, y + j, fb::WHITE);
+				fb::set(x + i, y + j, PTREDGE);
 			} else if (c == CUR_FILL) {
-				fb::set(x + i, y + j, fb::BLACK);
+				fb::set(x + i, y + j, PTRFILL);
 			};
 		};
 	};
@@ -1654,9 +1670,9 @@ fn put_cell(wi: size, li: size, col: size, cursor: bool) void = {
 	const x = wins[wi].wx + BORD + col * fb::CW;
 	const y = wins[wi].wy + TITLE + BORD + (li - wins[wi].top) * fb::CH;
 	if (cursor) {
-		fb::cell(x, y, ch, fb::WHITE, fb::BLACK);
+		fb::cell(x, y, ch, CURSORFG, CURSORBG);
 	} else {
-		fb::cell(x, y, ch, fb::BLACK, fb::WHITE);
+		fb::cell(x, y, ch, TERMFG, WINDOW_BG);
 	};
 	dirty_win = wi;
 };

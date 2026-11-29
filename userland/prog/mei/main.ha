@@ -8,8 +8,9 @@
 // terminal sends, so they are handled the same way.
 //
 // Everything is held in memory: the buffer is the file, and saving writes it
-// back out whole. The file is limited by MAXLINES and MAXCOLS, which is far more
-// room than the examples in /usr/src need.
+// out whole after checking it can be read back, so a failed write never leaves
+// a half-written file. The editor is limited by MAXLINES, MAXCOLS and MAXFILE;
+// a file larger than that opens read-only instead of being silently cut short.
 //
 // Keys:
 //   arrows, Home/End/PgUp/PgDn  move
@@ -18,7 +19,7 @@
 //   Tab                         insert spaces to the next multiple of 4
 //   Ctrl-S                      save            Ctrl-Q  quit
 //   Ctrl-X                      save and quit   Ctrl-K  delete the line
-//   Ctrl-Home / Ctrl-End       first / last line
+//   Escape                     clear the message  Ctrl-Home / Ctrl-End  first / last line
 //
 // mei takes the file to edit as its argument, like `mei /tmp/x.c`.
 
@@ -27,6 +28,10 @@ use rt;
 
 def MAXLINES: size = 512;
 def MAXCOLS: size = 200;
+// The largest whole file mei can hold: every line plus its newline. The save
+// buffer, the readback buffer and the original all need this much room, so a
+// file that does not fit is opened read-only instead of being cut short.
+def MAXFILE: size = MAXLINES * (MAXCOLS + 1) + 1;
 def TABSTOP: size = 4;
 
 // The cursor and Home/End keys travel over the serial line as CSI A through
@@ -40,6 +45,8 @@ def KEY_LEFT: u8 = 0xE4;
 def KEY_HOME: u8 = 0xE5;
 def KEY_END: u8 = 0xE6;
 def KEY_INS: u8 = 0xE7;
+def KEY_CTRL_HOME: u8 = 0xF3;
+def KEY_CTRL_END: u8 = 0xF4;
 
 // The window is fitted to the console at startup. One row is kept for the
 // message line, and the gutter is five columns wide.
@@ -49,17 +56,31 @@ let SCRCOLS: size = 78;
 let lines: [MAXLINES][MAXCOLS]u8 = [[0...]...];
 let llens: [MAXLINES]size = [0...];
 let nlines: size = 1;
-let outbuf: [65536]u8 = [0...];
+// outbuf holds what is being written, checkbuf verifies it, and origbuf lets a
+// failed write be rolled back. None of them may silently truncate a file.
+let outbuf: [MAXFILE]u8 = [0...];
+let checkbuf: [MAXFILE]u8 = [0...];
+let origbuf: [MAXFILE]u8 = [0...];
+let origlen = 0z;
 let pathbuf: [256]u8 = [0...];
+let tmpbuf: [272]u8 = [0...];
 let plen: size = 0;
 let dirty = false;
+let readonly = false;
+let existed = false;
+let ends_nl = false;
+let quit_armed = false;
 let msgbuf: [120]u8 = [0...];
 let msglen: size = 0;
 let msgset = false;
 
-// Where the cursor is: a line and a column within it.
+// Where the cursor is: a line and a column within it. leftcol is the first
+// column shown when a line is wider than the screen, and wantcol is the column
+// Up and Down try to come back to.
 let curline: size = 0;
 let curcol: size = 0;
+let leftcol: size = 0;
+let wantcol: size = ~0z;
 // Which row of the screen the top of the window is showing.
 let top: size = 0;
 
@@ -160,12 +181,59 @@ fn getch() u8 = {
 	};
 };
 
+fn same(a: []u8, b: []u8) bool = {
+	if (len(a) != len(b)) {
+		return false;
+	};
+	for (let i = 0z; i < len(a); i += 1) {
+		if (a[i] != b[i]) {
+			return false;
+		};
+	};
+	return true;
+};
+
+fn tmp_path() str = {
+	const suffix: str = ".mei.tmp";
+	const s = *(&suffix: *[]u8);
+	if (plen + len(s) >= len(tmpbuf)) {
+		return "";
+	};
+	for (let i = 0z; i < plen; i += 1) {
+		tmpbuf[i] = pathbuf[i];
+	};
+	for (let i = 0z; i < len(s); i += 1) {
+		tmpbuf[plen + i] = s[i];
+	};
+	tmpbuf[plen + len(s)] = 0;
+	return *(&tmpbuf[..plen + len(s)]: *str);
+};
+
+fn load_over(s: []u8) void = {
+	if (len(s) > MAXCOLS || nlines >= MAXLINES) {
+		readonly = true;
+	};
+};
+
 fn load() void = {
 	nlines = 0;
-	const n = rt::readfile(path(), outbuf[..]);
+	readonly = false;
+	existed = rt::exists(path());
+	const fsize = if (existed) (rt::filesize(path()): size) else 0z;
+	let n = if (existed) rt::readfile(path(), outbuf[..]) else 0z;
+	if (n < fsize || n >= len(outbuf)) {
+		readonly = true;
+	};
+	origlen = n;
+	for (let i = 0z; i < n; i += 1) {
+		origbuf[i] = outbuf[i];
+	};
+	ends_nl = n > 0 && outbuf[n - 1] == ('\n': u8);
+
 	let start = 0z;
 	for (let i = 0z; i <= n; i += 1) {
-		if (i == n || outbuf[i] == '\n') {
+		if (i == n || outbuf[i] == ('\n': u8)) {
+			load_over(outbuf[start..i]);
 			add_line(outbuf[start..i]);
 			start = i + 1;
 		};
@@ -174,14 +242,20 @@ fn load() void = {
 		add_line(outbuf[..0]);
 	};
 	// A file that ends in a newline has no extra empty line after it.
-	if (n > 0 && outbuf[n - 1] == '\n' && nlines > 1) {
+	if (ends_nl && nlines > 1) {
 		nlines -= 1;
 	};
 	curline = 0;
 	curcol = 0;
+	leftcol = 0;
+	wantcol = 0;
 	top = 0;
 	dirty = false;
+	quit_armed = false;
 	touch_all();
+	if (readonly) {
+		say("mei: file is too large, opened read-only");
+	};
 };
 
 fn add_line(s: []u8) void = {
@@ -215,25 +289,71 @@ fn clamp_cursor() void = {
 	};
 };
 
-fn save() bool = {
+fn serialize() size = {
 	let n = 0z;
 	for (let i = 0z; i < nlines; i += 1) {
-		for (let j = 0z; j < llens[i] && n < len(outbuf); j += 1) {
+		for (let j = 0z; j < llens[i]; j += 1) {
 			outbuf[n] = lines[i][j];
 			n += 1;
 		};
-		if (n < len(outbuf)) {
+		// Keep the kind of file that was opened: one that ended in a newline
+		// still does, and one that did not still does not.
+		if (i + 1 < nlines || ends_nl) {
 			outbuf[n] = '\n';
 			n += 1;
 		};
 	};
-	const k = rt::writefile(path(), outbuf[..n]);
-	if (k == 0) {
+	return n;
+};
+
+// Write a whole file and read it back before calling the write good.
+fn write_verified(dest: str, data: []u8) bool = {
+	if (rt::writefile(dest, data) != len(data)) {
+		return false;
+	};
+	const n = rt::readfile(dest, checkbuf[..]);
+	return n == len(data) && same(checkbuf[..n], data);
+};
+
+fn restore_original() void = {
+	if (existed) {
+		_ = write_verified(path(), origbuf[..origlen]);
+	} else {
+		_ = rt::remove(path());
+	};
+};
+
+// Saving goes through a temporary file, which is read back before the real
+// file is touched. The real file is read back too; if either check fails the
+// original bytes are put back. Nothing is ever written with a length that did
+// not come from the whole buffer.
+fn save() bool = {
+	if (readonly) {
+		say("mei: file is read-only");
+		return false;
+	};
+	const n = serialize();
+	const tmp = tmp_path();
+	if (len(*(&tmp: *[]u8)) == 0) {
+		say("mei: path is too long for a temporary file");
+		return false;
+	};
+	if (!write_verified(tmp, outbuf[..n])) {
+		_ = rt::remove(tmp);
+		restore_original();
+		say("mei: could not verify the saved file");
+		return false;
+	};
+	if (!write_verified(path(), outbuf[..n])) {
+		_ = rt::remove(tmp);
+		restore_original();
 		say("mei: could not write the file");
 		return false;
 	};
+	_ = rt::remove(tmp);
 	dirty = false;
-	saynum("mei: wrote ", k);
+	quit_armed = false;
+	saynum("mei: wrote ", n);
 	// Appended rather than said, so the count written above is kept.
 	add(" bytes");
 	return true;
@@ -317,11 +437,35 @@ fn draw_row(r: size) void = {
 			rt::write(*(&pad: *[]u8));
 		};
 		const body = lines[li];
-		let n = llens[li];
-		if (n > SCRCOLS) {
-			n = SCRCOLS;
+		const lt: str = "<";
+		const gt: str = ">";
+		let off = leftcol;
+		let avail = SCRCOLS;
+		if (off > 0) {
+			// There is text to the left of the window.
+			rt::write(*(&lt: *[]u8));
+			off += 1;
+			if (avail > 0) {
+				avail -= 1;
+			};
 		};
-		rt::write(body[..n]);
+		const end = llens[li];
+		if (off > end) {
+			off = end;
+		};
+		let show = end - off;
+		const more = show > avail;
+		if (more) {
+			if (avail > 0) {
+				show = avail - 1;
+			} else {
+				show = 0;
+			};
+		};
+		rt::write(body[off..off + show]);
+		if (more && avail > 0) {
+			rt::write(*(&gt: *[]u8));
+		};
 	} else if (r + 1 < ROWS) {
 		// Past the end of the file: show where it stopped.
 		gutter_past_end();
@@ -363,14 +507,20 @@ fn draw() void = {
 		append_num(info[..], &i, nlines);
 		append_str(info[..], &i, "  col ");
 		append_num(info[..], &i, curcol + 1);
-		if (dirty) {
+		if (readonly) {
+			append_str(info[..], &i, "  [read-only]");
+		} else if (dirty) {
 			append_str(info[..], &i, "  [modified]");
 		};
 		rt::write(info[..i]);
 		clr_line();
 	};
-	// Put the cursor where the text is.
-	at(curline - top, gutter() + curcol);
+	// Put the cursor where the text is, inside the visible part of the line.
+	let scol = curcol - leftcol;
+	if (scol >= SCRCOLS) {
+		scol = if (SCRCOLS > 0) SCRCOLS - 1 else 0;
+	};
+	at(curline - top, gutter() + scol);
 };
 
 fn gutter() size = {
@@ -451,6 +601,13 @@ fn scroll_to_cursor() void = {
 	};
 	if (curline >= top + ROWS - 1) {
 		top = curline - (ROWS - 2);
+	};
+	// Long lines scroll sideways too, so the cursor stays on the screen.
+	if (curcol < leftcol) {
+		leftcol = curcol;
+	};
+	if (SCRCOLS > 0 && curcol >= leftcol + SCRCOLS) {
+		leftcol = curcol - SCRCOLS + 1;
 	};
 	touch_all();
 };
@@ -594,75 +751,136 @@ fn insert_newline_before() void = {
 	touch(curline);
 };
 
+// One more byte of a key sequence, waiting briefly but never forever. An
+// Escape on its own has to come back as Escape instead of hanging the editor.
+fn nextbyte(wait: u64) u8 = {
+	const deadline = rt::millis() + wait;
+	for (true) {
+		const c = rt::readchr();
+		if (c != 0) {
+			return c;
+		};
+		if (rt::millis() >= deadline) {
+			return 0;
+		};
+		rt::cop();
+	};
+};
+
+fn param_part(s: []u8, nth: size) []u8 = {
+	let part = 0z;
+	let start = 0z;
+	for (let i = 0z; i <= len(s); i += 1) {
+		if (i != len(s) && s[i] != (';': u8)) {
+			continue;
+		};
+		if (part == nth) {
+			return s[start..i];
+		};
+		part += 1;
+		start = i + 1;
+	};
+	return s[..0];
+};
+
+fn param_num(s: []u8, nth: size) size = {
+	const p = param_part(s, nth);
+	let v = 0z;
+	for (let i = 0z; i < len(p); i += 1) {
+		if (p[i] < ('0': u8) || p[i] > ('9': u8)) {
+			break;
+		};
+		v = v * 10 + ((p[i] - ('0': u8)): size);
+	};
+	return v;
+};
+
 // Read the next input byte. Escape sequences arrive one byte at a time, so an
-// escape is collected here and the byte after it decides what the key was.
+// escape is collected here and the bytes after it decide what the key was.
+// Both CSI (ESC [) and SS3 (ESC O) are handled, including parameters such as
+// `1;5~` for Ctrl-Home. Unknown sequences are ignored, never typed as text.
 fn key() u8 = {
-	let c = getch();
+	const c = getch();
 	if (c != 0x1B) {
 		return c;
 	};
-	// An escape on its own is the Escape key; give the rest a moment.
-	let n = getch();
-	if (n == 0x5B) {
-		const m = getch();
-		// Home, End, the paging keys, Insert and Delete come as a digit
-		// followed by a tilde. The digit comes first, so the tilde has to be
-		// read and dropped, or it ends up typed into the file.
-		if (m >= ('0': u8) && m <= ('9': u8)) {
-			const t = getch();
-			if (t != ('~': u8)) {
-				return 0x1B;
-			};
-			if (m == ('1': u8)) {
-				return KEY_HOME;
-			};
-			if (m == ('4': u8)) {
-				return KEY_END;
-			};
-			if (m == ('3': u8)) {
-				return 0x7F;   // Delete
-			};
-			if (m == ('2': u8)) {
-				return KEY_INS;
-			};
-			if (m == ('5': u8)) {
-				return 0xF1;   // Page Up
-			};
-			if (m == ('6': u8)) {
-				return 0xF2;   // Page Down
-			};
+	const intro = nextbyte(120);
+	if (intro != ('[': u8) && intro != ('O': u8)) {
+		return 0x1B;
+	};
+	let params: [12]u8 = [0...];
+	let nparams = 0z;
+	let m = nextbyte(200);
+	if (m == 0) {
+		return 0x1B;
+	};
+	for ((m >= ('0': u8) && m <= ('9': u8)) || m == (';': u8)) {
+		if (nparams < len(params)) {
+			params[nparams] = m;
+			nparams += 1;
+		};
+		m = nextbyte(200);
+		if (m == 0) {
 			return 0x1B;
 		};
-		// A single letter after CSI is a cursor key.
-		if (m == 0x41) {
-			return KEY_UP;
+	};
+	const p = params[..nparams];
+	const first = param_num(p, 0);
+	const mod = param_num(p, 1);
+
+	if (m == ('A': u8)) {
+		return KEY_UP;
+	};
+	if (m == ('B': u8)) {
+		return KEY_DOWN;
+	};
+	if (m == ('C': u8)) {
+		return KEY_RIGHT;
+	};
+	if (m == ('D': u8)) {
+		return KEY_LEFT;
+	};
+	if (m == ('H': u8) || m == ('F': u8) || first == 1 || first == 7) {
+		if (m == ('H': u8) || m == ('F': u8)) {
+			return if (m == ('H': u8)) KEY_HOME else KEY_END;
 		};
-		if (m == 0x42) {
-			return KEY_DOWN;
+		if (first == 1 || first == 7) {
+			return if (mod == 5) KEY_CTRL_HOME else KEY_HOME;
 		};
-		if (m == 0x43) {
-			return KEY_RIGHT;
+	};
+	if (m == ('F': u8) || first == 4 || first == 8) {
+		if (first == 4 || first == 8) {
+			return if (mod == 5) KEY_CTRL_END else KEY_END;
 		};
-		if (m == 0x44) {
-			return KEY_LEFT;
+	};
+	if (m == ('~': u8)) {
+		if (first == 3) {
+			return 0x7F;
 		};
-		if (m == 0x48) {
-			return KEY_HOME;
+		if (first == 2) {
+			return KEY_INS;
 		};
-		if (m == 0x46) {
-			return KEY_END;
+		if (first == 5) {
+			return 0xF1;
 		};
-		return m;
+		if (first == 6) {
+			return 0xF2;
+		};
 	};
 	return 0x1B;
 };
 
 fn quit_check() bool = {
-	// Returns true when it is fine to leave.
+	// Returns true when it is fine to leave. The first Ctrl-Q with unsaved
+	// changes warns; a second one really quits and discards them.
 	if (!dirty) {
 		return true;
 	};
+	if (quit_armed) {
+		return true;
+	};
 	say("mei: unsaved changes (Ctrl-X saves and quits, Ctrl-Q again discards)");
+	quit_armed = true;
 	return false;
 };
 
@@ -686,10 +904,14 @@ export @symbol("main") fn main() void = {
 	load();
 
 	// An initial message, replaced by the status line once anything happens.
-	if (nlines == 1 && llens[0] == 0) {
-		say("mei: new file. type to write, ^S save, ^Q quit");
-	} else {
-		say("^S save  ^X save+quit  ^Q quit  arrows move");
+	// A load warning is more important, so it stays until the first key.
+	// A load warning is more important, so it stays until the first key.
+	if (!readonly) {
+		if (nlines == 1 && llens[0] == 0) {
+			say("mei: new file. type to write, ^S save, ^Q quit");
+		} else {
+			say("^S save  ^X save+quit  ^Q quit  arrows move");
+		};
 	};
 
 	let running = true;
@@ -697,8 +919,15 @@ export @symbol("main") fn main() void = {
 		refit();
 		draw();
 		const k = key();
+		const vertical = k == KEY_UP || k == KEY_DOWN || k == 0xF1 ||
+			k == 0xF2 || k == KEY_CTRL_HOME || k == KEY_CTRL_END;
 		if (k == 0x11) {                 // Ctrl-Q
-			running = quit_check();
+			if (quit_check()) {
+				running = false;
+			} else {
+				// Show the warning now; the loop is about to keep running.
+				draw();
+			};
 		} else if (k == 0x13) {          // Ctrl-S
 			save();
 		} else if (k == 0x18) {          // Ctrl-X
@@ -711,6 +940,8 @@ export @symbol("main") fn main() void = {
 			delete_char();
 		} else if (k == 0x7F) {          // Delete
 			delete_forward();
+		} else if (k == 0x1B) {          // Escape clears a warning
+			say("");
 		} else if (k == '\n' || k == '\r') {
 			split_line();
 		} else if (k == '\t') {
@@ -736,12 +967,12 @@ export @symbol("main") fn main() void = {
 		} else if (k == KEY_HOME || k == KEY_END) {
 			curcol = if (k == KEY_HOME) 0 else llens[curline];
 		} else if (k == KEY_INS) {       // Insert
-			insert_char(' ');
+			insert_char((' ': u8));
 			delete_forward();
-		} else if (k == 0xF3) {          // Home
-			curcol = 0;
-		} else if (k == 0xF4) {          // End
-			curcol = llens[curline];
+		} else if (k == KEY_CTRL_HOME) {
+			curline = 0;
+		} else if (k == KEY_CTRL_END) {
+			curline = if (nlines > 0) nlines - 1 else 0;
 		} else if (k == 0xF1) {          // Page Up
 			for (let i = 0z; i < ROWS - 2 && curline > 0; i += 1) {
 				curline -= 1;
@@ -752,6 +983,14 @@ export @symbol("main") fn main() void = {
 			};
 		} else if (k >= 0x20 && k < 0x7F) {
 			insert_char(k);
+		};
+		if (vertical) {
+			curcol = if (wantcol > llens[curline]) llens[curline] else wantcol;
+		} else {
+			wantcol = curcol;
+		};
+		if (k != 0x11) {
+			quit_armed = false;
 		};
 		clamp_cursor();
 		scroll_to_cursor();

@@ -202,6 +202,24 @@ a line
 Type `man <command>` for one command, `help` for the list, and `tutorial 1`
 through `tutorial 5` for the long explanation.
 
+## Watching processes
+
+`top` is a program, not a kernel feature. It reads the same process list that
+`ps` uses, adds uptime and free memory from `/proc`, and refreshes while it
+runs.
+
+```text
+ush> top
+Bunix top  up 12s  tasks 3  memory: 255 MiB free
+  PID COMMAND
+...
+q quit  r refresh  k kill pid
+```
+
+Press `q` to get the prompt back. `top -n 1` prints one snapshot and leaves,
+which is handy when you only want to look once. Bunix does not keep
+per-process CPU or memory counters yet, so `top` does not guess them.
+
 ## Compiling C inside Bunix
 
 `/bin/cc` is an ordinary program. Write a source file with the shell, compile
@@ -240,8 +258,29 @@ hello from Bunix
 `reg path hello` prints the executable path, and `reg rm hello` removes the
 entry. `reg` itself is just another program in `/bin`.
 
-`mei` is a small editor that draws on the console. It can edit files without
-leaving Bunix.
+`mei` is a small editor that draws on the console. Open a file with
+`mei /tmp/notes.txt`. Arrow keys move, Ctrl-S saves, Ctrl-X saves and leaves,
+and Ctrl-Q leaves without saving after one warning. Escape clears the message.
+A file too large for the editor opens read-only instead of being cut short, and
+a save is checked before it replaces the original.
+
+## Desktop colors
+
+The desktop keeps its colors in a plain text file at `/usr/etc/theme`. Change
+one color with `theme set`, read one back with `theme get`, or put everything
+back with `theme default`:
+
+```text
+ush> theme set desktop 0x102030
+ush> theme get desktop
+0x102030
+ush> theme default
+```
+
+You can also edit `/usr/etc/theme` yourself and run `theme reload`. Lines the
+window manager does not understand are ignored. A file that is empty or goes
+missing leaves the colors as they are, and `theme default` puts them back. The
+kernel console keeps its own colors either way.
 
 ## Sound
 
@@ -311,6 +350,20 @@ Sound effects work. Music is still quiet: the music data is MIDI for an OPL
 chip, not samples. When you quit from DOOM's menu, the process really ends and
 you get `ush>` back.
 
+## Tetris and minescape
+
+Two smaller games are ordinary C programs in `/bin`. They open a window through
+`/dev/win`, draw into it, and read keys and the pointer from files, just like
+DOOM. Nothing in the kernel knows their names.
+
+`tetris` is falling blocks. Start it with `tetris`; arrows move, up turns,
+space drops, P pauses, R starts again, and Escape quits.
+
+`minescape` is a tiny first-person block world in a fixed 32 by 32 map. Arrows
+or WASD move and turn, 1-4 pick a block, Space mines, Enter places one, and the
+mouse looks around. Left click mines and right click places. There are no
+textures, saves or generated chunks yet.
+
 ## Filesystem and recovery
 
 Bunix keeps two copies of its filesystem superblock, each with a generation
@@ -363,7 +416,10 @@ python3 tests/run.py --case disk --case fsck
 from the shell prompt. It checks startup text, the help screen, C compilation,
 128 MB disk install and disk boot, GPT install, serial-only boot, filesystem
 damage and repair, embedded sources, the program registry, session events,
-file edge cases, sound, mouse, DOOM and shell behavior after DOOM.
+file edge cases, the process viewer, desktop themes, sound, mouse, DOOM, the
+bundled games and shell behavior after each game. It also records a small
+latency baseline for boot, shell builtins and program starts, so
+optimization work can be compared on the same machine.
 
 Each case creates its own disks and sockets under `tests/work`. It does not
 touch disks outside that directory. The GPT case needs `parted` and is skipped
