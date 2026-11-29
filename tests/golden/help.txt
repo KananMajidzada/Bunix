@@ -79,8 +79,6 @@ bunix shell. The commands are:
   fsck     check the disk filesystem: --fix to repair
   hello    say hello from a program of its own
   mei      an editor: ^S save, ^X save and quit
-  tetris   falling blocks; arrows move, up turns
-  minescape a tiny block world to explore
   tcc      the C compiler that cc drives
   test_c   test the C runtime
   type     say what a command is

@@ -15,12 +15,12 @@ PROGS = hello wc grep cp cc test_c fbtest tone wm tcc mei doom \
 	ls sort uniq head tail tr rev seq expr basename dirname \
 	stat du df test find tree \
 	mv nl cut paste comm diff od strings cksum file uname id split \
-	ps kill top theme tetris minescape install fsck reg
+	ps kill top theme install fsck reg
 
 # Programs written in Hare, built by the Hare compiler.
 HARE_PROGS = $(filter-out $(C_PROGS),$(PROGS))
 # Programs written in C, cross-compiled on the host by bcc.
-C_PROGS = test_c fbtest tone tetris minescape
+C_PROGS = test_c fbtest tone
 
 PROG_ELFS = $(addprefix build/elf_,$(PROGS))
 PROG_BINS = $(addprefix build/prog_,$(addsuffix .bin,$(PROGS)))

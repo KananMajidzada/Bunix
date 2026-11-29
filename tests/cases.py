@@ -42,18 +42,6 @@ DOOM_KILLER = [
     "bunix_kill(pid);return 0;}",
 ]
 
-GAME_KILLER = [
-    "#include <syscalls.h>",
-    "#include <dev.h>",
-    "#include <stdio.h>",
-    "int main(int argc, char **argv){",
-    "unsigned long pid=bunix_spawn_shared(argv[1]);",
-    'printf("spawned %lu\\n",(unsigned long)pid);',
-    "bunix_sleepms(6000);",
-    "bunix_kill(pid);",
-    'printf("killed\\n");return 0;}',
-]
-
 # A pointer event is a 64-bit word from /dev/mouse. QEMU injects real PS/2
 # movement on the monitor, so this proves the whole path from the controller
 # to a program that only opens a file.
@@ -1071,35 +1059,6 @@ def case_theme(ctx, res):
         res.check("theme_no_duplicate_prompt", "ush> ush>" not in s)
 
 
-def case_games(ctx, res):
-    """The bundled games draw into windows and let the shell take over again."""
-    with ctx.boot("games") as b:
-        if not booted(b, res, "games_boot"):
-            return
-        if not compile_lines(b, res, "/tmp/gamekill.c", GAME_KILLER,
-                             "/tmp/gamekill", "game_killer_build"):
-            return
-        for name, rgb in [
-                ("tetris", (8, 8, 15)),
-                ("minescape", (0x6A, 0x8C, 0xB0)),
-        ]:
-            b.send("/tmp/gamekill /bin/" + name)
-            res.check(name + "_spawn", b.wait_text("spawned", 15))
-            time.sleep(3)
-            res.check(name + "_window", "window" in b.serial())
-            shot = b.shot(name)
-            pixels = b.color_count(shot, rgb)
-            res.note(name + "_pixels", pixels)
-            res.check(name + "_visible", pixels > 10000)
-            res.check(name + "_killed", b.wait_text("killed", 15))
-            ask(b, res, "version", "Bunix 0.1", 15,
-                "shell_after_" + name)
-
-        s = b.serial().replace("\r", "")
-        res.check("games_no_cannot_run", "cannot run" not in s)
-        res.check("games_no_duplicate_prompt", "ush> ush>" not in s)
-
-
 def mei_raw(b, data, pause=0.15):
     """Send editor keystrokes without the newline send() would add."""
     b.ser.sendall(data)
@@ -1195,7 +1154,6 @@ CASES = [
     ("top", case_top, False),
     ("theme", case_theme, False),
     ("mei", case_mei, False),
-    ("games", case_games, False),
     ("file-edges", case_file_edges, False),
     ("cc", case_cc, False),
     ("installer", case_installer, False),

@@ -350,20 +350,6 @@ Sound effects work. Music is still quiet: the music data is MIDI for an OPL
 chip, not samples. When you quit from DOOM's menu, the process really ends and
 you get `ush>` back.
 
-## Tetris and minescape
-
-Two smaller games are ordinary C programs in `/bin`. They open a window through
-`/dev/win`, draw into it, and read keys and the pointer from files, just like
-DOOM. Nothing in the kernel knows their names.
-
-`tetris` is falling blocks. Start it with `tetris`; arrows move, up turns,
-space drops, P pauses, R starts again, and Escape quits.
-
-`minescape` is a tiny first-person block world in a fixed 32 by 32 map. Arrows
-or WASD move and turn, 1-4 pick a block, Space mines, Enter places one, and the
-mouse looks around. Left click mines and right click places. There are no
-textures, saves or generated chunks yet.
-
 ## Filesystem and recovery
 
 Bunix keeps two copies of its filesystem superblock, each with a generation
@@ -416,9 +402,9 @@ python3 tests/run.py --case disk --case fsck
 from the shell prompt. It checks startup text, the help screen, C compilation,
 128 MB disk install and disk boot, GPT install, serial-only boot, filesystem
 damage and repair, embedded sources, the program registry, session events,
-file edge cases, the process viewer, desktop themes, sound, mouse, DOOM, the
-bundled games and shell behavior after each game. It also records a small
-latency baseline for boot, shell builtins and program starts, so
+file edge cases, the process viewer, desktop themes, sound, mouse, DOOM and
+shell behavior after it. It also records a small latency baseline for boot,
+shell builtins and program starts, so
 optimization work can be compared on the same machine.
 
 Each case creates its own disks and sockets under `tests/work`. It does not
