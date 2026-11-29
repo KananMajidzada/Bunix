@@ -859,8 +859,70 @@ def case_sound(ctx, res):
         res.check("no_duplicate_prompt", "ush> ush>" not in s)
 
 
+def case_file_edges(ctx, res):
+    """Boundary cases found by users: append, move, copy, sort, seq, tail."""
+    with ctx.boot("file-edges") as b:
+        if not booted(b, res, "edges_boot"):
+            return
+
+        b.send("seq 1 7 3")
+        b.wait_text(PROMPT, 15)
+        s = b.serial().replace("\r", "")
+        res.check("seq_inclusive", "seq 1 7 3\n1\n4\n7\nush> " in s)
+
+        ask(b, res, "seq 13000 > /tmp/edge.txt", PROMPT, 30, "edge_input")
+        ask(b, res, "wc -c /tmp/edge.txt", "66894", 15, "edge_size")
+        ask(b, res, "write -a /tmp/edge.txt END", "wrote 3 bytes", 15,
+            "edge_append")
+        ask(b, res, "wc -c /tmp/edge.txt", "66897", 15, "edge_appended_size")
+        s = b.serial().replace("\r", "")
+        res.check("edge_no_truncate", "wrote 65536 bytes" not in s)
+
+        ask(b, res, "cksum /tmp/edge.txt", "66897", 15, "edge_cksum_large")
+        ask(b, res, "seq 13000 > /tmp/tail.txt", PROMPT, 30,
+            "edge_tail_input")
+        b.send("tail -n 3 /tmp/tail.txt")
+        b.wait_text(PROMPT, 15)
+        s = b.serial().replace("\r", "")
+        res.check("edge_tail_large",
+                  "tail -n 3 /tmp/tail.txt\n12998\n12999\n13000\nush> " in s)
+
+        ask(b, res, "seq 1500 > /tmp/numbers", PROMPT, 20, "edge_sort_input")
+        ask(b, res, "sort -n /tmp/numbers > /tmp/sorted", PROMPT, 30,
+            "edge_sort_run")
+        ask(b, res, "wc -l /tmp/sorted", "1500", 15, "edge_sort_all_lines")
+
+        ask(b, res, "cp /tmp/ghost.txt /tmp/copied.txt", "cannot", 15,
+            "edge_cp_missing")
+        ask(b, res, "ls /tmp/copied.txt", "no such file", 15,
+            "edge_cp_no_destination")
+
+        ask(b, res, "touch /tmp/empty", "created", 15, "edge_empty_made")
+        ask(b, res, "mv /tmp/empty /tmp/renamed", "moved 0 bytes", 15,
+            "edge_mv_empty")
+        ask(b, res, "ls /tmp/renamed", "/tmp/renamed", 15,
+            "edge_empty_renamed")
+
+        ask(b, res, "write /tmp/same.txt hello", "wrote 5 bytes", 15,
+            "edge_self_source")
+        ask(b, res, "mv /tmp/same.txt /tmp/same.txt", PROMPT, 15,
+            "edge_mv_self")
+        ask(b, res, "cat /tmp/same.txt", "hello", 15, "edge_self_kept")
+
+        ask(b, res, "seq 13000 > /tmp/big.txt", PROMPT, 30, "edge_big_input")
+        ask(b, res, "mv /tmp/big.txt /tmp/moved.txt", "moved 66894 bytes",
+            20, "edge_mv_large")
+        ask(b, res, "wc -c /tmp/moved.txt", "66894", 15,
+            "edge_mv_large_size")
+
+        s = b.serial().replace("\r", "")
+        res.check("no_cannot_run", "cannot run" not in s)
+        res.check("no_duplicate_prompt", "ush> ush>" not in s)
+
+
 CASES = [
     ("shell", case_shell, False),
+    ("file-edges", case_file_edges, False),
     ("cc", case_cc, False),
     ("installer", case_installer, False),
     ("disk", case_disk, False),

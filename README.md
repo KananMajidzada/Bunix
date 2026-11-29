@@ -363,7 +363,7 @@ python3 tests/run.py --case disk --case fsck
 from the shell prompt. It checks startup text, the help screen, C compilation,
 128 MB disk install and disk boot, GPT install, serial-only boot, filesystem
 damage and repair, embedded sources, the program registry, session events,
-sound, mouse, DOOM and shell behavior after DOOM.
+file edge cases, sound, mouse, DOOM and shell behavior after DOOM.
 
 Each case creates its own disks and sockets under `tests/work`. It does not
 touch disks outside that directory. The GPT case needs `parted` and is skipped
