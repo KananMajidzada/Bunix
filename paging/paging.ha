@@ -5,15 +5,12 @@ def ENTRY_P: u64 = 1;
 def ENTRY_W: u64 = 2;
 def ENTRY_U: u64 = 4;
 def ENTRY_PS: u64 = 0x80;
-// A shared surface is mapped user-accessible but must not be freed when its
-// process goes away: another process still draws into the same frames. The bit
-// is in a software-only part of the page-table entry, so the CPU ignores it.
+// Software PTE bit: shared frames stay pinned when a process leaves.
 def ENTRY_SH: u64 = 1 << 52;
 
 let boot: uintptr = 0;
 
-// Pages above 1 GiB (where the bootloader parks the framebuffer) are shared and
-// pinned in every space through one page-directory table.
+// Framebuffer pages above 1 GiB are shared through boot_pdpt.
 @symbol("boot_pdpt") let boot_pdpt: [512]u64;
 
 let fbpd: uintptr = 0;
@@ -60,13 +57,8 @@ fn set(table: uintptr, i: u64, v: u64) void = {
 	*p = v;
 };
 
-// A fresh address space: the kernel identity-mapped supervisor-only, with
-// private page tables for the user window. The window is WINS slots of 2 MiB
-// each, beginning at slot WIN0 (4 MiB): a program needs room for its image,
-// a heap big enough to hold a screen of pixels and a game's working set
-// besides, an argument page, and a stack. The window's physical pages are
-// reserved out of the frame allocator when the kernel starts, so the
-// identity map the window shadows is never wanted for anything else.
+// Kernel identity-mapped supervisor-only; user window uses 2 MiB slots from
+// WIN0. Those physical frames stay reserved for the window.
 def WIN0: u64 = 2;
 def WINS: u64 = 16;
 
@@ -119,8 +111,7 @@ export fn map_user(
 	set(pt, pt_i, e);
 };
 
-// Maps a frame that belongs to a shared surface. space_free() leaves these
-// frames alone; gfx releases them when the surface itself is released.
+// Shared frames are released by gfx, not by space_free().
 export fn map_user_shared(
 	space: uintptr,
 	vaddr: u64,
@@ -145,13 +136,10 @@ export fn leave(space: uintptr) void = {
 	architecture::write_cr3(space);
 };
 
-// Frees every frame mapped in the user window plus the page tables of the
-// address space itself. Never call this on the space while it is loaded.
 export fn space_free(space: uintptr) void = {
 	const pml4 = space;
 	const pdpt = (get(pml4, 0) & ~0xFFF): uintptr;
 	const pd = (get(pdpt, 0) & ~0xFFF): uintptr;
-	// Every slot of the window, and every frame mapped through it.
 	for (let slot = WIN0; slot < WIN0 + WINS; slot += 1) {
 		const pt = (get(pd, slot) & ~0xFFF): uintptr;
 		if (pt == 0) {

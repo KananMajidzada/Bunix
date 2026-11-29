@@ -1,9 +1,8 @@
 use architecture;
 use paging;
 
-// When the bootloader gives no framebuffer, switch the VGA card ourselves: the
-// Bochs VBE (dispi) interface on QEMU's stdvga sets the mode, and PCI config
-// space tells us where the linear framebuffer lives.
+// Fallback when the loader gives no framebuffer: Bochs VBE on QEMU stdvga,
+// with the linear window from PCI BAR 0.
 
 def VBE_INDEX: u16 = 0x01CE;
 def VBE_DATA: u16 = 0x01CF;
@@ -34,7 +33,6 @@ fn pci_write(bus: u32, dev: u32, func: u32, reg: u32, val: u32) void = {
 };
 
 export fn vbe() bool = {
-	// The display class device's first BAR is the framebuffer window.
 	for (let d = 0u32; d < 32; d += 1) {
 		const vid = pci_read(0, d, 0, 0x00) & 0xFFFF;
 		if (vid == 0 || vid == 0xFFFF) {
@@ -51,7 +49,7 @@ export fn vbe() bool = {
 		if (base == 0) {
 			return false;
 		};
-		// A BAR reports its size when all its address bits are set.
+		// Writing all ones makes a BAR report its size.
 		pci_write(0, d, 0, 0x10, 0xFFFFFFFF);
 		const mask = pci_read(0, d, 0, 0x10) & 0xFFFFFFF0;
 		pci_write(0, d, 0, 0x10, raw);

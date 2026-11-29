@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Run Bunix's QEMU regression suite.
-
-The suite builds no C sources of its own. It boots `bunix.bin`, talks to the
-ordinary shell over the serial line, and creates its disks in tests/work.
-"""
+"""Run Bunix's QEMU regression suite."""
 import argparse
 import os
 import shutil

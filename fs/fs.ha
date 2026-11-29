@@ -12,25 +12,16 @@ use sound;
 use sys;
 use user;
 
-// /usr/include alone holds a compiler header set and the C library's, so a
-// directory has to be allowed to hold them. These are sized for that tree;
-// a node costs roughly 200 bytes plus its children array.
+// Sized for the /usr/include tree.
 def MAXNODE: size = 512;
 def MAXHANDLE: size = 16;
 def MAXCHILD: size = 64;
-// One namespace per thread slot. A program started above this many threads
-// would otherwise share the shell's namespace and its current directory.
 def MAXNS: size = 16;
-// A namespace can hold a few grafts of its own. They are removed when the
-// process leaves, but the trees they point at are never owned by the namespace.
+// Grafts are aliases; the namespace does not own the trees.
 def MAXMOUNT: size = 8;
-// Services posted to /dock. A post is an alias, not a copy of the server's tree.
 def MAXDOCK: size = 8;
-// A directory listing is the largest thing still gathered into a fixed buffer,
-// and a full one of these node names is a little over 2 KiB.
 def BUFSZ: size = 4096;
 def NOCHILD: size = ~0z;
-// No drawing window, as the window manager answers a program that has none.
 def NOSESSION: size = ~0z;
 
 export type node = struct {
@@ -46,30 +37,19 @@ export type node = struct {
 	wdev: nullable *fn(buf: []u8) size,
 	wdsk: nullable *fn(data: []u8, off: u64) size,
 	wlen: size,
-	// A written file's bytes, allocated when it is first written and grown
-	// as it fills. A fixed buffer in every node would cap every file at the
-	// same small size, and a linker writing an executable needs more room
-	// than that.
 	wbuf: uintptr,
 	wcap: size,
 	disk: bool,
 	dblock: u32,
 	dlen: u32,
-	// Generation of this directory's last good on-disk block.
 	dgen: u32,
-	// A name that stands for another node. Walking through it carries on in
-	// the target, while the name it was posted under stays the one people see.
+	// Alias: the posted name stays, walking continues in the target.
 	alias: size,
-	// The size of a file whose bytes are not held here, such as a program
-	// that really lives in the image folded into the kernel.
 	fsize: u64,
 };
 
 export type ns = struct {
 	root: size,
-	// The directory a relative path is taken from. Every process has one of
-	// its own, so two programs can be in different places at the same time
-	// without arguing about it.
 	cwd: size,
 	inuse: [MAXHANDLE]bool,
 	hnode: [MAXHANDLE]size,
@@ -79,10 +59,7 @@ export type ns = struct {
 	mount_child: [MAXMOUNT]size,
 };
 
-// Handles and node ids both come off the wire in some paths, so every index
-// into hnode[] or nodes[] is checked here rather than at each use. A bad value
-// is reported once so a caller turning it into a missing file does not turn
-// into a wild pointer.
+// Check wire-supplied ids at the boundary; bad values must not become pointers.
 let warned_handle: bool = false;
 let warned_node: bool = false;
 
@@ -169,10 +146,8 @@ def DBLK: u32 = 4;
 let dnext: u32 = DROOT + 1;
 let mntroot: size = 0;
 
-// The superblock sector carries two copies of its small header and one
-// write-ahead log. A write records the directory entry it is about to change
-// before it touches that directory, so an interrupted write can be rolled
-// back or rolled forward from the log at the next mount.
+// Two superblock headers plus a write-ahead log for directory entries. Recover
+// on mount; never replay the same logged write twice.
 def SBBACK: size = 32;
 def SBLOG: size = 128;
 def SBLOGEND: size = 240;
@@ -191,35 +166,23 @@ def LOGCRC: size = 108;
 def LOGLEN: size = 112;
 let sbgen: u32 = 1;
 let sblog: [LOGLEN]u8 = [0...];
-// A corrupt directory can point back at itself. The walk keeps a short list
-// of blocks already visited so that mounting stops instead of recursing
-// forever through the same block.
+// Stop cycles in a corrupt directory.
 def DSEEN: size = 32;
 let dseen: [DSEEN]u32 = [0...];
 let dseenn: size = 0;
 
-// Where the filesystem on the disk begins. A disk that has been installed
-// on has a partition table at the front of it, and the installer leaves a
-// record saying where the filesystem is; a disk that has not been installed
-// on has the filesystem after the kernel, where the boot sector and the
-// kernel itself will not reach it.
+// Installed disks record their filesystem start; otherwise it follows the kernel.
 let sb_sect: u32 = 0;
 
-// The first sector the filesystem is at on a disk that has not been
-// installed on. It is the first megabyte boundary after the kernel image,
-// which starts at 1 MiB. The boot sector goes at the front of the disk and
-// the kernel goes at 2048, so the filesystem has to be past both of them,
-// or installing Bunix would write over the files.
+// Default filesystem start: first MiB boundary past the kernel at sector 2048.
 fn default_sect() u32 = {
 	const end = rt::image_base() + rt::image_size();
 	const aligned = (end + 0xFFFFF) & ~0xFFFFF;
 	return (aligned / 512): u32;
 };
 
-// The record the installer leaves at the front of the disk.
 def RECOFF: size = 0x180;
 
-// The sector a block of the filesystem is at.
 fn dsect(blk: u32) u64 = {
 	return (sb_sect + blk): u64;
 };
@@ -262,9 +225,6 @@ fn mknode(name: str, isdir: bool) size = {
 	return id;
 };
 
-// Makes a file visible at a path that may name subdirectories, so a header
-// like "sys/stat.h" lands under a real sys directory rather than as one node
-// whose name happens to contain a slash.
 fn link_into(parent: size, name: []u8, content: []u8) void = {
 	let dir = parent;
 	let start = 0z;
@@ -301,8 +261,7 @@ fn wzero(p: uintptr, n: size) void = {
 	};
 };
 
-// Makes room for a written file to reach `need` bytes. Pages are the only
-// thing the memory manager hands out, so the size rounds up to one.
+// Memory manager hands out whole pages.
 fn wreserve(nd: *node, need: size) bool = {
 	if (need <= nd.wcap) {
 		return true;
@@ -336,8 +295,7 @@ fn free_node(id: size) void = {
 
 fn free_tree(id: size) void = {
 	const nd = &nodes[id];
-	// An alias names a tree someone else owns: forget the name, never the
-	// files behind it.
+	// Drop the alias, not the tree behind it.
 	if (nd.alias != 0) {
 		nd.alias = 0;
 		nd.nchild = 0;
@@ -357,9 +315,7 @@ fn nodename(id: size) str = {
 	return *(&nodes[id].nam[..nodes[id].nlen]: *str);
 };
 
-// Refuses a full parent rather than writing past the end of the child array,
-// which is what used to take the kernel down at boot once /usr/include outgrew
-// the per-directory limit.
+// A full parent must be refused: writing past the child array kills the boot.
 fn link(parent: size, child: size) bool = {
 	const p = &nodes[parent];
 	if (p.nchild >= MAXCHILD) {
@@ -471,9 +427,6 @@ fn gen_uptime(buf: []u8) size = {
 	return n;
 };
 
-// Milliseconds since boot, as a program that paces a game loop reads. This is
-// the clock a drawing program asks for rather than counting its own frames, so
-// it runs at the same speed on a fast machine and a slow one.
 fn gen_millis(buf: []u8) size = {
 	let n = put_num(buf, architecture::millis());
 	buf[n] = '\n': u8;
@@ -481,11 +434,7 @@ fn gen_millis(buf: []u8) size = {
 	return n;
 };
 
-// The screen the framebuffer file describes, so a program that draws can lay
-// a frame out to fit it: width and height in pixels, as two numbers. A
-// program with a drawing window of its own is told that window's picture,
-// because that is the surface its writes to /dev/fb actually cover; a program
-// drawing at the screen is told the screen.
+// Dimensions of the surface /dev/fb covers for this process.
 fn gen_fbgeom(buf: []u8) size = {
 	let w: size = 0;
 	let h: size = 0;
@@ -520,18 +469,12 @@ fn gen_self(buf: []u8) size = {
 	return n;
 };
 
-// The kernel's tagged session records, one per line. Programs can get the same
-// text through the SESSIONS syscall; this file is for people and shell pipes.
 fn gen_sessions(buf: []u8) size = return sched::session_list(buf);
 
-// The kernel's own image, as it was loaded. The machine reads it to put
-// itself on a disk.
 fn kernel_gen(buf: []u8, off: u64, n: size) size = {
 	return rt::image(buf, off, n);
 };
 
-// The boot sector, which is folded into the kernel. The machine writes it
-// to the front of a disk to make that disk startable.
 fn bootsec_gen(buf: []u8, off: u64, n: size) size = {
 	let got = 0z;
 	for (got < n && off + (got: u64) < (len(user::bootsec): u64)) {
@@ -541,7 +484,6 @@ fn bootsec_gen(buf: []u8, off: u64, n: size) size = {
 	return got;
 };
 
-// The second stage of the boot, which the boot sector reads and jumps to.
 fn stage2_gen(buf: []u8, off: u64, n: size) size = {
 	let got = 0z;
 	for (got < n && off + (got: u64) < (len(user::stage2): u64)) {
@@ -572,9 +514,6 @@ fn gen_disk(buf: []u8) size = {
 	n += put_str(buf[n..], block::table_name());
 	buf[n] = '\n': u8;
 	n += 1;
-	// Where the filesystem is, so that the installer can say so in the
-	// record it leaves at the front of the disk, and the filesystem does
-	// not have to be moved when Bunix is installed.
 	n += put_str(buf[n..], "filesystem at ");
 	n += put_num(buf[n..], sb_sect: u64);
 	buf[n] = '\n': u8;
@@ -645,16 +584,8 @@ fn disk_wdev(data: []u8, off: u64) size = {
 	return wrote;
 };
 
-// /dev/kbd, the keyboard as a stream of key edges for a program that draws
-// rather than types. Each event is one 64-bit word: the scancode in the low
-// byte, KEY_UP when the key was released, KEY_EXT when it was an extended
-// scancode. A game holds several keys at once and has to see the moment one
-// is let go, which the character queue cannot tell it.
-//
-// The file is a queue rather than a sequence of bytes, so where the read
-// starts means nothing and the offset goes unheeded. Zero bytes come back
-// when no edge is waiting: a program polls this between frames rather than
-// blocking on it.
+// /dev/kbd is a queue of 64-bit key edges: scancode, KEY_UP, KEY_EXT.
+// Offsets are ignored; zero bytes means no edge is waiting.
 fn kbd_read(buf: []u8, off: u64, n: size) size = {
 	_ = off;
 	let got = 0z;
@@ -663,7 +594,6 @@ fn kbd_read(buf: []u8, off: u64, n: size) size = {
 		if (e == 0) {
 			break;
 		};
-		// The event as the little-endian word a C program expects.
 		for (let i = 0z; i < 8; i += 1) {
 			buf[got + i] = ((e >> ((i * 8): u64)) & 0xFF): u8;
 		};
@@ -672,16 +602,10 @@ fn kbd_read(buf: []u8, off: u64, n: size) size = {
 	return got;
 };
 
-// /dev/mouse, the pointer as a program that draws rather than types reads it:
-// one 64-bit word per event, movement in the low 16 bits and the next 16,
-// both signed, and the buttons at byte 4. Where the read starts means nothing
-// to a queue, so the offset goes unheeded, and no word comes back when the
-// pointer has not moved: a game polls this between frames.
+// /dev/mouse is a queue of 64-bit words: signed dx, dy, then button bits.
+// Offsets are ignored; no word comes back when nothing changed.
 fn mouse_read(buf: []u8, off: u64, n: size) size = {
 	_ = off;
-	// Reading the file is what polls the PS/2 device now that the window
-	// manager, rather than the scheduler, is the one looking at pointer
-	// events.
 	console::poll_mouse();
 	let got = 0z;
 	for (got + 8 <= n) {
@@ -697,10 +621,7 @@ fn mouse_read(buf: []u8, off: u64, n: size) size = {
 	return got;
 };
 
-// /dev/fb as the caller sees it. A program with a drawing window of its own
-// writes frames there and they land in that window, sized to it; a program
-// with no window, such as a test that fills the display with a pattern, still
-// writes at the screen itself.
+// Writes land in the process's drawing window, or the screen if it has none.
 fn fb_write(data: []u8, off: u64) size = {
 	if (sched::is_gfx(sched::current_id())) {
 		const wi = sched::current_session();
@@ -720,13 +641,8 @@ fn fb_read(buf: []u8, off: u64, n: size) size = {
 	return fb::dev_read(buf, off, n);
 };
 
-// /dev/win, a program's own drawing window as a file. Reading it gives the
-// size of the picture the program draws into - zero by zero when it has no
-// window, and a new number whenever the player has dragged the window to
-// another size. Writing the program's name is what asks for a window in the
-// first place; there is nothing else to ask for: a player who wants a bigger
-// picture drags the window's edges until it covers as much of the screen as
-// they like, and the program finds that out by reading this file again.
+// /dev/win: read for picture size, write a name to request a window. Users
+// resize it by dragging; programs read the new size here.
 fn win_read(buf: []u8, off: u64, n: size) size = {
 	_ = off;
 	if (n < 8) {
@@ -739,8 +655,7 @@ fn win_read(buf: []u8, off: u64, n: size) size = {
 	buf[k] = ' ': u8;
 	k += 1;
 	k += put_num(buf[k..], h: u64);
-	// A third number names the shared surface behind the picture. Programs
-	// that only care about size stop after the first two, as they always have.
+	// Third number names the shared surface.
 	buf[k] = ' ': u8;
 	k += 1;
 	k += put_num(buf[k..], gfx::reply_surface(): u64);
@@ -753,10 +668,7 @@ fn win_write(data: []u8, off: u64) size = {
 	if (off != 0) {
 		return 0;
 	};
-	// The name, and with it the window itself. It is made for the calling
-	// thread: the window is focused at once, so the program gets the keys and
-	// the pointer, while its own output carries on going to the terminal it
-	// was started in.
+	// New windows take focus; output still goes to the caller's terminal.
 	const id = sched::current_id();
 	const from = session::target();
 	let name = len(data);
@@ -772,8 +684,6 @@ fn win_write(data: []u8, off: u64) size = {
 	req[2 + name] = from: u8;
 	gfx::req_write(req[..3 + name], 0);
 
-	// The manager is another process, so let the clock run while it draws
-	// the window and answers with its size.
 	architecture::sti();
 	for (!gfx::answered()) {
 		architecture::pause();
@@ -798,9 +708,7 @@ fn session_focus_write(data: []u8, off: u64) size = {
 	return len(data);
 };
 
-// /dev/fbconsole: a compositor writes zero when it takes the screen over, so
-// the text console stops painting characters into the same pixels. Writing a
-// one hands the screen back to the text console.
+// /dev/fbconsole: 0 hands the screen to the compositor, 1 back to text.
 fn fb_console_write(data: []u8, off: u64) size = {
 	_ = off;
 	if (len(data) < 1) {
@@ -826,8 +734,6 @@ fn session_fresh_write(data: []u8, off: u64) size = {
 	return 1;
 };
 
-// The words of a control-file command. A newline ends a word just like a
-// space, and empty words are skipped rather than handed to a lookup.
 fn nextword(data: []u8, at: *size) []u8 = {
 	for (*at < len(data) && (data[*at] == (' ': u8)
 			|| data[*at] == ('\t': u8) || data[*at] == ('\n': u8))) {
@@ -854,9 +760,7 @@ fn word_eq(b: []u8, s: str) bool = {
 	return true;
 };
 
-// Splits a destination into the directory to change and the name to give the
-// graft. The returned name points into resolve()'s buffer, so it is only good
-// until the next path is resolved.
+// Returned name points into resolve()'s scratch buffer.
 fn parent_of(path: []u8, name: *[]u8) size = {
 	const p = resolve(path);
 	const b = *(&p: *[]u8);
@@ -872,8 +776,7 @@ fn parent_of(path: []u8, name: *[]u8) size = {
 	return lookup_abs(b[..start]);
 };
 
-// The alias under a parent, rather than the tree it points at. Unweaving has
-// to take the name away, not the service behind it.
+// Unweave removes the alias, not the tree behind it.
 fn find_name(parent: size, name: []u8) size = {
 	if (parent >= MAXNODE || !nodes[parent].isdir) {
 		return NOCHILD;
@@ -907,9 +810,7 @@ fn unlink_child(parent: size, child: size) bool = {
 	return false;
 };
 
-// /dev/weave: `weave src dst` grafts a tree into this namespace; `unweave dst`
-// takes that graft back out. Both are aliases, so the original tree is never
-// changed and never freed with the namespace that borrowed it.
+// /dev/weave grafts and removes aliases; the borrowed tree is never owned.
 fn weave_write(data: []u8, off: u64) size = {
 	_ = off;
 	let at = 0z;
@@ -983,8 +884,7 @@ fn weave_write(data: []u8, off: u64) size = {
 	return 0;
 };
 
-// Everything this namespace borrowed goes back before its private tree is
-// freed. The alias nodes are its own; the trees behind them are not.
+// Release aliases before the private tree; borrowed trees stay put.
 fn weave_release_all(s: *ns) void = {
 	for (let i = 0z; i < MAXMOUNT; i += 1) {
 		if (!s.mount_used[i]) {
@@ -1019,9 +919,7 @@ fn dock_forget(i: size) void = {
 	dock_nlen[i] = 0;
 };
 
-// /dev/dockctl: `post name path` publishes a directory under /dock;
-// `withdraw name` takes it down. A post is a name, not a copy: changes the
-// server makes to its tree show up through the dock immediately.
+// /dev/dockctl posts and withdraws aliases under /dock.
 fn dock_write(data: []u8, off: u64) size = {
 	_ = off;
 	let at = 0z;
@@ -1076,8 +974,7 @@ fn dock_write(data: []u8, off: u64) size = {
 	return 0;
 };
 
-// A service that leaves takes its posted names with it, so /dock never holds
-// an alias to a tree whose owner is gone.
+// Remove posted names when the service exits.
 fn dock_release(owner: size) void = {
 	for (let i = 0z; i < MAXDOCK; i += 1) {
 		if (dock_used[i] && dock_owner[i] == owner) {
@@ -1101,17 +998,8 @@ fn gfx_dims_write(data: []u8, off: u64) size = {
 	return len(data);
 };
 
-// /dev/speaker, the beeper as a file. A write is a tune: pairs of
-// numbers, the length of a note in milliseconds and its pitch in
-// hertz, with spaces or newlines between them and a zero pitch for a
-// rest. The write does not come back until the tune is over, so its
-// length is the length of the music:
-//
-//	write /dev/speaker '200 660 200 880 400 440'
-//
-// A note is a minute at most and a tune half a minute, so a line with
-// a wrong number in it holds up the shell for a while and no longer.
-// Anything that is not a number ends the tune where it stands.
+// /dev/speaker: "duration_ms hz" pairs; 0 hz is a rest. The write blocks until
+// the tune finishes. Non-numbers end it.
 fn speaker_write(data: []u8, off: u64) size = {
 	_ = off;
 	let i = 0z;
@@ -1149,9 +1037,6 @@ fn speaker_write(data: []u8, off: u64) size = {
 	return len(data);
 };
 
-// The number starting at s[i]: its value in v, one past its last byte
-// in j. The answer is false when there is no number there, and then
-// nothing has moved.
 fn spk_atoi(s: []u8, i: size, j: *size, v: *u64) bool = {
 	let k = i;
 	for (k < len(s) && s[k] >= ('0': u8) && s[k] <= ('9': u8)) {
@@ -1162,9 +1047,7 @@ fn spk_atoi(s: []u8, i: size, j: *size, v: *u64) bool = {
 	};
 	let acc = 0u64;
 	for (let n = i; n < k; n += 1) {
-		// Eight digits is more than any note or pitch needs, so a
-		// longer number keeps its first digits instead of running
-		// over into the wrong note.
+		// Ignore digits past the eighth.
 		if (acc < 10000000) {
 			acc = (acc * 10) + ((s[n] - ('0': u8)): u64);
 		};
@@ -1174,18 +1057,13 @@ fn spk_atoi(s: []u8, i: size, j: *size, v: *u64) bool = {
 	return true;
 };
 
-// What can come between the two halves of a pair.
 fn spk_ws(c: u8) bool = {
 	return c == (' ': u8) || c == ('\n': u8) || c == ('\t': u8)
 		|| c == ('\r': u8);
 };
 
-// Byte-order helpers for the on-disk format. A superblock sector carries two
-// copies of a small header (magic "BUNX3", root, next block, generation,
-// checksum) and one write-ahead log of a directory entry change. A directory
-// block is a count byte, up to eleven 42-byte entries, a generation and a
-// checksum. The magic changed from BUNX2 because those disks have neither
-// copies nor checksums and must not be mistaken for this format.
+// On-disk format: two checked superblock headers and one directory log.
+// BUNX3 is distinct from the unchecked BUNX2 disks.
 fn wle(b: []u8, off: size, v: u32) void = {
 	b[off] = v: u8;
 	b[off + 1] = (v >> 8): u8;
@@ -1330,9 +1208,7 @@ fn entry_from_node(b: []u8, off: size, id: size) void = {
 		cn.dblock, cn.dlen);
 };
 
-// Rolls back an entry whose directory block was not written with the logged
-// generation, or acknowledges one that was. The log is then cleared in both
-// superblock copies so the same write is never replayed twice.
+// Clear the log in both copies before finishing recovery: replay must happen once.
 fn recover_log() void = {
 	if (!log_valid(sblog[..]) || rle(sblog, LOGOP) == 0) {
 		return;
@@ -1438,9 +1314,7 @@ fn dpull(id: size) void = {
 	if (nd.dlen == 0) {
 		return;
 	};
-	// Reserve the whole file first. Growing a buffer a sector at a time loses
-	// what was copied so far: wreserve carries nd.wlen bytes over, and that
-	// count is only known once every sector has been read.
+	// Reserve the whole buffer before copying sectors in.
 	const todo = nd.dlen: size;
 	if (!wreserve(nd, todo)) {
 		return;
@@ -1524,10 +1398,7 @@ fn dstore(id: size) bool = {
 	let oldent: [42]u8 = [0...];
 	entry_from_node(oldent[..], 0, id);
 	let newent: [42]u8 = [0...];
-	// A zero length is a real write: it truncates the file. Every nonempty
-	// write takes a fresh run. Reusing the old blocks would leave the old
-	// directory entry describing half-written data if the machine stopped in
-	// the middle; old runs are left for fsck to reclaim.
+	// Zero length truncates. Fresh runs leave old data for fsck if interrupted.
 	const need = ((nd.wlen + 511) / 512): u32;
 	let first = 0u32;
 	if (need == 0) {
@@ -1577,9 +1448,6 @@ fn dmount() void = {
 	nodes[mntroot].disk = true;
 	nodes[mntroot].dblock = DROOT;
 	link(root, mntroot);
-	// The record at the front of the disk says where the filesystem is.
-	// Without one the filesystem goes after the kernel, where installing
-	// Bunix will not write over it.
 	let rec: [512]u8 = [0...];
 	sb_sect = default_sect();
 	if (block::read(0, rec[..])) {
@@ -1615,15 +1483,11 @@ export fn init() void = {
 	nodes[hello].content = *(&hellos: *[]u8);
 	link(root, hello);
 
-	// /tmp belongs to every namespace, shared or private: a ported program
-	// expects somewhere writable to exist without creating it first.
+	// Ported programs expect /tmp to exist.
 	link(root, mknode("tmp", true));
 
-	// /apps/<name> is the shape every installed program gets: a folder with
-	// its own image and data, rather than loose files in the root. The shell
-	// finds images by their last path element, so doom, /bin/doom and
-	// /apps/doom/doom all name the same program. Adding another application
-	// uses this same pattern; nothing here is specific to one game.
+	// /apps/<name> holds each program's image and data. Names match by last
+	// path element.
 	const apps = mknode("apps", true);
 	link(root, apps);
 	const doomdir = mknode("doom", true);
@@ -1640,9 +1504,7 @@ export fn init() void = {
 	};
 	link(doomdir, doomimg);
 
-	// /usr/include holds the compiler's own headers, and /usr/src the examples
-	// it is expected to be able to compile. Both are tables built at compile
-	// time by tools/embed.py.
+	// /usr/include and /usr/src come from tools/embed.py.
 	const usr = mknode("usr", true);
 	link(root, usr);
 	usrroot = usr;
@@ -1652,7 +1514,6 @@ export fn init() void = {
 		link_into(inc, *(&user::headers[i].nam: *[]u8), user::headers[i].bytes);
 	};
 
-	// Create /usr/lib and populate with CRT startup files
 	const lib = mknode("lib", true);
 	link(usr, lib);
 	for (let i = 0z; i < len(user::crts); i += 1) {
@@ -1673,16 +1534,12 @@ export fn init() void = {
 		nodes[c].content = user::srcs[i].bytes;
 		link(share, c);
 	};
-	// The compiler, its runtime and the small C programs are built from these
-	// sources. They are in the kernel like the headers are, so a disk boot can
-	// inspect and rebuild the tools it is using without a host tree.
+	// Tool sources live in the kernel like headers do.
 	for (let i = 0z; i < len(user::csrcs); i += 1) {
 		link_into(share, *(&user::csrcs[i].nam: *[]u8), user::csrcs[i].bytes);
 	};
 
-	// /dock is where services wait to be found. A program posts a name here
-	// and another weaves it into its own namespace; the kernel only holds the
-	// alias, not a copy of the service's files.
+	// /dock holds posted service aliases.
 	const dock = mknode("dock", true);
 	link(root, dock);
 	dockroot = dock;
@@ -1690,8 +1547,7 @@ export fn init() void = {
 	const bin = mknode("bin", true);
 	link(root, bin);
 	binroot = bin;
-	// One /bin entry per program image, taken from the same table the loader
-	// reads, so the names here can never drift from what the shell can run.
+	// /bin names come from the loader's image table.
 	for (let i = 0z; i < len(user::programs); i += 1) {
 		const nm = *(&user::programs[i].nam: *str);
 		const id = mknode(nm, false);
@@ -1727,10 +1583,7 @@ export fn init() void = {
 	nodes[stage2].gdsk = &stage2_gen;
 	link(dev, stage2);
 
-	// The screen as a file: pixels packed 32-bit, tightly, width by height.
-	// Writing it draws; reading it takes back what is on the screen. A
-	// program with a drawing window of its own is answered out of that
-	// window instead, as fb_write and fb_read above decide.
+	// /dev/fb: packed 32-bit pixels, routed to the caller's window or screen.
 	const fbdev = mknode("fb", false);
 	nodes[fbdev].gdsk = &fb_read;
 	nodes[fbdev].wdsk = &fb_write;
@@ -1740,30 +1593,22 @@ export fn init() void = {
 	nodes[fbshow].wdsk = &fb_present_write;
 	link(dev, fbshow);
 
-	// The keyboard as a file: key edges, make and break, for a program that
-	// holds several keys at once.
 	const kbd = mknode("kbd", false);
 	nodes[kbd].gdsk = &kbd_read;
 	link(dev, kbd);
 
-	// The pointer as a file: movement and buttons as 64-bit words, for the
-	// program whose window the pointer is on.
 	const mousefile = mknode("mouse", false);
 	nodes[mousefile].gdsk = &mouse_read;
 	link(dev, mousefile);
 
-	// A drawing window as a file: read it for the size of the picture to
-	// draw, write the program's name to ask for a window of one's own, and
-	// write at offset 1 to fill the screen with it or put it back.
+	// /dev/win: read size, write a name to request a window, offset 1 to
+	// fill the screen or give it back.
 	const winfile = mknode("win", false);
 	nodes[winfile].gdsk = &win_read;
 	nodes[winfile].wdsk = &win_write;
 	link(dev, winfile);
 
-	// A compositor is a program now. These are the generic channels it uses
-	// to hear tagged console output, take frames from drawing programs,
-	// answer surface requests, and name the session that owns the keyboard.
-	// The kernel knows none of the desktop's policy.
+	// Generic channels for the compositor; desktop policy stays in userspace.
 	const sessionout = mknode("sessionout", false);
 	nodes[sessionout].gdsk = &session::out_read;
 	link(dev, sessionout);
@@ -1821,24 +1666,17 @@ export fn init() void = {
 	nodes[sessionbind].wdsk = &session::bind;
 	link(dev, sessionbind);
 
-	// The speaker as a file: a write is a tune and does not come back
-	// until the tune is over. It is the device a program makes music
-	// with by writing numbers to it, the way it writes bytes to any
-	// other file.
+	// /dev/speaker: writing a tune blocks until it finishes.
 	const spk = mknode("speaker", false);
 	nodes[spk].wdsk = &speaker_write;
 	link(dev, spk);
 
-	// The sound card as a file: a write is PCM in the format /dev/audioctl
-	// says, and it plays. This is the file every program uses, so a game
-	// needs no code of its own for the card and the machine needs no
-	// second sound API.
+	// /dev/audio: PCM in the format set through /dev/audioctl.
 	const audio = mknode("audio", false);
 	nodes[audio].wdsk = &sound::audio_write;
 	link(dev, audio);
 
-	// The format of that PCM, as "rate channels bits", and "stop" to end
-	// what is playing. Reading it says what the card is set to.
+	// /dev/audioctl: "rate channels bits" or "stop".
 	const actl = mknode("audioctl", false);
 	nodes[actl].gdsk = &sound::audioctl_read;
 	nodes[actl].wdsk = &sound::audioctl_write;
@@ -1852,8 +1690,6 @@ export fn init() void = {
 	nodes[uptime].gen = &gen_uptime;
 	link(proc, uptime);
 
-	// The clock as a file, and the screen's size: what a program that draws
-	// rather than types needs to pace itself and lay a frame out.
 	const millisfile = mknode("millis", false);
 	nodes[millisfile].gen = &gen_millis;
 	link(proc, millisfile);
@@ -1904,8 +1740,7 @@ export fn cur() *ns = {
 	return &nss[id];
 };
 
-// A fresh namespace keeps the shared /dev and /proc as binds and adds its own
-// writable /tmp; everything else the process makes stays private to it.
+// New namespace: shared /dev and /proc, private writable /tmp.
 fn ns_root_make() size = {
 	const r = mknode("/", true);
 	link(r, devroot);
@@ -1922,10 +1757,7 @@ export fn ns_install(id: size, fresh: bool) void = {
 		return;
 	};
 	const base = if (fresh) ns_root_make() else root;
-	// A process that shares the tree starts where the one that started it
-	// is, so a program a shell runs sees the same directory the shell is
-	// in. A process with a tree of its own starts at the top of it, since
-	// the place the parent is in is not in that tree.
+	// A shared-tree child inherits cwd; a private tree starts at its root.
 	const parent = cur();
 	const start = if (fresh || parent.root != root) base else parent.cwd;
 	nss[id] = ns {
@@ -1940,19 +1772,13 @@ export fn ns_install(id: size, fresh: bool) void = {
 	};
 };
 
-// Frees the private nodes of a dead process; the shared binds stay put. A bind
-// is a whole tree the namespace does not own, so freeing one would take the
-// files away from every other namespace too: /usr and /bin went missing from
-// the shell once the first `user` program had exited, because its /usr and
-// /bin were freed along with its own /tmp.
+// Free private nodes only. Binds are shared trees and must outlive the process.
 fn bound(id: size) bool = {
 	return id == devroot || id == procroot || id == usrroot
 		|| id == binroot || id == dockroot || nodes[id].alias != 0;
 };
 
 export fn ns_reap(id: size) void = {
-	// A program that leaves takes its sound and its posted names with it,
-	// and gives back every tree it borrowed into its namespace.
 	sound::audio_release(id);
 	dock_release(id);
 	if (id >= MAXNS) {
@@ -2008,8 +1834,6 @@ fn find(parent: size, name: []u8) size = {
 	for (let i = 0z; i < nd.nchild; i += 1) {
 		const c = nd.children[i];
 		if (name_eq(nodename(c), name)) {
-			// A posted service keeps its own name but walking through it
-			// carries on in the tree the publisher posted.
 			return if (nodes[c].alias != 0) nodes[c].alias else c;
 		};
 	};
@@ -2059,19 +1883,14 @@ export fn list_path(path: str) []u8 = {
 	return listdir(id);
 };
 
-// A path is at most this long. The tree is shallow and the names are short,
-// so anything longer is a mistake rather than a path.
 def PATHMAX: size = 512;
-// The deepest a path can be before the segments have to be given up on.
 def MAXSEG: size = 32;
 
 let pathbuf: [PATHMAX]u8 = [0...];
 let joinbuf: [PATHMAX]u8 = [0...];
 let normbuf: [PATHMAX]u8 = [0...];
 
-// The absolute path of a node, found by walking up the tree. The parent of a
-// node is found by scanning, which is slow, but a path is asked for rarely:
-// only when a program asks where it is.
+// Parent lookup scans the tree; paths are asked for rarely.
 fn path_of(id: size) str = {
 	if (id >= MAXNODE) {
 		return "/";
@@ -2113,12 +1932,9 @@ fn path_of(id: size) str = {
 	return *(&pathbuf[..out]: *str);
 };
 
-// Folds "." and ".." out of an absolute path.
 fn normalize(src: []u8) str = {
 	normbuf[0] = ('/': u8);
 	let n = 1z;
-	// Where each segment of the path starts, so ".." can take the last one
-	// off again.
 	let seg: [MAXSEG]size = [0...];
 	let nseg = 0z;
 	let i = 0z;
@@ -2171,9 +1987,6 @@ fn normalize(src: []u8) str = {
 	return *(&normbuf[..n]: *str);
 };
 
-// Turns a path as it was written into an absolute one. A relative path is
-// taken from the directory the process is in, so a program can walk about
-// without being told where it was started.
 fn resolve(path: []u8) str = {
 	if (len(path) > 0 && path[0] == ('/': u8)) {
 		return normalize(path);
@@ -2196,19 +2009,12 @@ fn resolve(path: []u8) str = {
 	return normalize(joinbuf[..n]);
 };
 
-// A path resolves straight to a node id. The old route sent a string of wire
-// messages (proto, attach, one walk per component) and ended at a 2 KiB
-// message buffer, which capped every read at that size and was the single
-// biggest cost in the compiler's file handling. Nothing here needs the wire:
-// the "server" is this same file.
 fn lookup(path: []u8) size = {
 	const p = resolve(path);
 	return lookup_abs(*(&p: *[]u8));
 };
 
-// The same, for a path that is already absolute. Keeping the two apart
-// matters: resolve() writes into a buffer the path may be pointing at, so a
-// caller that has already resolved a path must not have it resolved again.
+// Absolute variant: never resolve a path that points into the scratch buffer.
 fn lookup_abs(path: []u8) size = {
 	let id = cur().root;
 	let start = 0z;
@@ -2226,8 +2032,6 @@ fn lookup_abs(path: []u8) size = {
 	return id;
 };
 
-// Moves the process into a directory. The path is taken as it is written, so
-// a relative one is from where the process already is.
 export fn samefile(a: str, b: str) bool = {
 	const id = lookup(*(&a: *[]u8));
 	return id != NOCHILD && id == lookup(*(&b: *[]u8));
@@ -2242,7 +2046,6 @@ export fn chdir(path: str) bool = {
 	return true;
 };
 
-// Where the process is, as an absolute path.
 export fn cwd() str = {
 	return path_of(cur().cwd);
 };
@@ -2265,8 +2068,6 @@ fn copy_bytes(dst: []u8, src: []u8, n: size) void = {
 	};
 };
 
-// Hand a node's bytes to dest, filling at most len(dest) of it. A regular
-// file yields its contents; a directory yields its name listing.
 fn read_node(id: size, dest: []u8) size = {
 	const nd = &nodes[id];
 	if (nd.isdir) {
@@ -2312,8 +2113,6 @@ export fn read(path: str, dest: []u8) size = {
 	return read_node(id, dest);
 };
 
-// Reads a file from an offset, which is what a file too big to be held in
-// memory needs.
 export fn read_at(path: str, off: u64, dest: []u8) size = {
 	const id = lookup(*(&path: *[]u8));
 	if (id == NOCHILD) {
@@ -2325,10 +2124,7 @@ export fn read_at(path: str, off: u64, dest: []u8) size = {
 		return g(dest, off, len(dest));
 	case null => void;
 	};
-	// A file held whole: its bytes are in memory already, so the part from
-	// the offset on is copied straight out, however big the file is - a
-	// game's data file is megabytes, and staging it through the scratch
-	// buffer would serve it four kilobytes at a time and no further.
+	// Whole files copy straight from their node buffer at any size.
 	if (!nd.isdir && !nd.writable && nd.gen == null) {
 		const all = len(nd.content);
 		if (off >= (all: u64)) {
@@ -2341,9 +2137,7 @@ export fn read_at(path: str, off: u64, dest: []u8) size = {
 		copy_bytes(dest, nd.content[(off: size)..], n);
 		return n;
 	};
-	// A writable file is held whole in its node buffer, so an offset read can
-	// copy straight out of it. Staging it through filebuf would cap every read
-	// at BUFSZ, which stops a program from copying an executable it just built.
+	// Avoid the BUFSZ cap: copy writable files from their node buffer.
 	if (!nd.isdir && nd.writable) {
 		const held = nd.wlen;
 		if (off >= (held: u64)) {
@@ -2356,7 +2150,6 @@ export fn read_at(path: str, off: u64, dest: []u8) size = {
 		copy_out(dest, nd.wbuf + (off: size), n);
 		return n;
 	};
-	// Everything else is read whole and served from the offset on.
 	const whole = read_node(id, filebuf[..]);
 	if (off >= (whole: u64)) {
 		return 0;
@@ -2374,8 +2167,6 @@ export type filestat = struct {
 	isdir: bool,
 };
 
-// Size and type without moving any bytes. The old route to a stat was to read
-// the whole file and count, which made every stat(2) cost as much as a read.
 export fn stat(path: str, out: *filestat) bool = {
 	const id = lookup(*(&path: *[]u8));
 	if (id == NOCHILD) {
@@ -2415,8 +2206,7 @@ export fn write_file(path: str, data: []u8) size = {
 	const p = *(&path: *[]u8);
 	let id = lookup(p);
 	if (id == NOCHILD) {
-		// A plain "write this file" makes the file when it is not there yet.
-		// Without this the first write of a new file simply vanished.
+		// Plain writes create missing files.
 		if (!create(path, false)) {
 			return 0;
 		};
@@ -2443,8 +2233,7 @@ export fn write_file(path: str, data: []u8) size = {
 		return 0;
 	};
 	copy_in(nd.wbuf, data, len(data));
-	// What was just written is the whole file; a longer previous version must
-	// not leave a tail behind.
+	// Truncate any longer previous version.
 	nd.wlen = len(data);
 	if (nd.disk) {
 		_ = dstore(id);
@@ -2452,8 +2241,6 @@ export fn write_file(path: str, data: []u8) size = {
 	return len(data);
 };
 
-// Writes to a file at an offset, which is what putting a file onto a disk
-// needs: the kernel is bigger than any one buffer.
 export fn write_at(path: str, data: []u8, off: u64) size = {
 	const id = lookup(*(&path: *[]u8));
 	if (id == NOCHILD) {
@@ -2465,14 +2252,10 @@ export fn write_at(path: str, data: []u8, off: u64) size = {
 		return f(data, off);
 	case null => void;
 	};
-	// A file that is held whole: the part from the offset on is put in,
-	// and the rest is left as it was.
 	if (!nd.writable) {
 		return 0;
 	};
-	// The whole file is already in its node buffer, including one loaded
-	// from disk. An offset past the end is an error, not an underflow that
-	// would turn the remaining length into a huge copy.
+	// Reject offsets past the end; underflow would make a huge copy.
 	const whole = nd.wlen;
 	if (off > (whole: u64)) {
 		return 0;
@@ -2501,9 +2284,6 @@ export fn write_at(path: str, data: []u8, off: u64) size = {
 	return n;
 };
 
-// Writes to a file at an offset, making the file longer when the writing
-// goes past its end. This is what sending the output of a program to a file
-// needs: the pieces arrive one at a time, each one after the last.
 export fn append_at(path: str, data: []u8, off: u64) size = {
 	const id = lookup(*(&path: *[]u8));
 	if (id == NOCHILD) {
@@ -2534,7 +2314,6 @@ export fn append_at(path: str, data: []u8, off: u64) size = {
 	return len(data);
 };
 
-// Adds to the end of a file, making it when it is not there yet.
 export fn append_file(path: str, data: []u8) size = {
 	const id = lookup(*(&path: *[]u8));
 	if (id == NOCHILD) {
@@ -2544,12 +2323,10 @@ export fn append_file(path: str, data: []u8) size = {
 };
 
 export fn create(path: str, isdir: bool) bool = {
-	// The path is made absolute first, so a name with no slash in it lands
-	// in the directory the process is in rather than nowhere at all.
+	// Make the path absolute before taking its last element.
 	const p = resolve(*(&path: *[]u8));
 	const pb = *(&p: *[]u8);
-	// A path that ends in a slash names a directory. The slash is taken
-	// off before the name is cut out, so /tmp/foo/ names foo.
+	// Trailing slash names a directory; /tmp/foo/ still names foo.
 	let end = len(pb);
 	if (end > 0 && pb[end - 1] == ('/': u8)) {
 		end -= 1;
@@ -2560,10 +2337,7 @@ export fn create(path: str, isdir: bool) bool = {
 			slash = i;
 		};
 	};
-	// Nothing after the last slash names nothing at all: the root itself,
-	// or a name like "." once it is resolved. A program may well ask to
-	// make a directory that is really the root - an application asking to
-	// make its configuration directory as "." - and the answer is no.
+	// Reject paths that resolve to the root.
 	if (slash == NOCHILD || slash + 1 >= end) {
 		return false;
 	};
@@ -2593,8 +2367,7 @@ export fn create(path: str, isdir: bool) bool = {
 			nodes[child].dblock = dalloc();
 			_ = dsave_dir(child);
 		};
-		// The parent gains one entry at the end. Logging the empty old
-		// entry makes an interruption recoverable either way.
+		// Log the empty old entry; recovery works either way.
 		let oldent: [42]u8 = [0...];
 		let newent: [42]u8 = [0...];
 		entry_from_node(newent[..], 0, child);
@@ -2614,8 +2387,7 @@ export fn remove(path: str) bool = {
 	if (id == NOCHILD || id == cur().root) {
 		return false;
 	};
-	// The directory a process is in cannot go: the process would be left
-	// pointing at a node that is no longer there.
+	// A process's current directory cannot be removed.
 	if (id == cur().cwd) {
 		return false;
 	};

@@ -5,9 +5,7 @@ def MEM: uintptr = 0xB8000;
 def COLS: size = 80;
 def ROWS: size = 25;
 
-// A framebuffer is larger than the old text buffer, so the text grid is sized
-// from the mode the card actually set. The spare capacity costs a few pages of
-// kernel memory and lets one grid serve any mode the boot loader hands us.
+// Text grid sized for the largest framebuffer mode; a few spare pages.
 def FBMAXCOLS: size = 256;
 def FBMAXROWS: size = 128;
 
@@ -15,9 +13,8 @@ def ATTR: u16 = 0x7000;
 
 let row: size = 0;
 let col: size = 0;
-// A mode set by VESA has no text buffer at 0xB8000. When there is no window
-// manager to draw for us, the same characters are painted into the linear
-// framebuffer instead, so a disk boot shows its shell on the screen too.
+// VESA modes have no 0xB8000 text buffer; without a compositor, draw text into
+// the linear framebuffer.
 let fbtext = false;
 let fbcols: size = 0;
 let fbrows: size = 0;
@@ -42,8 +39,6 @@ fn rows() size = {
 	return ROWS;
 };
 
-// The light background and dark ink are the same as the VGA text console's
-// 0x70 attribute: a pale sheet with black letters on it.
 fn setch(y: size, x: size, ch: u8) void = {
 	if (fbtext) {
 		if (y < fbrows && x < fbcols) {
@@ -91,8 +86,6 @@ fn repaint() void = {
 	fb::present();
 };
 
-// Switches the text console onto the framebuffer. The window manager turns it
-// back off before it takes over the screen.
 export fn vga_use_framebuffer(on: bool) void = {
 	fbtext = on && fb::active();
 	if (!fbtext) {
@@ -141,20 +134,16 @@ export fn vga_clear() void = {
 	sync_cursor();
 };
 
-// The size of the console, so a program can lay itself out to fit. In a
-// framebuffer console that is the whole display, not the old 80 by 25 sheet.
 export fn vga_rows() size = return rows();
 
 export fn vga_cols() size = return cols();
 
-// Blanks from the cursor to the end of the line.
 fn erase_line_to_end() void = {
 	for (let x = col; x < cols(); x += 1) {
 		setch(row, x, ' ': u8);
 	};
 };
 
-// Blanks from the cursor to the end of the screen.
 fn erase_display_to_end() void = {
 	erase_line_to_end();
 	for (let y = row + 1; y < rows(); y += 1) {
@@ -174,10 +163,7 @@ fn move_cursor(r: size, c: size) void = {
 	sync_cursor();
 };
 
-// An escape sequence arrives one byte at a time and only means something once it
-// is put back together. This is the whole of the terminal's control language:
-// enough for a full-screen program to place the cursor and clear a line, which
-// is what an editor needs to draw itself.
+// CSI state: cursor positioning and line clear, the control codes programs use.
 let state: int = 0;      // 0 plain text, 1 saw ESC, 2 collecting a CSI
 let param: [16]u8 = [0...];
 let nparam: size = 0;
@@ -230,7 +216,6 @@ fn handle_csi(final: u8) void = {
 			sync_cursor();
 		};
 	};
-	// Anything else, colour and the like, is left alone.
 };
 
 export fn vga_putc(ch: u8) void = {

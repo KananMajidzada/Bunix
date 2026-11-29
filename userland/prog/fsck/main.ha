@@ -1,14 +1,8 @@
 use lib;
 use rt;
 
-// Checks the filesystem the kernel keeps on /mnt. The kernel's own walk is
-// careful, but a disk can still be hurt by a power cut or by a bad sector.
-// This program looks at the raw blocks through /dev/disk, so it can report
-// what is actually there rather than what the mounted tree says is there.
-//
-// With --fix it rewrites only the superblock sector. It never guesses the
-// contents of a file or changes a directory entry: those are recovered by the
-// kernel's write-ahead log at the next mount, or reported here for a human.
+// Check /mnt filesystem from raw /dev/disk blocks.
+// --fix rewrites only the superblock sector.
 
 def SECT: u64 = 512;
 def DROOT: u32 = 1;
@@ -36,13 +30,10 @@ let sb: [SECT]u8 = [0...];
 let dirbuf: [SECT]u8 = [0...];
 let fixbuf: [SECT]u8 = [0...];
 
-// One byte of state per filesystem block. It is fetched with page_alloc so a
-// large disk does not need a large static array in the program image.
 let mapbase: uintptr = 0;
 let mapbytes: u32 = 0;
 
-// Directory blocks are walked as a queue rather than recursively, so a loop
-// in a damaged tree stops here instead of using up the program's stack.
+// Queue walk avoids recursion on damaged loops.
 let queue: [MAXDIRS]u32 = [0...];
 let visited: [MAXDIRS]u32 = [0...];
 let nqueue: size = 0;
@@ -112,9 +103,7 @@ export @symbol("main") fn main() void = {
 		rt::print(", next free block ");
 		println_num(dnext);
 	} else {
-		// With both copies torn the only reliable bound is the disk itself.
-		// The walk below still refuses blocks that are not reachable from
-		// the root, and --fix can put a recomputed header back.
+		// Both copies bad: bound by disk, --fix can rebuild header.
 		bad("both superblock copies are damaged");
 		dnext = ((nsect - fsstart): u32);
 		if (dnext > MAXBLOCKS) {
@@ -166,8 +155,6 @@ export @symbol("main") fn main() void = {
 	};
 };
 
-// Walks the directories reachable from the root. A directory block is marked
-// before its children are queued, so a cycle is seen the second time around.
 fn walk() void = {
 	let head = 0z;
 	for (head < nqueue) {
@@ -281,12 +268,9 @@ fn walk() void = {
 	};
 };
 
-// A block claimed twice means two files or directories share data. That is
-// never safe to repair automatically.
 fn claim(blk: u32, kind: u8) void = {
 	const old = map_get(blk);
-	// Block 1 is marked reserved before the walk starts. Reaching it as the
-	// root directory is expected, not an overlap.
+	// Root dir can reach block 1, already marked reserved.
 	if (old != 0 && !(blk == DROOT && old == 1)) {
 		bad_num("block is claimed more than once", blk);
 		structural += 1;
@@ -315,14 +299,11 @@ fn report_leaks() void = {
 	};
 };
 
-// Rebuilds just the superblock sector after a check. The next free block is
-// taken from the walk, so blocks left behind by earlier writes become free
-// again. Writes that were interrupted are left for the kernel's log instead.
 fn fix_superblock(g1: u32, g2: u32) void = {
 	for (let i = 0z; i < len(fixbuf); i += 1) {
 		fixbuf[i] = 0;
 	};
-	// Keep a valid log so the kernel can finish the write it was doing.
+	// Keep a valid log for kernel replay.
 	const logok = rle(sb[..], LOGCRC) == crc(sb[..LOGCRC]);
 	if (logok) {
 		for (let i = 0z; i < LOGLEN; i += 1) {

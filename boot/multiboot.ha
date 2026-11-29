@@ -1,4 +1,3 @@
-// Multiboot 1 information, as left in memory by the boot loader.
 
 export def MAGIC: u32 = 0x2BADB002;
 
@@ -74,8 +73,6 @@ fn begins(b: []u8, key: str) bool = {
 	return true;
 };
 
-// A word from the boot command line, such as wm=/mywm. The loader's command
-// line is a string in memory the firmware already maps; this only reads it.
 export fn option(mb: *info, key: str) []u8 = {
 	if ((mb.flags & FLAG_CMD) == 0 || mb.cmdline == 0) {
 		return [];

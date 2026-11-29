@@ -1,10 +1,6 @@
 #!/usr/bin/env python3
 """Turn a directory of files into a Hare table, so the kernel can serve them.
 
-The filesystem is built at boot out of tables like this, so anything a program
-is expected to find inside Bunix has to be in one. Used for the compiler's own
-headers and for the example sources it compiles.
-
     embed.py <srcdir> <out.ha> <symbol>
 
 writes a file holding

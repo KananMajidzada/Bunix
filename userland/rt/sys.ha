@@ -234,8 +234,6 @@ export fn kill(id: u64) bool = {
 	return sys_kill(id) != 0;
 };
 
-// Reads a file from an offset, which is what a file too big to be held in
-// memory needs.
 export fn readat(path: str, off: u64, dest: []u8) size = {
 	const p = *(&path: *shdr);
 	const d = *(&dest: *shdr);
@@ -249,7 +247,6 @@ export fn writeat(path: str, data: []u8, off: u64) size = {
 	return sys_writeat(p.data, p.length, d.data, d.length, off): size;
 };
 
-// Adds to the end of a file, making it when it is not there yet.
 export fn appendto(path: str, data: []u8) size = {
 	const p = *(&path: *shdr);
 	const d = *(&data: *shdr);

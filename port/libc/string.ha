@@ -1,4 +1,3 @@
-// Port environment: string utilities
 
 export fn strlen(s: *const u8) size = {
 	let len = 0z;

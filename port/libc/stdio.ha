@@ -1,4 +1,3 @@
-// Port environment: stdio-like interface
 
 use syscall;
 
@@ -8,7 +7,7 @@ export const STDERR_FILENO: int = 2;
 
 export const BUFSIZ: size = 8192;
 
-export type FILE = int; // Simplified - just file descriptor
+export type FILE = int;
 
 export fn fopen(path: *const u8, mode: *const u8) FILE = {
 	let flags = 0;
@@ -98,17 +97,14 @@ export fn fputs(s: *const u8, fp: FILE) int = {
 };
 
 export fn printf(fmt: *const u8, ...) int = {
-	// Simplified - just write to stdout
 	return syscall::write(STDOUT_FILENO, fmt, rt::strlen(fmt));
 };
 
 export fn fprintf(fp: FILE, fmt: *const u8, ...) int = {
-	// Simplified
 	return syscall::write(fp, fmt, rt::strlen(fmt));
 };
 
 export fn sprintf(buf: *u8, fmt: *const u8, ...) int = {
-	// Not implemented
 	return -1;
 };
 
@@ -121,17 +117,14 @@ export fn perror(s: *const u8) void = {
 };
 
 export fn fflush(fp: FILE) int = {
-	// No-op for unbuffered
 	return 0;
 };
 
 export fn feof(fp: FILE) int = {
-	// Not implemented
 	return 0;
 };
 
 export fn ferror(fp: FILE) int = {
-	// Not implemented
 	return 0;
 };
 
@@ -148,20 +141,18 @@ export fn ftell(fp: FILE) int = {
 };
 
 export fn setvbuf(fp: FILE, buf: *u8, mode: int, size: size) int = {
-	// No-op
 	return 0;
 };
 
 export fn setbuf(fp: FILE, buf: *u8) void = {
-	// No-op
 };
 
 export fn tmpfile() FILE = {
-	return -1; // Not implemented
+	return -1;
 };
 
 export fn tmpnam(buf: *u8) *u8 = {
-	return (0: *u8); // Not implemented
+	return (0: *u8);
 };
 
 export fn remove(path: *const u8) int = {
@@ -170,11 +161,9 @@ export fn remove(path: *const u8) int = {
 		return -1;
 	};
 	syscall::close(fd);
-	// Would need unlink syscall
 	return -1;
 };
 
 export fn rename(old: *const u8, new: *const u8) int = {
-	// Not implemented
 	return -1;
 };

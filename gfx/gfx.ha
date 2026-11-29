@@ -1,17 +1,9 @@
 use architecture;
 use mem;
 
-// The drawing channel between programs and a compositor.
-//
-// Nothing here lays out a desktop or decides where a picture goes. A program
-// that draws sends its pixels to /dev/fb; the kernel keeps the newest frame in
-// one holding area and a compositor reads it through /dev/gfxframe. Requests
-// for a drawing surface and their answers travel through /dev/gfxreq and
-// /dev/gfxreply. The surface size published by the compositor is what a
-// drawing program reads back from /proc/fb and /dev/win.
+// Programs draw to /dev/fb; the compositor reads frames and answers requests.
 
-// The holding area covers every framebuffer size the machine offers. A small
-// one used to clip a picture after the player enlarged its window.
+// Room for the largest mode, including after a window resize.
 def FRAME: size = 1280 * 1024 * 4;
 
 let frame: [FRAME]u8 = [0...];
@@ -20,24 +12,17 @@ let frameseq: u64 = 0;
 let frameses: size = 0;
 let frameoff: u64 = 0;
 
-// Surfaces are frames a compositor maps into a program's address space. The
-// program writes pixels straight into them and announces a flip; the kernel
-// never copies the picture. The bit about "surface" is ours: the kernel only
-// knows about frames, a size, and who has the mapping.
+// Shared frames: programs write pixels directly, kernel never copies.
 def MAXSURF: size = 8;
-def SURFPAGES: size = 1280;	// 1280x1024x4, every mode the machine offers
+def SURFPAGES: size = 1280;
 let surf_used: [MAXSURF]bool = [false...];
 let surf_count: [MAXSURF]size = [0...];
 let surf_w: [MAXSURF]size = [0...];
 let surf_h: [MAXSURF]size = [0...];
-// The allocator gives a surface one contiguous run of frames, so only the
-// first one needs keeping. A table of every frame would cost 80 KiB of kernel
-// data for pictures that are rarely more than one surface at a time.
+// Frames are contiguous; only the first one is kept.
 let surf_base: [MAXSURF]uintptr = [0...];
 
-// Allocates a surface owned by nobody in particular. A compositor maps it into
-// its own window and hands the id to the drawing program, which maps the same
-// frames. The frames outlive both mappings until the surface is released.
+// Both sides map the same frames; they live until release.
 export fn surface_new(w: size, h: size) size = {
 	if (w == 0 || h == 0) {
 		return 0;
@@ -106,8 +91,7 @@ export fn surface_dims(id: size, w: *size, h: *size) bool = {
 	return true;
 };
 
-// /dev/fb from a drawing program lands in the holding area, tagged with the
-// session it belongs to. The compositor copies it into that session's surface.
+// /dev/fb writes are tagged with the writer's session.
 export fn frame_write(ses: size, off: u64, data: []u8) size = {
 	if (off >= (FRAME: u64) || len(data) == 0) {
 		return 0;
@@ -139,8 +123,7 @@ fn get64(buf: []u8, at: size) u64 = {
 	return v;
 };
 
-// /dev/gfxframe: the first 32 bytes say which session, at what offset, how
-// many bytes, and a sequence number; the rest is the frame itself.
+// /dev/gfxframe: 32-byte header (session, offset, size, seq), then pixels.
 export fn frame_read(buf: []u8, off: u64, n: size) size = {
 	if (n == 0 || len(buf) == 0) {
 		return 0;
@@ -176,9 +159,7 @@ export fn frame_read(buf: []u8, off: u64, n: size) size = {
 	return k;
 };
 
-// A program writes its name to /dev/win to ask for a drawing surface. The
-// kernel leaves the request here for a compositor to answer with a session
-// number and the size of the picture.
+// /dev/win carries a window request for a compositor to answer.
 let req: [512]u8 = [0...];
 let reqcount: size = 0;
 
@@ -187,10 +168,7 @@ export fn req_write(data: []u8, off: u64) size = {
 	if (reqcount + len(data) > len(req)) {
 		return 0;
 	};
-	// A new request invalidates the last answer. Without this a program
-	// opening its second window sails past the wait in /dev/win using the
-	// previous session number, before the compositor has made the new
-	// surface, and its first frames go to the wrong picture.
+	// A new request drops the old answer; stale session numbers misroute frames.
 	has_answer = false;
 	for (let i = 0z; i < len(data); i += 1) {
 		req[reqcount] = data[i];
@@ -216,9 +194,7 @@ export fn req_read(buf: []u8, off: u64, n: size) size = {
 let reply: [32]u8 = [0...];
 let has_answer = false;
 
-// /dev/gfxreply: four words - session, width, height, surface. The surface is
-// the shared picture the compositor made for this window; a program that can
-// map it never needs to send frame bytes through the kernel at all.
+// /dev/gfxreply: session, width, height, surface id.
 export fn reply_write(data: []u8, off: u64) size = {
 	_ = off;
 	if (len(data) < 32) {
@@ -227,9 +203,7 @@ export fn reply_write(data: []u8, off: u64) size = {
 	for (let i = 0z; i < 32; i += 1) {
 		reply[i] = data[i];
 	};
-	// The answer carries the picture's size as well as its session. Publish
-	// the size here, so a program reading /dev/win straight after asking for
-	// a window sees it at once instead of racing the compositor's next loop.
+	// Publish the size here; a reader must not race the compositor's loop.
 	set_dims(get64(reply[..], 8): size, get64(reply[..], 16): size);
 	has_answer = true;
 	return len(data);
@@ -241,9 +215,7 @@ export fn reply_session() size = get64(reply[..], 0): size;
 
 export fn reply_surface() size = get64(reply[..], 24): size;
 
-// /dev/flip: a drawing program writes the surface id after it has finished a
-// frame. The compositor reads the id and a sequence number and shows that one
-// surface. It is a doorbell, not a pixel channel.
+// /dev/flip is a doorbell: surface id and sequence, no pixels.
 let flipid: u64 = 0;
 let flipseq: u64 = 0;
 
@@ -272,8 +244,6 @@ export fn flip_read(buf: []u8, off: u64, n: size) size = {
 	return k;
 };
 
-// The surface size changes when the player drags a window. The compositor
-// publishes it here so programs can read their own picture's size again.
 let dimw: size = 0;
 let dimh: size = 0;
 

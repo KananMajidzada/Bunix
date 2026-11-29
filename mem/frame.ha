@@ -33,7 +33,6 @@ export fn init(mb: *boot::info) void = {
 
 	base = (&kernel_end: uintptr + PAGE - 1) & ~(PAGE - 1);
 
-	// Start with every frame claimed.
 	let p = base;
 	const bend = base + (bytes: uintptr);
 	for (p < bend) {
@@ -41,7 +40,6 @@ export fn init(mb: *boot::info) void = {
 		p += 1;
 	};
 
-	// Release what the boot loader called available.
 	const reserved = (((bend + PAGE - 1) & ~(PAGE - 1)) / PAGE): u64;
 	if ((mb.flags & boot::FLAG_MMAP) != 0) {
 		let q = mb.mmap_addr: uintptr;
@@ -61,21 +59,18 @@ export fn init(mb: *boot::info) void = {
 			q += (e.sz + 4): uintptr;
 		};
 	} else {
-		// A loader that says nothing about the memory is taken to mean
-		// that all of it above the kernel is there to be used. The boot
-		// sector of Bunix is one such loader.
+		// No map means all memory above the kernel is usable; our boot sector
+		// reports none.
 		for (let i = reserved; i < nframes; i += 1) {
 			clear(i);
 		};
 	};
 
-	// Reclaim low memory, the kernel, and the bitmap itself.
 	for (let i = 0u64; i < reserved; i += 1) {
 		set(i);
 	};
 };
 
-// Returns the physical address of a free frame, or zero when none remain.
 export fn frame_alloc() uintptr = {
 	for (let i = 0u64; i < nframes; i += 1) {
 		if (!test(i)) {
@@ -86,7 +81,6 @@ export fn frame_alloc() uintptr = {
 	return 0;
 };
 
-// Allocates count contiguous frames and returns the physical base, or zero.
 export fn frames_alloc(count: u64) uintptr = {
 	if (count == 0) {
 		return 0;
@@ -116,8 +110,7 @@ export fn release(addr: uintptr) void = {
 	clear((addr / PAGE): u64);
 };
 
-// Marks a physical range as in use, so the allocator keeps it for something
-// else. Used to hold back the fixed region user programs are loaded into.
+// Hold a physical range out of the allocator.
 export fn reserve(base: uintptr, count: u64) void = {
 	const lo = (base / PAGE): u64;
 	if (lo >= nframes) {

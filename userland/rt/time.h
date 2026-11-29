@@ -1,10 +1,4 @@
-// time.h - clocks and calendar conversion.
-//
-// Bunix has no hardware timer. The kernel counts ticks and publishes them as
-// /proc/uptime, so that decimal string is the only clock there is, and every
-// time value here is seconds since boot.
-
-// time.h - clocks and calendar conversion.
+// time.h - clocks from /proc/uptime ticks.
 
 #ifndef BUNIX_TIME_H
 #define BUNIX_TIME_H

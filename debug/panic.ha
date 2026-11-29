@@ -3,36 +3,24 @@ use fb;
 use rt;
 use sound;
 
-// The panic screen.
-//
-// A bad address in a program is somebody else's problem: that program is
-// killed and the desktop goes on. But when the kernel itself has no safe way
-// forward, it stops and says why on a plain white screen, with enough detail
-// to work out where it went wrong.
-//
-// This runs with interrupts off and a stack that may not be trustworthy. It
-// allocates nothing and uses only the framebuffer's own shadow buffer, which
-// was mapped at boot.
+// Kernel faults stop here; bad user addresses kill the program instead.
+// Interrupts are off and the stack may be bad: no allocation, only the shadow
+// framebuffer mapped at boot.
 
 def WHITE: u32 = 0xFFFFFF;
 def BLACK: u32 = 0x000000;
 def X: size = 24;
 def STEP: size = 20;
 
-// The two shell commands arrive through the fault handler too, so that both
-// screens show a real register dump. Their words are kept here; on an
-// ordinary boot the defaults say "Fault" and "kernel fault".
 let heading: str = "Fault";
 let why: str = "kernel fault";
 
-// Set the words for a deliberate fault before causing it.
 export fn describe(what: str, reason: str) void = {
 	heading = what;
 	why = reason;
 };
 
-// Panic writes go straight to the serial port. Going through the console
-// would draw into the desktop terminal, on top of the panic picture.
+// Use serial directly: the console would draw over the panic picture.
 fn say(s: str) void = {
 	const b = *(&s: *[]u8);
 	for (let i = 0z; i < len(b); i += 1) {
@@ -51,7 +39,6 @@ fn copy(buf: []u8, s: str) size = {
 	return n;
 };
 
-// Sixteen hex digits, newest nibble last.
 fn hex(buf: []u8, v: u64) size = {
 	let n = 0z;
 	for (let i = 0z; i < 16; i += 1) {
@@ -65,7 +52,6 @@ fn hex(buf: []u8, v: u64) size = {
 
 let y: size = X;
 
-// One line, on the screen and on the serial port.
 fn row(s: str) void = {
 	if (fb::active()) {
 		fb::text(X, y, s, BLACK, WHITE);
@@ -74,7 +60,6 @@ fn row(s: str) void = {
 	say(s);
 };
 
-// A label padded into a column, then a hex value.
 fn valued(label: str, v: u64) void = {
 	let buf: [80]u8 = [0...];
 	let n = copy(buf[..], label);
@@ -90,8 +75,7 @@ fn valued(label: str, v: u64) void = {
 };
 
 fn show(title: str, reason: str, regs: nullable *architecture::registers) never = {
-	// No interrupts, no sound, no scheduler: nothing can run behind the
-	// message or change what it says.
+	// Interrupts and scheduler stay off while printing.
 	architecture::cli();
 	sound::audio_stop();
 
@@ -147,13 +131,10 @@ fn show(title: str, reason: str, regs: nullable *architecture::registers) never 
 	rt::halt();
 };
 
-// An unhandled fault, with the title and reason set for a deliberate shell
-// command or the defaults when the machine got here on its own.
 export fn fault(regs: *architecture::registers) never = {
 	show(heading, why, regs);
 };
 
-// A panic with no register frame: the boot failed before there was one.
 export fn panic(reason: str) never = {
 	show("Kernel Panic", reason, null);
 };

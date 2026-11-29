@@ -4,15 +4,15 @@ multiboot_header:
 .long 0x1BADB002				/* magic */
 .long 0x00010007				/* flags: modules, memory, a.out kludge, video */
 .long -(0x1BADB002 + 0x00010007)		/* checksum */
-.long multiboot_header				/* header address */
-.long 0x04000000				/* load address */
-.long 0						/* load end: whole file */
-.long _kernel_end				/* bss end */
-.long _start					/* entry */
-.long 0						/* mode type: graphics */
-.long 1024					/* width */
-.long 768					/* height */
-.long 32					/* depth */
+.long multiboot_header
+.long 0x04000000
+.long 0						/* 0: load the whole file */
+.long _kernel_end
+.long _start
+.long 0						/* graphics mode */
+.long 1024
+.long 768
+.long 32
 
 .section .boot, "ax"
 .code32
@@ -20,17 +20,13 @@ multiboot_header:
 _start:
 	cli
 	cld
-	# The information about the machine is kept in a register, because the
-	# space the linker left for the variables that start at zero is about
-	# to be cleared, and the information is in it.
+	# Keep the boot info in a register; BSS is about to be cleared.
 	xorl %esi, %esi
 	cmpl $0x2BADB002, %eax
 	jne 1f
 	movl %ebx, %esi
 1:
-	# The space the linker left for the variables that start at zero is
-	# not cleared by anything, so it is cleared here. It has to be done
-	# before the page tables are built, since those are in it as well.
+	# Clear BSS before building page tables, which live in it.
 	movl $__bss_start, %edi
 	movl $__bss_end, %ecx
 	subl %edi, %ecx
@@ -65,7 +61,6 @@ _start:
 	orl $0x07, %eax
 	movl %eax, boot_pml4
 
-	/* Enable PAE and load the PML4. */
 	movl %cr4, %eax
 	orl $(1 << 5), %eax
 	movl %eax, %cr4
@@ -94,21 +89,18 @@ long_entry:
 	movw %ax, %gs
 	movw $0x10, %ax
 	movw %ax, %ss
-	# The task state segment. The machine checks the permission for
-	# input and output against it, so it has to be in place before the
-	# kernel does any of either.
+	# TSS holds the I/O permission map; load it before any port I/O.
 	movq $tss, %rax
-	movw %ax, gdt64_tss+2		# the base of the segment
+	movw %ax, gdt64_tss+2
 	shrq $16, %rax
 	movb %al, gdt64_tss+4
 	shrq $8, %rax
 	movb %al, gdt64_tss+7
-	movb $0x89, gdt64_tss+5		# the kind: an available segment
-	# The limit is one byte short of the map of the ports, so that there
-	# is no map: without one, the machine lets every port be used.
+	movb $0x89, gdt64_tss+5		/* available segment */
+	# Limit 103 leaves no I/O map; all ports stay allowed.
 	movw $103, %ax
-	movw %ax, gdt64_tss		# the limit of it
-	movb $0, gdt64_tss+6		# the map of the ports
+	movw %ax, gdt64_tss
+	movb $0, gdt64_tss+6
 	movw $0x28, %ax
 	ltr %ax
 	movq $stack_top, %rsp

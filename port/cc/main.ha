@@ -1,4 +1,3 @@
-// Port environment: C compiler driver for Bunix
 
 use rt;
 use syscall;
@@ -22,7 +21,6 @@ export fn main(argc: int, argv: **u8) int = {
 	let compile_only = false;
 	let emit_llvm = false;
 	
-	// Parse arguments
 	let i = 1;
 	for (i < argc) {
 		const arg = argv[i];
@@ -44,12 +42,10 @@ export fn main(argc: int, argv: **u8) int = {
 				cflags[n_cflags] = arg;
 				n_cflags += 1;
 			} else {
-				// Pass through to linker
 				ldflags[n_ldflags] = arg;
 				n_ldflags += 1;
 			};
 		} else {
-			// Input file
 			if (n_inputs < MAX_ARGS) {
 				input_files[n_inputs] = arg;
 				n_inputs += 1;
@@ -63,10 +59,8 @@ export fn main(argc: int, argv: **u8) int = {
 		return 1;
 	};
 	
-	// Default output
 	if (output_file == (0: *u8)) {
 		if (compile_only || emit_llvm) {
-			// Derive from first input
 			const base = rt::basename(input_files[0]);
 			if (emit_llvm) {
 				output_file = rt::strcat(base, ".ll");
@@ -78,7 +72,6 @@ export fn main(argc: int, argv: **u8) int = {
 		};
 	};
 	
-	// Compile each input
 	let obj_files: [MAX_ARGS]*u8 = [0...];
 	let n_objs = 0z;
 	
@@ -96,24 +89,19 @@ export fn main(argc: int, argv: **u8) int = {
 		obj_files[n_objs] = obj;
 		n_objs += 1;
 		
-		// For now, just print what we would do
 		rt::print("bcc: compiling ");
 		rt::print(input);
 		rt::print(" -> ");
 		rt::println(obj);
 		
-		// In a real implementation, this would invoke the actual compiler
-		// For now, we'll create a placeholder
+		// Placeholder: no compiler is wired up yet.
 		if (emit_llvm) {
-			// Would emit LLVM IR
 			create_placeholder(obj, "LLVM IR");
 		} else {
-			// Would compile to object
 			create_placeholder(obj, "object file");
 		};
 	};
 	
-	// Link if not compile-only
 	if (!compile_only && !emit_llvm) {
 		rt::print("bcc: linking ");
 		for (let j = 0z; j < n_objs; j += 1) {
@@ -125,7 +113,6 @@ export fn main(argc: int, argv: **u8) int = {
 		rt::print(" -> ");
 		rt::println(output_file);
 		
-		// Would link here
 		create_placeholder(output_file, "executable");
 	};
 	

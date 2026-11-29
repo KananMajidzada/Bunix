@@ -597,9 +597,6 @@ FILE *fopen(const char *path, const char *mode) {
     return f;
 }
 
-// A stream over an already-open descriptor. POSIX has fclose close that
-// descriptor too, which is what a caller handing over an fd expects: without
-// it the buffered bytes never reach the file.
 FILE *fdopen(int fd, const char *mode) {
     FILE *f = malloc(sizeof(FILE));
     if (!f) return NULL;

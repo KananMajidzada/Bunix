@@ -1,10 +1,4 @@
-// stubs.c - the parts of the C library a ported program links against that
-// Bunix has no way to provide.
-//
-// Most of these are things the program only reaches for on a machine with
-// more facilities than this one: a dynamic loader, signals, memory protection
-// and a shell to run other programs. They are here so a port links, and they
-// say plainly that they did not work rather than pretending.
+// stubs.c - unimplemented C library bits; fail plainly.
 
 #include <stddef.h>
 #include <stdio.h>

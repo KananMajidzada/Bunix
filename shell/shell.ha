@@ -119,7 +119,6 @@ fn exec(mem_mib: u64, line: []u8) void = {
 	};
 };
 
-// Compares a line buffer with a literal through rt::strcmp.
 fn eq(line: []u8, s: str) bool = {
 	let a = *(&line: *str);
 	return a == s;

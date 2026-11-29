@@ -1,10 +1,4 @@
-// reg - a record of programs built inside Bunix.
-//
-// The kernel knows the images it was built with, but a program compiled by cc
-// inside the machine is just an ELF in a directory. This program keeps a small
-// manifest on the disk, copies a registered image under /mnt/apps, and starts
-// it by name through the ordinary absolute-path loader. It is an ordinary
-// program: no new syscall, no kernel table, and no shell special case.
+// reg - registry for programs built inside Bunix. No kernel or shell special case.
 
 use lib;
 use rt;
@@ -49,8 +43,6 @@ fn space(c: u8) bool = {
 	return c == (' ': u8) || c == ('\t': u8) || c == ('\n': u8);
 };
 
-// The disk is the only place a registry can survive a reboot. A boot without
-// one still has the program; it simply has nowhere to keep the record.
 fn ready() bool = {
 	if (!rt::exists("/mnt")) {
 		rt::println("reg: no disk");
@@ -99,8 +91,6 @@ fn fields(line: []u8, out: *[3][]u8) size = {
 	return n;
 };
 
-// Copies the second field of the named entry into the given buffer and returns
-// its length. Zero means the name is not in the registry.
 fn find_entry(data: []u8, name: []u8, dest: []u8) size = {
 	let start = 0z;
 	for (let i = 0z; i <= len(data); i += 1) {
@@ -119,8 +109,6 @@ fn find_entry(data: []u8, name: []u8, dest: []u8) size = {
 	return 0;
 };
 
-// Writes the registry again with the named entry replaced by the given line.
-// An empty line removes it. Nothing else in the file is inferred or changed.
 fn rewrite(name: []u8, replacement: []u8) bool = {
 	const old = readreg();
 	let n = 0z;

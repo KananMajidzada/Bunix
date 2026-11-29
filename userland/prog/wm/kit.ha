@@ -1,19 +1,10 @@
 use fb;
 use rt;
 
-// kit: the window manager the machine boots into. A plain desktop holds
-// terminals drawn as flat rectangles: a title bar to drag, a frame that turns
-// black under the pointer so an edge can be grabbed to resize, and a scrollbar
-// on the right edge. Button 1 selects, moves, and resizes; buttons 2 and 3
-// raise a menu. Window changes repaint the whole desktop into the framebuffer
-// shadow, so moving or resizing never leaves a trail behind. Terminal output
-// is instead batched: writes mark the window dirty and one frame is drawn when
-// the loop next waits for input, so a command's output costs one repaint
-// rather than one per letter or line.
+// kit: desktop window manager. Terminals are flat rectangles; drawing windows show program pixels.
+// Window changes repaint whole desktop; terminal output batches into one frame.
 
-// Closing a program's own drawing window ends the program. Kit cannot name
-// a process on its own - the scheduler owns those - so main installs this
-// hook. A plain terminal has no owner to close.
+// main installs this; kit does not know process IDs.
 export let close_hook: nullable *fn(id: size) void = null;
 
 def MAXWIN: size = 6;
@@ -28,7 +19,6 @@ def MINCOLS: size = 16;
 def MINROWS: size = 4;
 def NONE: size = 1000;
 
-// Desktop colors come from /usr/etc/theme. The console keeps its own.
 let DESKTOP: u32 = 0xC9C9C9;
 let FRAME: u32 = 0x5A5A5A;
 let FRAMEHI: u32 = 0x000000;
@@ -58,12 +48,11 @@ def GDEFH: size = 400;
 
 const MITEMS: [6]str = ["new", "resize", "move", "delete", "hide", "exit"];
 
-// Pointer: 14x14 arrow. 0 leaves the pixel alone, 1 is the outline, 2 the fill.
-// The top left tip is the hotspot.
+// 14x14 arrow, top-left hotspot. 0 keep, 1 edge, 2 fill.
 def PW: size = 14;
 def PH: size = 14;
-def CUR_EDGE: u8 = 1;	// the white line round the shape
-def CUR_FILL: u8 = 2;	// the black inside it
+def CUR_EDGE: u8 = 1;
+def CUR_FILL: u8 = 2;
 
 const CUR: [196]u8 = [
 	1,1,1,1,1,1,1,1,1,0,0,0,0,0,
@@ -88,16 +77,15 @@ type win = struct {
 	wx: size, wy: size, ww: size, wh: size,
 	cols: size, rows: size,
 	total: size, top: size, crow: size, ccol: size,
-	// A drawing window carries the program's last frame for repaints.
 	graphic: bool,
-	gbuf: uintptr,		// the picture, gw by gh 32-bit pixels
-	gpages: size,		// the frames gbuf was taken from
-	gsurf: size,		// the shared surface id behind gbuf, zero for no surface
-	gcapw: size, gcaph: size,	// surface capacity, which can outlive a resize
-	gw: size, gh: size,	// the picture's size, which is the program's screen
-	gname: [16]u8, gnlen: size,	// what the title bar calls it
-	owner: size,		// the thread the window was made for
-	gterm: size,		// the terminal that thread's own words still go to
+	gbuf: uintptr,
+	gpages: size,
+	gsurf: size,
+	gcapw: size, gcaph: size,
+	gw: size, gh: size,
+	gname: [16]u8, gnlen: size,
+	owner: size,
+	gterm: size,
 };
 
 let on = false;
@@ -112,10 +100,9 @@ let my = 0z;
 let lastbtn: u8 = 0;
 let hover: size = NONE;
 
-// Buttons held from a drawing window until they come up.
 let appbtn: u8 = 0;
 
-let grab: u8 = 0;	// 1 move, 2 resize, held with button 1
+let grab: u8 = 0;	// 1 move, 2 resize
 let gwin: size = NONE;
 let gedge: u8 = 0;
 let gox = 0z;
@@ -265,13 +252,10 @@ fn clampv(v: int, lo: int, hi: int) int = {
 	return v;
 };
 
-// A rectangle of the screen, so the pieces of it a draw touches can be named.
 type rect = struct {
 	x: size, y: size, w: size, h: size,
 };
 
-// The rectangle a window draws into. A hidden window is only a title bar, and
-// that is all the screen ever sees of it.
 fn drawn(wi: size) rect = {
 	if (wins[wi].hidden) {
 		return rect { x = wins[wi].wx, y = wins[wi].wy, w = wins[wi].ww, h = TITLE };
@@ -279,19 +263,6 @@ fn drawn(wi: size) rect = {
 	return rect { x = wins[wi].wx, y = wins[wi].wy, w = wins[wi].ww, h = wins[wi].wh };
 };
 
-// ---------------------------------------------------------------------------
-// Drawing windows.
-//
-// A drawing window belongs to a program that asked for one by writing its
-// name to /dev/win: it is a rectangle of pixels rather than a grid of text,
-// sized to whatever the program reports it draws. The program paints it by
-// writing /dev/fb or straight into a mapped surface; Kit keeps the last
-// picture it showed so the window can be repainted whenever something is
-// drawn over or moved across it, which is what lets a drawing program and the
-// desktop share the screen without either leaving marks on the other.
-
-// The window's title, as the title bar draws it. A text window is a terminal;
-// a drawing window is called whatever its program named it.
 let titlebuf: [16]u8 = [0...];
 
 fn title_of(wi: size) str = {
@@ -407,9 +378,6 @@ fn galloc(wi: size, w: size, h: size) bool = {
 	return true;
 };
 
-// Whether the pointer is on a window's picture rather than its frame, title,
-// or scrollbar. That is where a drawing program's mouse belongs; everything
-// around the picture stays the desktop's.
 fn over_content(wi: size, x: size, y: size) bool = {
 	return x >= wins[wi].wx + BORD
 		&& x < wins[wi].wx + BORD + wins[wi].gw
@@ -417,10 +385,6 @@ fn over_content(wi: size, x: size, y: size) bool = {
 		&& y < wins[wi].wy + TITLE + BORD + wins[wi].gh;
 };
 
-// Shows the picture now in the window: the pixels go into the shadow, then
-// whatever the desktop drew over them afterwards is put back on top of them.
-// The finished picture reaches the card in one write, so the pointer and any
-// window above the picture are never briefly missing.
 fn show(wi: size) void = {
 	if (wins[wi].hidden || wins[wi].gbuf == 0) {
 		return;
@@ -458,11 +422,7 @@ fn show(wi: size) void = {
 		draw_menu();
 	};
 	draw_pointer();
-	// Nothing outside this rectangle changed: the drawing program paints only
-	// its own picture, and anything that did move outside it marks a full
-	// repaint. Presenting just the picture keeps VRAM writes proportional to
-	// the window instead of the whole desktop. An open menu can reach outside the
-	// picture, so that case still presents everything.
+	// Present only this picture when menu does not overlap it.
 	if (menu_open) {
 		fb::present();
 	} else {
@@ -780,9 +740,6 @@ fn draw_menu() void = {
 	};
 };
 
-// Where the pointer is drawn. The art's own top left corner is the hotspot,
-// so it goes straight onto the pointer position with nothing added or taken
-// off, and the clamp keeps the whole 14x14 shape on the screen.
 fn ptr_ox() size = mx;
 fn ptr_oy() size = my;
 
@@ -791,9 +748,7 @@ fn ptr_hi_x() int = (fb::width() - PW): int;
 fn ptr_lo_y() int = 0;
 fn ptr_hi_y() int = (fb::height() - PH): int;
 
-// Paints the pointer from its art, one cell at a time. There is nothing to
-// work out around the shape: the white edge and the black fill are both in
-// the art already, so a cell that is 0 is simply left as it was.
+// 0 keeps the desktop pixel.
 fn draw_pointer() void = {
 	const x = ptr_ox();
 	const y = ptr_oy();
@@ -1305,12 +1260,7 @@ fn resize_gfx(wi: size) void = {
 	if (nwy < 0) {
 		nwy = 0;
 	};
-	// The far edge of a left- or top-dragged window is where it already was,
-	// so once the near edge has been pulled as far as it goes the size stops
-	// there too, rather than carrying the far edge off the screen. Only the
-	// edge being dragged can move: a right- or bottom-drag leaves the far
-	// edge where it is by itself, and clamping there would stop the window
-	// from ever growing.
+	// Left/top drags keep the far edge fixed.
 	if ((gedge & 1) != 0 && nww > rx1 - nwx) {
 		nww = rx1 - nwx;
 	};
@@ -1323,8 +1273,6 @@ fn resize_gfx(wi: size) void = {
 	};
 	const nw = (nww: size) - 2 * BORD;
 	const nh = (nwh: size) - TITLE - 2 * BORD;
-	// The picture first: if there is no room for it the window keeps the size
-	// it already has, rather than ending up a frame around nothing.
 	if (!galloc(wi, nw, nh)) {
 		return;
 	};
@@ -1532,11 +1480,7 @@ export fn mouse(dx: int, dy: int, btn: u8) route = {
 	return route { app = app, dx = mdx, dy = mdy };
 };
 
-// An escape sequence arrives one byte at a time and only means something once it
-// has been put back together. A terminal window that understands CSI can be
-// drawn on directly, which is what a full-screen program such as an editor
-// needs: it moves the cursor and clears lines rather than scrolling.
-let csi_state: int = 0;		// 0 plain text, 1 saw ESC, 2 collecting a CSI
+let csi_state: int = 0;		// 0 plain, 1 ESC, 2 CSI
 let csi_param: [16]u8 = [0...];
 let csi_n: size = 0;
 

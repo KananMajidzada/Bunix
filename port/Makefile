@@ -1,5 +1,3 @@
-# Port environment build
-
 HAREPATH=..
 Hare := hare
 Harec := harec

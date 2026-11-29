@@ -3,10 +3,7 @@ use rt;
 
 const D_FLAG: str = "-d";
 
-// Translates characters in a file. "tr abc xyz" turns a into x, b into y
-// and c into z. With -d the characters in the first set are dropped instead.
-// A set can hold a range, as in "a-z", which stands for every character
-// from the first to the second.
+// Translate or delete characters. Sets may use ranges like a-z.
 export @symbol("main") fn main() void = {
 	const a = rt::arg();
 	const arg = *(&a: *[]u8);
@@ -30,9 +27,7 @@ export @symbol("main") fn main() void = {
 		rt::println("usage: tr [-d] <set> [<set>] <path>");
 		return;
 	};
-	// The sets are put out in full, so that a range in one of them is
-	// matched against the same range in the other one. With -d there is
-	// only one set, and the characters in it are dropped.
+
 	let frombuf: [256]u8 = [0...];
 	let tobuf: [256]u8 = [0...];
 	const nfrom = expand(pos[0], &frombuf);
@@ -69,13 +64,11 @@ export @symbol("main") fn main() void = {
 	};
 };
 
-// A set with the ranges in it put out in full, and how many characters it
-// has then.
 fn expand(set: []u8, out: *[256]u8) size = {
 	let n = 0z;
 	let i = 0z;
 	for (i < len(set)) {
-		// A range is a character, a dash, and a character after it.
+
 		if (i + 2 < len(set) && set[i + 1] == ('-': u8)
 				&& set[i + 2] > set[i]) {
 			let c = (set[i]: u32);
@@ -99,7 +92,6 @@ fn expand(set: []u8, out: *[256]u8) size = {
 	return n;
 };
 
-// Where a character is in a set, or -1 when it is not there.
 fn index_of(set: []u8, c: u8) int = {
 	for (let i = 0z; i < len(set); i += 1) {
 		if (set[i] == c) {

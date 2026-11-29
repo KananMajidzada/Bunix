@@ -1,12 +1,4 @@
-// syscalls.h - direct interface to Bunix's native system calls.
-//
-// The native calls do not follow POSIX. In particular a path always arrives as
-// a pointer and a separate length, because the kernel reads the length out of
-// the register rather than walking for a NUL. These wrappers take that shape
-// and hide it, so callers can hand over an ordinary C string.
-//
-// Register use is rax for the call number, rdi/rsi/rdx/rcx for the arguments,
-// and rax for the result.
+// syscalls.h - native Bunix syscall wrappers. Paths are pointer+length.
 
 #ifndef BUNIX_SYSCALLS_H
 #define BUNIX_SYSCALLS_H

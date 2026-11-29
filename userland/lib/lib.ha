@@ -1,9 +1,4 @@
-// Helpers the small user programs share: splitting a command line and a
-// substring test. Kept here so each program carries one copy.
-//
-// A program is handed its arguments, not its own name: the loader takes the
-// first word off the line to pick the image to run, and what is left is what
-// the program sees. So "sort /tmp/x" arrives as "/tmp/x".
+// Shared helpers for user programs. Args arrive without argv[0].
 
 export fn first_space(b: []u8) size = {
 	for (let i = 0z; i < len(b); i += 1) {
@@ -48,29 +43,19 @@ export fn str_eq(a: []u8, b: []u8) bool = {
 	return true;
 };
 
-// The most words a command line is broken into.
 export def MAXWORDS: size = 16;
-
-// How long a word can be.
 export def WORDLEN: size = 512;
 
-// The words of the last line that was split. The words point here, and not
-// into the line, because the quotes are taken off them and the line they
-// came from still has the quotes in it.
+// Split words live here; quotes are stripped from the copied words.
 let wordbuf: [MAXWORDS][WORDLEN]u8 = [[0...], [0...], [0...], [0...],
 	[0...], [0...], [0...], [0...], [0...], [0...], [0...], [0...],
 	[0...], [0...], [0...], [0...]];
 
-// Splits a command line into words, on runs of spaces and tabs. A word can
-// be in quotes, and the quotes are taken off it, so that a word can hold
-// spaces in it. The words point into a buffer of their own, so the line
-// does not have to outlive them, and one line can be split over again.
 export fn split(b: []u8, words: *[MAXWORDS][]u8) size = {
 	let n = 0z;
 	let i = 0z;
 	let quote = 0u8;
 	for (true) {
-		// The spaces between the words are not part of a word.
 		for (i < len(b) && quote == 0
 				&& (b[i] == (' ': u8) || b[i] == ('\t': u8))) {
 			i += 1;
@@ -78,7 +63,6 @@ export fn split(b: []u8, words: *[MAXWORDS][]u8) size = {
 		if (i >= len(b) || n >= MAXWORDS) {
 			break;
 		};
-		// The word is put in the buffer of its own, with the quotes off.
 		let w = 0z;
 		for (true) {
 			if (i >= len(b)) {
@@ -86,8 +70,6 @@ export fn split(b: []u8, words: *[MAXWORDS][]u8) size = {
 			};
 			const c = b[i];
 			if (quote != 0) {
-				// Inside the quotes everything is part of the word,
-				// up to the quote that ends them.
 				if (c == quote) {
 					quote = 0;
 					i += 1;
@@ -120,7 +102,6 @@ export fn split(b: []u8, words: *[MAXWORDS][]u8) size = {
 	return n;
 };
 
-// Whether a string starts with a prefix.
 export fn has_prefix(b: []u8, p: []u8) bool = {
 	if (len(p) > len(b)) {
 		return false;
@@ -133,8 +114,7 @@ export fn has_prefix(b: []u8, p: []u8) bool = {
 	return true;
 };
 
-// A decimal number, and how much of the string it took. A number that is not
-// one takes nothing, so a caller can tell an empty field from a bad one.
+// Returns bytes consumed; 0 means no number.
 export fn number(b: []u8, value: *u64) size = {
 	let n = 0u64;
 	let i = 0z;
@@ -152,7 +132,6 @@ export fn number(b: []u8, value: *u64) size = {
 	return i;
 };
 
-// Whether a name holds a * in it, and so is a pattern rather than a name.
 export fn has_star(b: []u8) bool = {
 	for (let i = 0z; i < len(b); i += 1) {
 		if (b[i] == ('*': u8)) {
@@ -162,21 +141,18 @@ export fn has_star(b: []u8) bool = {
 	return false;
 };
 
-// Whether a name matches a pattern. A * stands for any run of characters.
+// * matches any run of characters.
 export fn matches(name: []u8, pat: []u8) bool = {
 	const NOSTAR: size = ~0z;
 	let ni = 0z;
 	let pi = 0z;
-	// Where the last * was, and how much of the name it has taken, so the
-	// rest of the pattern can be tried again a character further on.
+	// Backtrack point for the last *.
 	let star: size = NOSTAR;
 	let mark = 0z;
 	for (true) {
-		// The pattern is used up, and so is the name.
 		if (pi == len(pat) && ni == len(name)) {
 			return true;
 		};
-		// A * takes what it can, and gives it back a character at a time.
 		if (pi < len(pat) && pat[pi] == ('*': u8)) {
 			star = pi;
 			mark = ni;
@@ -188,8 +164,6 @@ export fn matches(name: []u8, pat: []u8) bool = {
 			ni += 1;
 			continue;
 		};
-		// The * takes one more character and the rest of the pattern is
-		// tried again.
 		if (star != NOSTAR && mark < len(name)) {
 			mark += 1;
 			ni = mark;

@@ -1,4 +1,3 @@
-// Port environment: minimal runtime with syscall wrappers
 
 type shdr = struct {
 	data: uintptr,
@@ -51,7 +50,6 @@ export fn arg() str = {
 
 export fn write(buf: []u8) void = {
 	const h = *(&buf: *shdr);
-	// Use sys_write directly
 	const _ = sys_write(h.data, h.length);
 };
 

@@ -1,11 +1,4 @@
-// Opaque session routing for the kernel.
-//
-// The kernel keeps no idea of a window, a desktop, or a focus policy here. A
-// session is just a number that a compositor gives to a group of threads. The
-// kernel tags console output with the running thread's session, and hands
-// keyboard input to the session the compositor says is current. The userland
-// window manager decides what that number means; another one can use the same
-// files with its own idea of a window.
+// Sessions are opaque numbers; the compositor decides what a window is.
 
 @symbol("sched.bind_shell") fn sched_bind(id: size, ses: size) void;
 @symbol("sched.set_spawn_ses") fn sched_set_spawn(wi: size) void;
@@ -20,8 +13,7 @@ let outcount: size = 0;
 let focused: size = 0;
 let targetses: size = ~0z;
 
-// The session a byte written now belongs to. The scheduler sets this on every
-// thread switch; before it has, output goes to the focused session.
+// Falls back to focus until the scheduler sets it on a switch.
 export fn target() size = {
 	if (targetses != ~0z) {
 		return targetses;
@@ -33,16 +25,10 @@ export fn focus() size = return focused;
 export fn set_focus(ses: size) void = focused = ses;
 export fn set_target(ses: size) void = targetses = ses;
 
-// The session the compositor wants the next program to start in. It has to be
-// set before the program is spawned: the scheduler gives a thread its session
-// as it enters, and a shell's first words are printed immediately after that.
+// Set before spawn: a shell's first output goes to its session.
 export fn set_spawn(ses: size) void = sched_set_spawn(ses);
 
-// A session record is a small piece of kernel state a compositor can tag. The
-// kernel still knows nothing about windows: a tag is just a label someone gave
-// to an opaque session number, and the generation changes when a bell is rung.
-// Programs can read the records and wait for a generation to change instead of
-// spinning on a file or a clock.
+// Tags are opaque labels; waiters compare generations.
 export def MAXSESSIONS: size = 6;
 export def TAGLEN: size = 32;
 
@@ -57,8 +43,7 @@ let records: [MAXSESSIONS]record = [record {
 	used = false, tag = [0...], taglen = 0, gen = 0,
 }...];
 
-// A session exists as soon as a thread is put in it, even before anyone has
-// named it. Session 0 is the one the boot shell starts in.
+// Session 0 is the boot shell's; naming a session is optional.
 export fn note(ses: size) void = {
 	if (ses < MAXSESSIONS) {
 		records[ses].used = true;
@@ -98,9 +83,7 @@ fn puts(buf: []u8, s: str) size = {
 	return n;
 };
 
-// Rings a session's bell. The new tag replaces the old one, and the generation
-// is what waiters compare against. Only printable, non-space bytes are kept so
-// a tag stays one word in the text listing of records.
+// Tag keeps printable non-space bytes; one word in the listing.
 export fn bell(ses: size, data: []u8) u64 = {
 	if (ses >= MAXSESSIONS) {
 		return ~0u64;
@@ -127,8 +110,7 @@ export fn generation(ses: size) u64 = {
 	return records[ses].gen;
 };
 
-// /proc/sessions and the SESSIONS syscall share this text form: one record per
-// line, "session tag gen generation". An untagged session uses "-" for a tag.
+// One record per line: session, tag, gen, generation. Untagged is "-".
 export fn list(buf: []u8) size = {
 	let n = 0z;
 	for (let i = 0z; i < MAXSESSIONS; i += 1) {
@@ -154,8 +136,7 @@ export fn list(buf: []u8) size = {
 	return n;
 };
 
-// A byte of console output, tagged with the session it came from. Two bytes
-// per character: the session number, then the byte.
+// Two bytes per character: session, then byte.
 export fn putc(ch: u8, ses: size) void = {
 	if (outcount + 2 > len(out)) {
 		return;
@@ -167,7 +148,7 @@ export fn putc(ch: u8, ses: size) void = {
 	outcount += 2;
 };
 
-// /dev/sessionout: the stream of tagged bytes for a compositor to interpret.
+// /dev/sessionout: tagged output bytes.
 export fn out_read(buf: []u8, off: u64, n: size) size = {
 	_ = off;
 	let k = 0z;
@@ -180,7 +161,6 @@ export fn out_read(buf: []u8, off: u64, n: size) size = {
 	return k;
 };
 
-// A freshly opened terminal session asks its shell to print a prompt.
 let fresh = false;
 
 export fn set_fresh() void = fresh = true;
@@ -191,9 +171,7 @@ export fn take_fresh() bool = {
 	return was;
 };
 
-// When a thread ends, a compositor may need to take back whatever it made for
-// that thread. The kernel only reports the two opaque numbers it knows: the
-// thread and the session it had. It says nothing about windows.
+// Reports only the thread and session numbers, no window state.
 def MAXEXIT: size = 64;
 let exitbuf: [MAXEXIT]u8 = [0...];
 let exith: size = 0;
@@ -211,8 +189,7 @@ export fn exited(id: size, ses: size) void = {
 	exitn += 2;
 };
 
-// /dev/sessionexit: pairs of thread number and session number, for whoever is
-// managing the surfaces those numbers were used for.
+// /dev/sessionexit: pairs of thread and session numbers.
 export fn exit_read(buf: []u8, off: u64, n: size) size = {
 	_ = off;
 	let k = 0z;
@@ -225,9 +202,7 @@ export fn exit_read(buf: []u8, off: u64, n: size) size = {
 	return k;
 };
 
-// The compositor spawns a shell for a new session and tells the kernel which
-// session it belongs to, so keystrokes reach the right one. This is a binding
-// of a thread to an opaque number, not a window operation.
+// Binds a thread to a session for keystroke routing.
 export fn bind(data: []u8, off: u64) size = {
 	_ = off;
 	if (len(data) < 2) {

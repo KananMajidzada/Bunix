@@ -1,13 +1,5 @@
-# The boot sector that puts Bunix on a disk.
-#
-# The BIOS loads this at 0x7C00 in 16-bit real mode and jumps to it. Its job
-# is small: ask the BIOS for the map of memory, read the second stage from
-# the disk, and jump to it. The second stage is the one that loads the
-# kernel, because a BIOS call cannot reach past the first megabyte and the
-# kernel lives above it.
-#
-# The map is asked for first, because the BIOS will not give it again once
-# the disk has been read.
+# Boot sector: ask for the memory map before any disk read, load stage 2, jump.
+# Stage 2 loads the kernel above 1 MiB with PIO; BIOS reads cannot reach it.
 
 .code16
 .text
@@ -22,10 +14,7 @@ _start:
 	movw $0x7C00, %sp
 	movb %dl, bootdrive
 
-	# The map of memory, from the BIOS, in the shape the kernel reads: the
-	# size, the base, the length and the kind, twenty-four bytes to a
-	# place. The BIOS gives it in another order, so it is put where the
-	# kernel looks.
+	# Repack the BIOS map into the kernel's 24-byte entry order.
 	movw $0x7100, mapdest
 	movl $0, maplen
 	movl $0, highest
@@ -37,18 +26,15 @@ maploop:
 	movw $0x6000, %di
 	int $0x15
 	jc mapdone
-	# The BIOS must answer with SMAP in AX, and at least the twenty bytes
-	# of base, length and kind that the kernel reads.
+	# Require SMAP and at least 20 bytes of data.
 	cmpw $0x4150, %ax		# the low half of SMAP
 	jne mapdone
 	cmpl $20, %ecx
 	jb mapdone
-	# The map has room for so many places, and no more.
 	movw mapdest, %ax
 	cmpw $0x7700, %ax
 	jae mapdone
-	# Store this place before looking at EBX: a zero there means this was
-	# the last one, not that this one should be thrown away.
+	# Store the entry before checking EBX: zero means "last", not "invalid".
 	movw mapdest, %di
 	movl $20, (%di)
 	movl 0x6000, %eax
@@ -61,9 +47,7 @@ maploop:
 	movl %eax, 16(%di)
 	movl 0x6010, %eax
 	movl %eax, 20(%di)
-	# Only usable memory counts towards the top of RAM. A base plus a
-	# length that reaches past four gigabytes cannot fit in mem_upper,
-	# so it is left out rather than wrapped around.
+	# Skip usable ranges past 4 GiB; mem_upper cannot hold them.
 	movl 0x6010, %eax
 	cmpl $1, %eax
 	jne 1f
@@ -76,13 +60,10 @@ maploop:
 1:	addw $24, %di
 	movw %di, mapdest
 	addl $24, maplen
-	# The last place is marked with a zero, now that it has been stored.
 	cmpl $0, %ebx
 	jz mapdone
 	jmp maploop
 mapdone:
-	# How much memory there is above the first megabyte, and how long the
-	# map is. Both go in the record, for the second stage.
 	movl highest, %eax
 	subl $0x100000, %eax
 	shrl $10, %eax
@@ -90,10 +71,8 @@ mapdone:
 	movl maplen, %eax
 	movl %eax, 0x7D9C
 
-	# The second stage normally sits in the four sectors after this one, but
-	# a GPT disk needs those sectors for its header and partition entries.
-	# The installer leaves the real place in the record; one means the old
-	# CHS read, anything else means an LBA read through a disk address packet.
+	# Stage 2 usually follows this sector, but GPT needs those sectors. The
+	# installer records the real place: 1 means CHS, otherwise LBA.
 	movw $0x0800, %ax
 	movw %ax, %es
 	cmpl $1, stage2lba
@@ -115,14 +94,13 @@ mapdone:
 chsread:
 	xorw %bx, %bx
 	movb $0x02, %ah		# read sectors
-	movb $4, %al		# how many sectors
+	movb $4, %al
 	movw $0x0002, %cx	# the cylinder and the sector
 	xorw %dx, %dx		# the head
-	movb bootdrive, %dl	# the drive
+	movb bootdrive, %dl
 	int $0x13
 	jc diskerr
 stage2go:
-	# On to the second stage.
 	ljmp $0x0000, $0x8000
 
 diskerr:
@@ -132,10 +110,7 @@ diskstop:
 	jmp diskstop
 
 .section .data
-	# The record the installer fills in. It is at a fixed place in the
-	# sector, so that the installer can find it without knowing anything
-	# about the code, and so that the second stage can read it from the
-	# copy of this sector that is in memory.
+	# Fixed record: installer writes it, stage 2 reads the in-memory copy.
 	.org 0x00
 	.ascii "BUNIX"
 	.org 0x08

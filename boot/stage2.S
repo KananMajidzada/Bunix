@@ -1,13 +1,5 @@
-# The second stage of the boot.
-#
-# The boot sector reads this to 0x8000 and jumps to it. Here the memory the
-# machine has is found, the kernel is read from the disk, and the kernel is
-# started the way a Multiboot loader would: the number 0x2BADB002 in one
-# register and the address of the information in another.
-#
-# The kernel is read with the drive's own ports rather than with a BIOS
-# call, because a BIOS call cannot reach past the first megabyte and the
-# kernel lives above it.
+# Stage 2: memory map, load the kernel above 1 MiB by PIO, enter protected mode,
+# then jump with the Multiboot magic and info pointer.
 
 .code16
 .text
@@ -20,7 +12,7 @@ _start:
 	movw %ax, %ss
 	movw $0x5000, %sp
 
-	# A UART is optional; find out before printing anything.
+	# Probe the UART before printing.
 	movb $0, serialok
 	movw $0x3FB, %dx
 	movb $0x03, %al
@@ -33,13 +25,11 @@ _start:
 	jne 1f
 	movb $1, serialok
 1:
-	# The boot sector has no room for a serial line of its own. This is the
-	# first thing that can print, so the boot log starts here.
+	# First place that can print.
 	movw $bootmsg, %si
 	call puts
 
-	# The kernel is linked at 64 MiB. Without A20, an address there wraps
-	# into low memory and the image lands on top of the boot code.
+	# Without A20, 64 MiB wraps into low memory and overwrites boot code.
 	call enable_a20
 	# Ask the BIOS for a real linear framebuffer before leaving real mode.
 	call setup_video
@@ -51,8 +41,6 @@ _start:
 	orb $0xE0, %al
 	movb %al, drive
 
-	# Where the kernel is, and how much of it there is. The boot sector
-	# left the record in memory, and the second stage reads it from there.
 	movl $0x7D80, %eax	# 0x7C00 + 0x180
 	movl 0x08(%eax), %ebx	# the first sector of the kernel
 	movl %ebx, lbanow
@@ -61,16 +49,13 @@ _start:
 	movl $0x04000000, %eax
 	movl %eax, dest
 
-	# The kernel, a piece at a time.
 loop:
 	movl sectors, %eax
 	cmpl $0, %eax
 	je loaded
-	# One sector at a time, which every drive does.
 	movl $1, %ecx
 1:	call read_sectors
 	jc diskerr
-	# On to the next piece.
 	movl count, %ecx
 	shll $9, %ecx		# a piece is this many bytes
 	movl dest, %eax
@@ -89,9 +74,6 @@ loaded:
 	movw $readmsg, %si
 	call puts
 
-	# The information the kernel reads: how much memory there is, and
-	# the map of it. The boot sector asked the BIOS, and left the
-	# answers in the record.
 	movl $0x45, 0x7000		# memory, a command line, and a map
 	cmpb $0, video_ok
 	je 1f
@@ -106,18 +88,12 @@ loaded:
 	movl $0x7100, %eax
 	movl %eax, 0x7030		# where the map is
 
-	# A disk boot lands at a shell prompt, with the installer one word away.
-	# This is a generic boot policy, not a special path for one program.
 	movl $cmdmsg, %eax
 	movl %eax, 0x7010		# the boot command line
 
 	movw $jumpmsg, %si
 	call puts
 
-	# The kernel is written in thirty-two-bit code, so the machine has
-	# to be in protected mode before it is started. The table of segments
-	# is loaded, the bit that turns on protection is set, and a far jump
-	# with a thirty-two-bit offset finishes the change of mode.
 	lgdt gdtdesc
 	movl %cr0, %eax
 	orl $1, %eax
@@ -126,8 +102,7 @@ loaded:
 	.long protected
 	.word 0x0008
 
-# Opens the A20 gate so that the kernel can be read above one megabyte. Most
-# chipsets have the fast port; the keyboard controller is the fallback.
+# A20: fast port first, keyboard controller fallback.
 enable_a20:
 	pushw %ax
 	pushw %dx
@@ -163,9 +138,7 @@ enable_a20:
 	popw %ax
 	ret
 
-# Asks VESA BIOS for a 1024x768 32-bit linear framebuffer, and puts the
-# answer where the kernel's Multiboot information expects it. A card with no
-# VESA BIOS simply leaves the old QEMU-only fallback in place.
+# VESA 1024x768x32 linear framebuffer into the Multiboot info.
 setup_video:
 	pushw %ax
 	pushw %dx
@@ -184,8 +157,7 @@ setup_video:
 	int $0x10
 	cmpw $0x004F, %ax
 	jne 1f
-	# Bit 0 says the mode is supported, bit 4 says it is colour, and bit 7
-	# says a linear framebuffer is available.
+	# Bits 0, 4 and 7: supported, colour, linear framebuffer.
 	movw 0x7E00, %ax
 	andw $0x0091, %ax
 	cmpw $0x0091, %ax
@@ -213,30 +185,24 @@ setup_video:
 	popw %ax
 	ret
 
-# Reads the sectors into the memory at dest. The number of them is in %ecx
-# and the first one is in lbanow. The carry flag is set if the drive says no.
+# Read %ecx sectors from lbanow into dest; carry on error.
 read_sectors:
 	pushw %ax
 	pushw %cx
 	pushw %dx
 	movl %ecx, count
-	# Wait for the drive to be ready: keep going while it is busy.
 1:	movw $0x1F7, %dx
 	inb %dx, %al
-	testb $0x80, %al		# is it busy
+	testb $0x80, %al		# BSY
 	jnz 1b
-	testb $0x01, %al		# did it go wrong
+	testb $0x01, %al		# ERR
 	jnz diskerr
-	# The drive the boot sector was loaded from, counting in blocks.
 	movw $0x1F6, %dx
 	movb drive, %al
 	outb %al, %dx
-	# The drive wants 400 ns after a select before its registers are read.
+	# 400 ns after select before reading registers.
 	movw $0x80, %dx
 	inb %dx, %al
-	# The number of the sector. The three parts of it have their own
-	# places: the first is at 0x1F3, the next at 0x1F4 and the last at
-	# 0x1F5. The count of sectors has a place of its own at 0x1F2.
 	movw $0x1F3, %dx
 	movb lbanow, %al
 	outb %al, %dx
@@ -246,37 +212,33 @@ read_sectors:
 	movw $0x1F5, %dx
 	movb lbanow+2, %al
 	outb %al, %dx
-	# How many sectors to read.
 	movw $0x1F2, %dx
 	movb %cl, %al
 	outb %al, %dx
-	# The command: read them.
 	movw $0x1F7, %dx
 	movb $0x20, %al
 	outb %al, %dx
 	movw $0x80, %dx
 	inb %dx, %al
-	# Wait for the data to be there, but not forever on a drive that is
-	# unhappy. ERR and DF mean the command never got as far as data.
+	# Bound the wait; ERR or DF means no data will arrive.
 	movw $0x1000, %si
 2:	movw $0x1F7, %dx
 	inb %dx, %al
-	testb $0x80, %al		# is it busy
+	testb $0x80, %al		# BSY
 	jnz 2b
 	testb $0x21, %al		# ERR or DF
 	jnz diskerr
-	testb $0x08, %al		# is the data ready
+	testb $0x08, %al		# DRQ
 	jnz gotdata
 	decw %si
 	jnz 2b
 	jmp diskerr
 gotdata:
-	# The data itself. The address override lets it reach above the
-	# first megabyte, which is where the kernel goes.
+	# Address override reaches above 1 MiB.
 	movl dest, %edi
 	movw $0x1F0, %dx
 	movl count, %ecx
-	shll $8, %ecx		# the words in the sectors
+	shll $8, %ecx
 	.byte 0xf3, 0x67, 0x6d	# rep insw
 	popw %dx
 	popw %cx
@@ -291,7 +253,6 @@ diskstop:
 	hlt
 	jmp diskstop
 
-# Prints the string at %si, which ends in a zero, on the serial line.
 puts:
 	pushw %ax
 	pushw %dx
@@ -318,7 +279,6 @@ puts:
 	popw %ax
 	ret
 
-# Shows the number in %eax on the serial line, in hex.
 puthex:
 	pushw %ax
 	pushw %bx
@@ -338,7 +298,6 @@ puthex:
 	popw %ax
 	ret
 
-# The low four bits of %al as a character.
 hexone:
 	andb $0x0F, %al
 	cmpb $9, %al
@@ -348,7 +307,6 @@ hexone:
 1:	addb $0x30, %al
 	ret
 
-# Sends the byte in %al out of the serial line.
 serial:
 	pushw %ax
 	pushw %dx
@@ -382,9 +340,7 @@ jumpmsg:
 cmdmsg:
 	.asciz "wm=none"
 
-# The last part of the boot is in protected mode, so that the kernel can be
-# started where it is linked. It comes last, so that the code before it is
-# assembled as sixteen-bit code.
+# Protected-mode tail comes last so the code above stays 16-bit.
 .code32
 protected:
 	movw $0x10, %ax
@@ -394,9 +350,6 @@ protected:
 	movw %ax, %ss
 	movw $0x5000, %sp
 protected2:
-	# The kernel is where it was linked, and the information about the
-	# machine is at 0x7000. The number the kernel looks for goes in one
-	# register and the address to jump to in another.
 	movl $0x7D80, %eax
 	movzwl 0x14(%eax), %ecx	# where in the kernel to start
 	movl $0x04000000, %edx
@@ -407,7 +360,6 @@ protected2:
 
 .section .data
 	.align 8
-# A table for protected mode: nothing, a piece of code, and a piece of data.
 gdt:
 	.quad 0x0000000000000000
 	.quad 0x00CF9A000000FFFF

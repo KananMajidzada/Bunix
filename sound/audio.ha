@@ -1,28 +1,9 @@
 use architecture;
 use sched;
 
-// Audio as a file.
-//
-// /dev/audio is the machine's speaker to a program: writing PCM to it
-// plays the PCM. /dev/audioctl says and sets the format, and /proc/audio
-// says what card was found. Any program that can write a file can make a
-// sound, with no library and no system call of its own, which is the
-// point: a game that draws to /dev/fb reads keys from /dev/kbd and already
-// writes its frames to a file now writes its samples to one too.
-//
-// The samples are queued in a ring and handed to the card a block at a
-// time. A write blocks only while the ring is full, so a program that
-// makes a small sound every frame is not held up by the length of the
-// sound. The block that finishes raises the card's interrupt; the handler
-// starts the next one, and that is what keeps the sound going between the
-// program's writes.
-//
-// The card's DMA engine can only reach the first 16 MiB of memory. The
-// kernel is linked at 64 MiB, so the buffer is not in the kernel's own
-// image: it is the conventional 1 MiB page, which mem::init has already
-// reserved along with the rest of the space below the kernel. Nothing else
-// asks for it, and it is 64 KiB aligned so a block can never straddle a
-// boundary the old DMA controller cannot cross.
+// /dev/audio plays PCM; /dev/audioctl sets the format; /proc/audio reports the card.
+// A finished DMA block raises the IRQ that starts the next one.
+// DMA reaches only the first 16 MiB; the 1 MiB buffer is 64 KiB aligned.
 
 def FIFO_SZ: size = 32768;
 def CHUNK: size = 16384;
@@ -39,16 +20,13 @@ let fcount: size = 0;
 let rate: u32 = DEFAULT_RATE;
 let channels: u8 = DEFAULT_CHANNELS;
 let bits: u8 = DEFAULT_BITS;
-// System volume, in percent. It applies to every program and survives a
-// format change: it is a setting of the machine, not of one tune.
+// Machine-wide volume; survives a format change.
 let volume: u8 = 100;
 
 let active: bool = false;
 let owner: size = sched::NOID;
 let blocks: u64 = 0;
 let irqs: u64 = 0;
-// How often a writer had to wait for the card. It is useful when a game feels
-// slow: a writer that never waits is not the reason the frame rate dropped.
 let stalls: u64 = 0;
 
 export fn audio_present() bool = present();
@@ -77,9 +55,7 @@ fn fifo_put(data: []u8, n: size) void = {
 	fcount += n;
 };
 
-// The machine's volume, applied to the copy that goes to the card. The
-// ring keeps the original samples, so changing the volume takes effect on
-// the next block without touching what is already queued.
+// Volume is applied to the DMA copy; the ring keeps original samples.
 fn apply_volume(n: size) void = {
 	if (volume == 100) {
 		return;
@@ -104,14 +80,9 @@ fn apply_volume(n: size) void = {
 	};
 };
 
-// Moves the oldest n bytes of the ring into the card's buffer. They are
-// consumed either way; the card reads the buffer without the kernel's
-// help, so nothing may touch it until the interrupt says the block is
-// over.
+// Card reads the buffer without the kernel; leave it alone until the IRQ.
 fn fifo_take(n: size) void = {
-	// The ring wraps at most once. Moving a whole block with the machine's
-	// copy keeps the interrupt short: this runs every time the card finishes
-	// a block, while the rest of the machine is waiting.
+	// Runs in the IRQ handler; keep it short.
 	let first = n;
 	if (first > FIFO_SZ - fhead) {
 		first = FIFO_SZ - fhead;
@@ -152,9 +123,7 @@ export fn audio_init() void = {
 	bits = DEFAULT_BITS;
 };
 
-// The card's interrupt: the block just ended, so the next one can start.
-// The handler runs with interrupts already off, which is what the ring
-// wants.
+// Block done: start the next one. Interrupts are already off here.
 export fn audio_irq(vec: u64) void = {
 	if (!present()) {
 		return;
@@ -182,8 +151,7 @@ export fn audio_stop() void = {
 	owner = sched::NOID;
 };
 
-// A process that leaves has no sound to finish: its samples were written
-// for this moment, and playing them in an empty desktop is only noise.
+// A leaving owner's queued sound is dropped.
 export fn audio_release(id: size) void = {
 	if (owner == id) {
 		audio_stop();
@@ -217,29 +185,20 @@ export fn audio_write(data: []u8, off: u64) size = {
 			stalled = 0;
 			continue;
 		};
-		// The ring is full and the card is the only one that can empty
-		// it. Let the clock run so the interrupt can arrive and so the
-		// machine can do something else while this program waits. A
-		// pause instruction would only spin: it is a hint to the
-		// processor, not a wait. Watching the clock is what the speaker
-		// does for a note, and it lets the scheduler take this thread
-		// away between ticks.
+		// Wait on the clock, not pause: the IRQ needs interrupts on.
 		architecture::sti();
 		const until = architecture::millis() + 1;
 		for (architecture::millis() < until) void;
 		stalls += 1;
 		stalled += 1;
 		if (stalled > 1000) {
-			// Ten seconds without the card coming back. Keeping the
-			// caller here forever would hang it for a fault on
-			// hardware it cannot see.
+			// Give up after ten seconds of no card response.
 			return sent;
 		};
 	};
 	return sent;
 };
 
-// A number written into buf, in decimal, at most room bytes of it.
 fn put_num(buf: []u8, room: size, v: u64) size = {
 	let tmp: [20]u8 = [0...];
 	let k = len(tmp);
@@ -272,7 +231,6 @@ fn put_str(buf: []u8, room: size, s: str) size = {
 	return out;
 };
 
-// /dev/audioctl reads back the format the card is set to.
 export fn audioctl_read(buf: []u8, off: u64, n: size) size = {
 	_ = off;
 	if (!present() || len(buf) == 0) {
@@ -329,8 +287,6 @@ fn number(s: []u8, at: *size, v: *u64) bool = {
 	return true;
 };
 
-// A word at the start of a control line, after any space. The position is
-// left just past it, so a number may be read next.
 fn match_word(s: []u8, at: *size, word: []u8) bool = {
 	let i = *at;
 	for (i < len(s) && (s[i] == (' ': u8) || s[i] == ('\n': u8)
@@ -355,9 +311,7 @@ fn is_stop(s: []u8) bool = {
 	return match_word(s, &i, word[..]);
 };
 
-// /dev/audioctl takes "rate channels bits", or "stop". A format change
-// stops the card first, so a block in the old format is not heard as the
-// new one.
+// Format change stops the card first, dropping any old-format block.
 export fn audioctl_write(data: []u8, off: u64) size = {
 	_ = off;
 	if (!present()) {
@@ -367,9 +321,7 @@ export fn audioctl_write(data: []u8, off: u64) size = {
 		audio_stop();
 		return len(data);
 	};
-	// "volume N" sets the machine's volume, from zero to a hundred. It
-	// does not stop the card: a tune playing at the old level simply
-	// continues at the new one from the next block on.
+	// Volume does not stop the card; the next block uses the new level.
 	const word: [6]u8 = ['v', 'o', 'l', 'u', 'm', 'e'];
 	let vi = 0z;
 	let v = 0u64;
@@ -397,7 +349,6 @@ export fn audioctl_write(data: []u8, off: u64) size = {
 	return len(data);
 };
 
-// /proc/audio: what the machine has, in words a person can read.
 export fn audio_status(buf: []u8) size = {
 	if (!present()) {
 		return put_str(buf, len(buf), "none\n");

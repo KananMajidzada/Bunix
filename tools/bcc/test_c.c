@@ -1,6 +1,4 @@
-// Exercises the C runtime: formatted output, allocation, and file I/O.
-// Anything that prints WRONG: is a runtime bug, so the strings are checked
-// against what is expected rather than just being printed.
+// C runtime checks: printf, allocation, file I/O.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,7 +32,6 @@ int main(int argc, char **argv) {
         printf("argv[%d]=%s\n", i, argv[i]);
     }
 
-    // printf conversion coverage
     printf("d=%d neg=%d u=%u hex=%x HEX=%X oct=%o c=%c s=%s p=%p pct=%%\n",
            42, -7, 4294967295u, 255, 255, 017, 'Z', "str", (void *)0x1234);
     printf("wide: [%5d] [%-5d] [%05d] [%5s] [%-5s]\n",
@@ -43,7 +40,6 @@ int main(int argc, char **argv) {
            1234567890123L, 18446744073709551615UL, 4096UL,
            (size_t)7, (ssize_t)-5);
 
-    // string functions
     printf("-- strings\n");
     char buf[64];
     strcpy(buf, "hello");
@@ -56,7 +52,6 @@ int main(int argc, char **argv) {
     checkstr("strstr", strstr(buf, "lo w"), "lo world");
     printf("-- strings done\n");
 
-    // malloc and free
     for (int round = 0; round < 64; round++) {
         printf("-- malloc round %d\n", round);
         char *p = malloc(1024 + round);
@@ -87,7 +82,6 @@ int main(int argc, char **argv) {
     free(r);
     printf("-- realloc done\n");
 
-    // file round trip
     const char *path = "/tmp/c_test.txt";
     printf("-- unlink\n");
     unlink(path);
@@ -116,7 +110,6 @@ int main(int argc, char **argv) {
         fgets(line, sizeof(line), f);
         checkstr("read l2", line, "line two\n");
 
-        // seek back and read again
         printf("-- fseek\n");
         fseek(f, 0, SEEK_SET);
         printf("-- fread\n");
@@ -135,7 +128,6 @@ int main(int argc, char **argv) {
     }
     printf("-- file section done\n");
 
-    // directory listing
     DIR *d = opendir("/");
     if (!d) { printf("WRONG: opendir(/) failed\n"); fails++; }
     else {
@@ -151,11 +143,9 @@ int main(int argc, char **argv) {
         closedir(d);
     }
 
-    // time
     time_t now = time(NULL);
     check("time nonzero", now > 0, 1);
 
-    // raw descriptors
     int fd = open("/tmp/c_test.txt", O_RDONLY);
     check("open raw", fd >= 0, 1);
     char rb[16];

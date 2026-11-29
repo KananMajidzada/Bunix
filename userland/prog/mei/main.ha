@@ -1,21 +1,5 @@
-// mei - a small full-screen editor for Bunix.
-//
-// The console passes bytes and escape sequences through unchanged, so mei
-// draws the file itself on the serial terminal. It uses the CSI keys the
-// kernel forwards.
-//
-// The whole file is held in memory. Saving writes it through a temporary file,
-// reads it back, then replaces the original; a file too large to hold opens
-// read-only.
-//
-// Keys:
-//   arrows, Home/End/PgUp/PgDn  move        Ctrl-S  save
-//   Backspace, Delete           delete      Ctrl-X  save and quit
-//   Enter                       split line  Ctrl-Q  quit
-//   Tab                         spaces      Ctrl-K  delete line
-//   Escape                      clear message
-//
-// Usage: mei <file>
+// mei - small terminal editor.
+// Whole file in memory. Save is tmp+readback+replace; too-large files open read-only.
 
 use lib;
 use rt;
@@ -26,7 +10,6 @@ def MAXCOLS: size = 200;
 def MAXFILE: size = MAXLINES * (MAXCOLS + 1) + 1;
 def TABSTOP: size = 4;
 
-// Cursor keys get codes outside the typed range so A-F stay letters.
 def KEY_UP: u8 = 0xE1;
 def KEY_DOWN: u8 = 0xE2;
 def KEY_RIGHT: u8 = 0xE3;
@@ -37,15 +20,12 @@ def KEY_INS: u8 = 0xE7;
 def KEY_CTRL_HOME: u8 = 0xF3;
 def KEY_CTRL_END: u8 = 0xF4;
 
-// The window is fitted to the console at startup. One row is kept for the
-// message line, and the gutter is five columns wide.
 let ROWS: size = 20;
 let SCRCOLS: size = 78;
 
 let lines: [MAXLINES][MAXCOLS]u8 = [[0...]...];
 let llens: [MAXLINES]size = [0...];
 let nlines: size = 1;
-// Buffers for the write, the readback check, and the old file.
 let outbuf: [MAXFILE]u8 = [0...];
 let checkbuf: [MAXFILE]u8 = [0...];
 let origbuf: [MAXFILE]u8 = [0...];
@@ -62,13 +42,10 @@ let msgbuf: [120]u8 = [0...];
 let msglen: size = 0;
 let msgset = false;
 
-// Cursor line and column. leftcol scrolls wide lines; wantcol is kept by
-// vertical moves.
 let curline: size = 0;
 let curcol: size = 0;
 let leftcol: size = 0;
 let wantcol: size = ~0z;
-// Which row of the screen the top of the window is showing.
 let top: size = 0;
 
 fn path() str = {
@@ -88,8 +65,6 @@ fn say(s: str) void = {
 	msgset = true;
 };
 
-// say replaces the whole message, so building one out of more than one piece
-// needs this to keep what has already been written.
 fn add(s: str) void = {
 	const b = *(&s: *[]u8);
 	for (let i = 0z; i < len(b) && msglen < len(msgbuf); i += 1) {
@@ -104,13 +79,11 @@ fn saynum(prefix: str, v: size) void = {
 	append_num(msgbuf[..], &msglen, v);
 };
 
-// Escape sequences. These go to the terminal as ordinary bytes.
 fn esc(s: str) void = {
 	rt::write(*(&s: *[]u8));
 };
 
 fn at(row: size, col: size) void = {
-	// CSI <row> ; <col> H, counting from one.
 	let buf: [16]u8 = [0...];
 	buf[0] = 0x1B;
 	buf[1] = 0x5B;
@@ -124,7 +97,6 @@ fn at(row: size, col: size) void = {
 	rt::write(buf[..i]);
 };
 
-// Writes a number in decimal at the end of buf, moving the write position on.
 fn put_num(buf: []u8, at: *size, v: size) void = {
 	let tmp: [20]u8 = [0...];
 	let k = len(tmp);
@@ -139,9 +111,6 @@ fn put_num(buf: []u8, at: *size, v: size) void = {
 			n /= 10;
 		};
 	};
-	// The digits were filled in from the end, so the number runs from k up to
-	// the end of tmp. Each is written where the position points, then the
-	// position moves on.
 	for (let j = k; j < len(tmp) && *at < len(buf); j += 1) {
 		buf[*at] = tmp[j];
 		*at = *at + 1;
@@ -156,7 +125,6 @@ fn clr_line() void = {
 	esc("\x1b[K");
 };
 
-// One input byte, or 0 when nothing has arrived.
 fn getch() u8 = {
 	for (true) {
 		const c = rt::readchr();
@@ -228,7 +196,6 @@ fn load() void = {
 	if (nlines == 0) {
 		add_line(outbuf[..0]);
 	};
-	// A file that ends in a newline has no extra empty line after it.
 	if (ends_nl && nlines > 1) {
 		nlines -= 1;
 	};
@@ -283,7 +250,6 @@ fn serialize() size = {
 			outbuf[n] = lines[i][j];
 			n += 1;
 		};
-		// Keep the file's original ending, with or without a final newline.
 		if (i + 1 < nlines || ends_nl) {
 			outbuf[n] = '\n';
 			n += 1;
@@ -292,7 +258,6 @@ fn serialize() size = {
 	return n;
 };
 
-// Write a whole file and read it back before calling the write good.
 fn write_verified(dest: str, data: []u8) bool = {
 	if (rt::writefile(dest, data) != len(data)) {
 		return false;
@@ -309,8 +274,6 @@ fn restore_original() void = {
 	};
 };
 
-// Save through a temporary file. If either write fails verification, put the
-// original bytes back.
 fn save() bool = {
 	if (readonly) {
 		say("mei: file is read-only");
@@ -338,12 +301,10 @@ fn save() bool = {
 	dirty = false;
 	quit_armed = false;
 	saynum("mei: wrote ", n);
-	// Appended rather than said, so the count written above is kept.
 	add(" bytes");
 	return true;
 };
 
-// The line number, right aligned in the gutter, followed by a space.
 fn gutter_of(li: size) void = {
 	let num = li + 1;
 	let digits = 1;
@@ -361,28 +322,22 @@ fn gutter_of(li: size) void = {
 		i += 1;
 	};
 	append_num(buf[..], &i, num);
-	// A tilde after the number, the way nano and vim mark where a row stops.
 	buf[i] = ('~': u8);
 	i += 1;
 	rt::write(buf[..i]);
 };
 
-// Rows past the end of the file get a bare tilde, so the end of the text is
-// visible rather than having to be counted.
 fn gutter_past_end() void = {
 	const s: str = "    ~";
 	rt::write(*(&s: *[]u8));
 };
 
-// Rows that need drawing again, kept narrow so a keystroke does not wipe
-// the whole screen.
 let dlo: size = 0;
 let dhi: size = 0;
 let drew_top: size = 0;
 let drew_rows: size = 0;
 let drew_all = false;
 
-// Marks a row as needing to be drawn again.
 fn touch(r: size) void = {
 	if (r >= ROWS) {
 		return;
@@ -400,18 +355,15 @@ fn touch(r: size) void = {
 	};
 };
 
-// Marks every row as needing to be drawn again.
 fn touch_all() void = {
 	dlo = 0;
 	dhi = ROWS - 1;
 };
 
-// One screen row: the gutter, the text, and the rest of the line cleared.
 fn draw_row(r: size) void = {
 	const li = top + r;
 	at(r, 0);
 	if (li < nlines) {
-		// The last row is the message line, so it gets a blank gutter.
 		if (r + 1 < ROWS) {
 			gutter_of(li);
 		} else {
@@ -424,7 +376,6 @@ fn draw_row(r: size) void = {
 		let off = leftcol;
 		let avail = SCRCOLS;
 		if (off > 0) {
-			// There is text to the left of the window.
 			rt::write(*(&lt: *[]u8));
 			off += 1;
 			if (avail > 0) {
@@ -449,14 +400,12 @@ fn draw_row(r: size) void = {
 			rt::write(*(&gt: *[]u8));
 		};
 	} else if (r + 1 < ROWS) {
-		// Past the end of the file: show where it stopped.
 		gutter_past_end();
 	};
 	clr_line();
 };
 
 fn draw() void = {
-	// A change of size or a first paint means everything on screen is wrong.
 	if (drew_all || top != drew_top || ROWS != drew_rows) {
 		clear();
 		touch_all();
@@ -469,7 +418,6 @@ fn draw() void = {
 	};
 	dlo = ROWS;
 	dhi = 0;
-	// The bottom row is the status line, unless a message is showing.
 	at(ROWS, 0);
 	if (msgset) {
 		rt::write(msgbuf[..msglen]);
@@ -497,7 +445,6 @@ fn draw() void = {
 		rt::write(info[..i]);
 		clr_line();
 	};
-	// Put the cursor where the text is, inside the visible part of the line.
 	let scol = curcol - leftcol;
 	if (scol >= SCRCOLS) {
 		scol = if (SCRCOLS > 0) SCRCOLS - 1 else 0;
@@ -509,17 +456,13 @@ fn gutter() size = {
 	return 5;
 };
 
-// Fit the window to the console the kernel reports, so the editor covers the
-// whole screen instead of assuming one.
 fn fit_screen() void = {
 	const r = rt::screen_rows();
 	const w = rt::screen_cols();
 	if (r > 4) {
-		// One row for the message line.
 		ROWS = r: size - 1;
 	};
 	if (w > 12) {
-		// Whatever the gutter does not use is left for the text itself.
 		SCRCOLS = w: size - gutter();
 	};
 	if (ROWS > MAXLINES) {
@@ -527,13 +470,9 @@ fn fit_screen() void = {
 	};
 };
 
-// The size the current layout was worked out for.
 let fit_rows: size = 0;
 let fit_cols: size = 0;
 
-// The screen can change size while the editor is open, so the layout is worked
-// out again on the way round the loop. The common case costs one comparison,
-// because the size only has to be read again once it really moves.
 fn refit() void = {
 	const r = rt::screen_rows(): size;
 	const w = rt::screen_cols(): size;
@@ -543,8 +482,6 @@ fn refit() void = {
 	fit_rows = r;
 	fit_cols = w;
 	fit_screen();
-	// A shorter window may not show the cursor any more, and a narrower one
-	// leaves less text on each row.
 	clamp_cursor();
 	scroll_to_cursor();
 };
@@ -584,7 +521,6 @@ fn scroll_to_cursor() void = {
 	if (curline >= top + ROWS - 1) {
 		top = curline - (ROWS - 2);
 	};
-	// Long lines scroll sideways too, so the cursor stays on the screen.
 	if (curcol < leftcol) {
 		leftcol = curcol;
 	};
@@ -594,7 +530,6 @@ fn scroll_to_cursor() void = {
 	touch_all();
 };
 
-// Insert a character at the cursor.
 fn insert_char(c: u8) void = {
 	const ln = curline;
 	if (llens[ln] >= MAXCOLS) {
@@ -641,7 +576,6 @@ fn delete_forward() void = {
 	touch(curline);
 };
 
-// Enter: break the line here.
 fn split_line() void = {
 	const ln = curline;
 	if (nlines >= MAXLINES) {
@@ -653,7 +587,6 @@ fn split_line() void = {
 		move_line(j, j - 1);
 		j -= 1;
 	};
-	// The tail after the cursor becomes the new line.
 	const tail = llens[ln] - curcol;
 	llens[ln + 1] = tail;
 	for (let i = 0z; i < tail; i += 1) {
@@ -683,7 +616,6 @@ fn join_prev() void = {
 		lines[prev][at + i] = lines[ln][i];
 	};
 	llens[prev] += llens[ln];
-	// Drop the line we merged in.
 	let j = prev;
 	for (j + 1 < nlines) {
 		move_line(j, j + 1);
@@ -733,7 +665,6 @@ fn insert_newline_before() void = {
 	touch(curline);
 };
 
-// One more key byte, with a short timeout so a lone Escape does not hang.
 fn nextbyte(wait: u64) u8 = {
 	const deadline = rt::millis() + wait;
 	for (true) {
@@ -776,8 +707,6 @@ fn param_num(s: []u8, nth: size) size = {
 	return v;
 };
 
-// Read a key, collecting CSI and SS3 sequences. Unknown sequences become Escape
-// and are not typed as text.
 fn key() u8 = {
 	const c = getch();
 	if (c != 0x1B) {
@@ -850,7 +779,6 @@ fn key() u8 = {
 };
 
 fn quit_check() bool = {
-	// First Ctrl-Q with unsaved changes warns; the second leaves.
 	if (!dirty) {
 		return true;
 	};
@@ -881,8 +809,6 @@ export @symbol("main") fn main() void = {
 	refit();
 	load();
 
-	// An initial message, replaced by the status line once anything happens.
-	// A load warning stays until the first key.
 	if (!readonly) {
 		if (nlines == 1 && llens[0] == 0) {
 			say("mei: new file. type to write, ^S save, ^Q quit");
@@ -972,7 +898,6 @@ export @symbol("main") fn main() void = {
 		scroll_to_cursor();
 	};
 
-	// Clear the editor's screen so the shell's prompt starts at the top.
 	clear();
 	rt::print("mei: left ");
 	rt::println(path());

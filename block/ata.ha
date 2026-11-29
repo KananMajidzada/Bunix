@@ -1,6 +1,5 @@
 use architecture;
 
-// Primary IDE controller in PIO mode on the conventional ports.
 
 def DATA: u16 = 0x1F0;
 def SECT: u16 = 0x1F2;
@@ -12,9 +11,7 @@ def CMDS: u16 = 0x1F7;
 def STAT: u16 = 0x1F7;
 
 def BSY: u8 = 0x80;
-// ATA status bit 3 is data ready. Bit 6 is RDY, which stays set long before a
-// command has put data in the buffer; waiting on it lets a real drive be read
-// too early.
+// Wait on DRQ (bit 3), not RDY (bit 6): RDY is set before data is available.
 def DRQ: u8 = 0x08;
 def ERR: u8 = 0x01;
 def DF: u8 = 0x20;
@@ -26,12 +23,10 @@ let ident: [512]u8 = [0...];
 let modelbuf: [40]u8 = [0...];
 let modellen: size = 0;
 let removable = false;
-// 0: no table, 1: MBR, 2: GPT.
 let table: u8 = 0;
 
 @init fn init() void = {
-	// The machine checks the permission for input and output against the
-	// task state segment, and there is none until it is set up.
+	// I/O permission comes from the TSS.
 	architecture::tss_init();
 	architecture::outb(DRVS, 0xA0);
 	architecture::io_wait();
@@ -150,8 +145,7 @@ fn select(sec: u64, cmd: u8) bool = {
 	architecture::outb(LBA1, (sec >> 8): u8);
 	architecture::outb(LBA2, (sec >> 16): u8);
 	architecture::outb(CMDS, cmd);
-	// The drive needs 400 ns after the select and after the command before
-	// its status can be trusted.
+	// 400 ns after select and after command before reading status.
 	architecture::io_wait();
 	return true;
 };

@@ -16,7 +16,6 @@ export @symbol("rt.abort") fn _abort(
 	halt();
 };
 
-// Indexed by the compiler's fixed list of runtime conditions.
 const reasons: [_]str = [
 	"slice or array access out of bounds",
 	"type assertion failed",

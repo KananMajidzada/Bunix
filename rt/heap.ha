@@ -1,13 +1,12 @@
 use mem;
 
-// The slice header handed to ensure and unensure.
 export type slice = struct {
 	data: nullable *opaque,
 	length: size,
 	capacity: size,
 };
 
-// Every block begins with this header. Once free, next links it to the list.
+// Block header; next links free blocks.
 type block = struct {
 	sz: size,
 	next: uintptr,
@@ -25,7 +24,6 @@ fn alignup(n: size) size = {
 	return (n + (ALIGN - 1)) & ~(ALIGN - 1);
 };
 
-// Takes a fresh run of frames and makes it the current bump region.
 fn grow(min: uintptr) bool = {
 	let want = min;
 	if (want < CHUNK) {
@@ -47,7 +45,6 @@ export fn malloc(n: size) nullable *opaque = {
 		need = ALIGN;
 	};
 
-	// First fit in the free list.
 	let prev: uintptr = 0;
 	let p = free_head;
 	for (p != 0) {
@@ -65,7 +62,6 @@ export fn malloc(n: size) nullable *opaque = {
 		p = b.next;
 	};
 
-	// Otherwise bump.
 	const total = (need + size(block)): uintptr;
 	if (cur == 0 || cur + total > end) {
 		if (!grow(total)) {
@@ -89,7 +85,6 @@ export @symbol("rt.free") fn free_(p: nullable *opaque) void = {
 	free_head = addr;
 };
 
-// Grows or shrinks an allocation in place when it fits.
 fn realloc(p: nullable *opaque, n: size) nullable *opaque = {
 	const op = match (p) {
 	case null =>

@@ -35,7 +35,6 @@ static int cmpint(const void *a, const void *b) {
 int main(void) {
     char b[64];
 
-    /* strtol family */
     want("strtol", (sprintf(b, "%ld", strtol("  -42abc", NULL, 10)), b), "-42");
     want("strtol16", (sprintf(b, "%ld", strtol("0x1f", NULL, 0)), b), "31");
     want("strtol8", (sprintf(b, "%ld", strtol("0755", NULL, 0)), b), "493");
@@ -44,7 +43,6 @@ int main(void) {
     want("strtoull", (sprintf(b, "%llu", strtoull("18446744073709551615", NULL, 10)), b), "18446744073709551615");
     want("atoi", (sprintf(b, "%d", atoi("123")), b), "123");
 
-    /* strtod is what a compiler leans on hardest */
     near("strtod 1.5", strtod("1.5", NULL), 1.5, 0);
     near("strtod pi", strtod("3.14159265358979", NULL), 3.14159265358979, 1e-14);
     near("strtod neg", strtod("-2.5e3", NULL), -2500.0, 0);
@@ -53,7 +51,6 @@ int main(void) {
     { char *e; strtod("12.5abc", &e); wanth("strtod end", (long)(*e == 'a'), 1); }
     want("strtof", (sprintf(b, "%.2f", (double)strtof("2.5", NULL)), b), "2.50");
 
-    /* math */
     near("sqrt", sqrt(2.0), 1.4142135623730951, 1e-15);
     near("sqrt 1e8", sqrt(1e8), 10000.0, 1e-9);
     near("fabs", fabs(-3.5), 3.5, 0);
@@ -74,7 +71,6 @@ int main(void) {
     near("ldexp -3", ldexp(8.0, -3), 1.0, 0);
     { double ip; double fr = modf(3.75, &ip); near("modf ip", ip, 3.0, 0); near("modf fr", fr, 0.75, 1e-14); }
 
-    /* setjmp / longjmp */
     jumped = 0;
     if (setjmp(jb) == 0) thrower();
     wanth("longjmp ran", jumped, 1);
@@ -88,7 +84,6 @@ int main(void) {
       want("sscanf s", s, "hello"); wanth("sscanf d", n, 42); }
     { double v; sscanf("3.5", "%lf", &v); near("sscanf f", v, 3.5, 0); }
 
-    /* qsort and bsearch */
     { int a[9] = {5, 3, 9, 1, 7, 2, 8, 6, 4};
       qsort(a, 9, sizeof(int), cmpint);
       want("qsort", (sprintf(b, "%d%d%d%d%d%d%d%d%d", a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8]), b), "123456789");
@@ -96,7 +91,6 @@ int main(void) {
       int *f = bsearch(&key, a, 9, sizeof(int), cmpint);
       wanth("bsearch", f ? *f : -1, 7); }
 
-    /* errno */
     errno = 0;
     wanth("errno clear", errno, 0);
 

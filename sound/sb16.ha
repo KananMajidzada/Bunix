@@ -1,18 +1,8 @@
 use architecture;
 
-// A Sound Blaster 16: the card that gives the machine more than one pitch
-// at a time. It plays 8-bit and 16-bit PCM from a buffer the ISA DMA
-// controller copies to it, one block at a time. A block finishing raises
-// the card's interrupt, which is when audio.ha hands it the next one.
-//
-// The card is found by resetting its DSP and asking for the version. The
-// interrupt, DMA channel and mixer settings are read back from the card
-// rather than assumed, so a machine that was given another line still
-// works. Only the conventional base addresses are tried; a card far from
-// them is not found, and the machine is simply quiet.
-//
-// The DMA buffer must sit in the first 16 MiB, because that is all the ISA
-// DMA controller can reach. audio.ha owns that buffer.
+// SB16: 8- or 16-bit PCM through ISA DMA, one block at a time, IRQ on completion.
+// IRQ and DMA channels are read from the card, not assumed.
+// The DMA buffer must be in the first 16 MiB; audio.ha owns it.
 
 def RESET: u16 = 0x06;
 def MIX_ADDR: u16 = 0x04;
@@ -48,7 +38,6 @@ fn wait_write() bool = {
 	return false;
 };
 
-// A command or a parameter, once the DSP says it can take one.
 fn wr(v: u8) bool = {
 	if (!wait_write()) {
 		return false;
@@ -94,9 +83,7 @@ fn reset() bool = {
 	return false;
 };
 
-// The two half-bytes of the version. The first byte the card gives back is
-// the high one: the DSP hands its output over in the reverse of the order
-// it queued it.
+// DSP returns the high version byte first.
 fn read_version() u16 = {
 	if (!wr(0xE1)) {
 		return 0;
@@ -124,10 +111,7 @@ fn irq_of(magic: u8) u8 = {
 	};
 };
 
-// Mixer register 0x81 names the DMA channels by bit number: bit 0 is
-// channel 0, bit 1 is channel 1, bit 3 is channel 3, and bits 5, 6 and 7
-// are the 16-bit channels 5, 6 and 7. Bit 2 and bit 4 are reserved. The
-// bits are not packed from zero, so a shift would name the wrong wire.
+// Mixer 0x81 bits name channels by number (0,1,3 / 5,6,7); not packed.
 fn channel_of(mask: u8, high: bool) u8 = {
 	if (high) {
 		if ((mask & 0x20) != 0) {
@@ -159,8 +143,7 @@ fn probe(b: u16) bool = {
 		return false;
 	};
 	version = read_version();
-	// The mixer is readable only on a card that really answered, so the
-	// settings come from it rather than from a guess.
+	// Read the mixer only after a reset proves the card is there.
 	const magic = mix_read(0x80);
 	irqline = irq_of(magic);
 	const mix81 = mix_read(0x81);
@@ -186,8 +169,7 @@ export fn init() bool = {
 	if (!found) {
 		return false;
 	};
-	// Full volume on the mixer: the program that writes samples decides
-	// how loud they are, and a second volume control only makes it quiet.
+	// Mixer stays at full; volume is applied in software.
 	mix_write(0x22, 0xFF);
 	mix_write(0x04, 0xFF);
 	wr(0xD1);
@@ -198,9 +180,7 @@ export fn stop() void = {
 	if (!found) {
 		return;
 	};
-	// Halt either DMA engine that may still be running, then close the
-	// speaker. A single-cycle transfer has already stopped by itself,
-	// but a program may stop a tune in the middle.
+	// Halt DMA and close the speaker; a program may stop mid-block.
 	_ = wr(0xD0);
 	_ = wr(0xD5);
 	_ = wr(0xD3);
@@ -212,7 +192,7 @@ export fn ack() void = {
 	if (!found) {
 		return;
 	};
-	// Reading either interrupt acknowledge port also clears that IRQ.
+	// Reading either ACK port clears the IRQ.
 	_ = architecture::inb(base + READ_STATUS);
 	_ = architecture::inb(base + IRQ16_ACK);
 };
@@ -235,8 +215,7 @@ fn dma_flip(ch: u8) void = {
 	};
 };
 
-// Single transfer, address incrementing, memory read: the direction that
-// copies the buffer to the card.
+// Mode 0x48: single transfer, memory to device, address incrementing.
 fn dma_mode(ch: u8) void = {
 	if (ch < 4) {
 		architecture::outb(0x0B, 0x48 + ch);
@@ -308,9 +287,7 @@ fn program_dma(ch: u8, addr: uintptr, bytes: size, wide: bool) void = {
 	dma_mask(ch, true);
 	dma_flip(ch);
 	dma_mode(ch);
-	// The 16-bit controller counts words, not bytes, and its address
-	// register holds the address with the low bit shifted away. The page
-	// register still names the 64 KiB page the bytes live in.
+	// 16-bit DMA counts words and shifts the address; the page stays in bytes.
 	let a = addr;
 	let n = bytes;
 	if (wide) {
@@ -329,10 +306,7 @@ fn program_dma(ch: u8, addr: uintptr, bytes: size, wide: bool) void = {
 	dma_mask(ch, false);
 };
 
-// Plays bytes of PCM from addr. The format is signed 16-bit when bits is
-// 16, unsigned 8-bit otherwise, with one or two channels. The call returns
-// as soon as the card has been told to start; audio.ha waits for the
-// interrupt that says the block is over.
+// Returns once started; the IRQ signals the end of the block.
 export fn play(addr: uintptr, bytes: size, rate: u32, channels: u8, bits: u8) bool = {
 	if (!found || bytes == 0) {
 		return false;
@@ -364,14 +338,11 @@ export fn play(addr: uintptr, bytes: size, rate: u32, channels: u8, bits: u8) bo
 	if (!wr(((r >> 8) & 0xFF): u8) || !wr((r & 0xFF): u8)) {
 		return false;
 	};
-	// Speaker on before the transfer: a card that was left muted by a
-	// previous block would otherwise play it silently.
+	// Speaker on before transfer; a muted card would play nothing.
 	if (!wr(0xD1)) {
 		return false;
 	};
-	// The type byte: bit 5 stereo, bit 4 signed. All 16-bit samples are
-	// signed and all 8-bit samples are unsigned, which is the format the
-	// rest of the system writes.
+	// Type byte: bit 5 stereo, bit 4 signed (16-bit only).
 	let kind = 0u8;
 	if (wide) {
 		kind |= 0x10;

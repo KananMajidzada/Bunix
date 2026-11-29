@@ -1,4 +1,3 @@
-// Port environment: POSIX-compatible C types and constants
 
 export type size = uintptr;
 export type ssize = int;

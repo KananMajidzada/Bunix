@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""bcc - Bunix C cross-compiler driver.
-
-Runs on the host and produces a static x86-64 image linked at 0x400000, in the
-shape Bunix's loader wants: a flat blob plus a real ELF for reading the entry
-and the image end.
+"""bcc - cross-compile C for Bunix: static ELF at 0x400000 plus a flat blob.
 
 Usage:
     bcc -o out file.c ...      compile and link
@@ -17,9 +13,7 @@ import os
 import subprocess
 import sys
 
-# Bunix has no host libc, no dynamic loader, and no FPU state, so the code has
-# to be freestanding and scalar. Stack protector stays off: the canary lives in
-# %fs, which a Bunix process never sets up.
+# No host libc, no %fs for the stack canary.
 CFLAGS = [
     "-ffreestanding",
     "-nostdlib",
@@ -27,8 +21,7 @@ CFLAGS = [
     "-fno-pie",
     "-fno-stack-protector",
     "-mno-red-zone",
-    # x87 is not usable here: only the SSE registers survive a switch, and a
-    # long double computed through the x87 stack comes back truncated.
+    # Only SSE state survives a switch; x87 results come back truncated.
     "-mfpmath=sse",
     "-mcmodel=small",
     "-fno-asynchronous-unwind-tables",
@@ -38,8 +31,6 @@ CFLAGS = [
 
 LDFLAGS = ["-nostdlib", "-static", "-no-pie"]
 
-# Warnings worth turning on for ported code, minus the ones that only make
-# noise about a freestanding target.
 WARNINGS = [
     "-Wall",
     "-Wextra",
@@ -107,8 +98,7 @@ def main():
     def compile_flags():
         f = list(CFLAGS) + list(WARNINGS) + [f"-I{inc}"]
         if not args.nostdinc:
-            # Host headers are still useful for compiler-provided things like
-            # stdarg.h and stddef.h.
+            # Host headers supply stdarg.h and stddef.h.
             f += ["-isystem", os.path.join(sys.prefix, "include")]
         for d in args.defines:
             f.append(f"-D{d}")
@@ -127,7 +117,6 @@ def main():
         run([cc, "-S", *cf, *args.inputs, "-o", out], args.verbose, "compiling")
         return
 
-    # -c stops after compiling each file.
     if args.c:
         out = args.output or os.path.splitext(os.path.basename(args.inputs[0]))[0] + ".o"
         run([cc, "-c", *cf, *args.inputs, "-o", out], args.verbose, "compiling")
@@ -155,8 +144,7 @@ def main():
         link.append(f"-l{l}")
     run(link, args.verbose, "linking")
 
-    # Bunix wants the raw bytes too: the kernel folds these into its image and
-    # the loader copies them into user memory.
+    # The kernel folds the flat blob in; the loader copies it into user memory.
     run(["objcopy", "-O", "binary", out, out + ".bin"], args.verbose, "objcopy")
 
     if not args.k:

@@ -35,7 +35,6 @@ isr_err   11
 isr_err   12
 isr_err   13
 
-# Page fault: keep the faulting address before the frame is built.
 isr_14:
 	movq %cr2, %rax
 	movq %rax, architecture.cr2_addr(%rip)

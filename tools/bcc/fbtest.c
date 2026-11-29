@@ -1,17 +1,4 @@
-// fbtest - the drawing program's device files, end to end.
-//
-// The screen's size comes from /proc/fb, pixels go either to a shared window
-// surface or to /dev/fb, the clock paces the frames, and key edges arrive from
-// /dev/kbd. A window is asked for through /dev/win like any other drawing
-// program; when the compositor gives a surface the pixels are written straight
-// into it and /dev/flip presents them. Without one the old /dev/fb path is used
-// and the screen is saved first and put back at the end. Anything wrong prints
-// WRONG:, so the serial log tells the whole story without needing the picture.
-//
-// The picture helps anyway: bands of color fill the drawing area, a white bar
-// sweeps a dark band with the milliseconds, and every key edge lights a block
-// along the bottom, green as it goes down and red as it comes up, one column
-// per scancode.
+// fbtest - framebuffer, clock and keys through their device files.
 
 #include <stdint.h>
 #include <stdio.h>
@@ -30,8 +17,7 @@ static void wrong(const char *what) {
     fails++;
 }
 
-// Hands a finished band to whoever is showing the picture. A mapped surface
-// only needs its doorbell rung; the file path writes the bytes that changed.
+// A mapped surface needs a flip; the file path writes only changed bytes.
 static ssize_t show_pixels(size_t off, size_t bytes) {
     if (pixels != 0) {
         bunix_flip(surface);
@@ -66,15 +52,12 @@ int main(void) {
             printf("WRONG: fbtest out of memory\n");
             return 1;
         };
-        // What the screen shows now, to be put back at the end. Reading it
-        // back uses the same file the drawing goes to.
         if (bunix_fb_read(0, saved, bytes) != (ssize_t)bytes) {
             wrong("saving the screen");
         };
     };
     uint32_t *pic = pixels != 0 ? pixels : frame;
 
-    // Frame one: bands of color across the whole drawing area, written whole.
     for (uint32_t y = 0; y < h; y++) {
         uint32_t c = ((y * 255) / h) << 8;
         for (uint32_t x = 0; x < w; x++) {
@@ -85,9 +68,6 @@ int main(void) {
         wrong("writing frame one");
     };
 
-    // The clock: sleep against /proc/millis, then sweep a bar whose position
-    // is read from it. The bar's band is written at an offset, a band of rows
-    // without touching the rest of the picture.
     uint64_t t0 = bunix_millis();
     bunix_sleepms(400);
     uint64_t t1 = bunix_millis();
@@ -97,8 +77,7 @@ int main(void) {
     printf("fbtest: slept %ld ms\n", (long)(t1 - t0));
 
     for (int step = 0; step < 20; step++) {
-        // A shared surface is the whole screen, so a resized window only
-        // changes how much of it this program uses.
+        // A shared surface covers the whole screen; win_dims only resizes our view.
         if (pixels != 0) {
             uint32_t nw = w, nh = h;
             if (bunix_win_dims(&nw, &nh) == 0 && nw != 0 && nh != 0) {
@@ -122,8 +101,6 @@ int main(void) {
         bunix_sleepms(33);
     };
 
-    // Keys: six seconds of them. Each edge lights a block in the strip along
-    // the bottom, one column per scancode, and is echoed to the console.
     const uint32_t strip = h < 48 ? h : 48;
     const uint32_t y0 = h - strip;
     const uint32_t bw = w / 0x80 ? w / 0x80 : 1;
@@ -157,7 +134,7 @@ int main(void) {
     };
     printf("fbtest: %ld key events\n", events);
 
-    // Put the screen back only when this program owned all of it.
+    // Restore only when we owned the whole screen.
     if (saved != 0) {
         if (bunix_fb_write(0, saved, bytes) != (ssize_t)bytes) {
             wrong("restoring the screen");

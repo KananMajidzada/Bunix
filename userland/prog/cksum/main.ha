@@ -1,8 +1,7 @@
 use lib;
 use rt;
 
-// A checksum of a file, and its size. The checksum is a sum of the bytes
-// with a bit of rotation mixed in, so that a change in one byte shows up.
+// File checksum and byte count. Rotating sum.
 export @symbol("main") fn main() void = {
 	const a = rt::arg();
 	const arg = *(&a: *[]u8);

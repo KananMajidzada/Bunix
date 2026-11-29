@@ -43,8 +43,7 @@ export def BELL: u64 = 32;
 export def SESSIONS: u64 = 33;
 export def SAMEFILE: u64 = 34;
 
-// A program cannot stop the machine by accident. The two diagnostic calls
-// need a word in the register as well as the call number.
+// Diagnostic calls need a magic word as well as the call number.
 def PANIC_MAGIC: u64 = 0x42554E49;
 
 type raw = struct {
@@ -66,9 +65,6 @@ fn asstr(ptr: uintptr, n: size) str = {
 	return *(&r: *str);
 };
 
-// The bytes a user called read with, viewed as a slice so the filesystem can
-// fill them in place. This is what keeps a read from being limited to some
-// fixed intermediate buffer.
 fn asbuf(ptr: uintptr, n: size) []u8 = {
 	let r = raw {
 		data = ptr: *[*]u8,
@@ -91,7 +87,6 @@ fn writefile(regs: *architecture::registers) u64 = {
 	return fs::write_file(path, b): u64;
 };
 
-// Adds to the end of a file, making it when it is not there yet.
 fn appendfile(regs: *architecture::registers) u64 = {
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	const data = asstr(regs.rdx: uintptr, regs.rcx: size);
@@ -99,24 +94,18 @@ fn appendfile(regs: *architecture::registers) u64 = {
 	return fs::append_file(path, b): u64;
 };
 
-// The output of a process goes to the file it was sent to, when it has one,
-// and to the screen otherwise. The file is named by the path and the length
-// of it, the mode says whether the file is emptied first or added to, and
-// the file is made when it is not there yet.
+// mode 1 truncates the file; other nonzero modes append.
 fn redirectpath(regs: *architecture::registers) u64 = {
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	const mode = regs.rdx;
 	const id = sched::current_id();
 	if (len(path) == 0 || mode == 0) {
-		// No file: the output goes back to the screen.
 		let none: [8]u8 = [0...];
 		sched::set_redirect(id, none[..0], 0);
 		return 1;
 	};
 	const p = *(&path: *[]u8);
 	if (mode == 1) {
-		// The file is emptied first, so that what is written to it is
-		// all that is in it.
 		let empty: [8]u8 = [0...];
 		fs::write_file(path, empty[..0]);
 		sched::set_redirect(id, p, 0);
@@ -125,7 +114,6 @@ fn redirectpath(regs: *architecture::registers) u64 = {
 	if (!fs::exists(path)) {
 		fs::create(path, false);
 	};
-	// The output is added to what the file already holds.
 	let st = fs::filestat { length = 0, isdir = false };
 	let place = 0u64;
 	if (fs::stat(path, &st)) {
@@ -135,8 +123,6 @@ fn redirectpath(regs: *architecture::registers) u64 = {
 	return 1;
 };
 
-// The output of a process, which goes to a file when the process has been
-// sent one and to the screen otherwise.
 fn writeout(regs: *architecture::registers) u64 = {
 	const id = sched::current_id();
 	const path = sched::redirect_path(id);
@@ -160,8 +146,7 @@ fn removepath(regs: *architecture::registers) u64 = {
 	return if (fs::remove(path)) 1 else 0;
 };
 
-// Fills *(u64*)rdx with the size and *(u32*)rcx with 1 for a directory or 0 for
-// a file. Returns 1 when the path exists, 0 when it does not.
+// rdx receives the size; rcx receives 1 for a directory, 0 for a file.
 fn statpath(regs: *architecture::registers) u64 = {
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	let st = fs::filestat { length = 0, isdir = false };
@@ -194,7 +179,6 @@ fn spawnpath(regs: *architecture::registers) u64 = {
 	return id;
 };
 
-// Starts a program in the caller's namespace, so it sees the same files.
 fn spawnpath_shared(regs: *architecture::registers) u64 = {
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	const id = loader::run(path): u64;
@@ -202,8 +186,6 @@ fn spawnpath_shared(regs: *architecture::registers) u64 = {
 	return id;
 };
 
-// A program started while the output is going to a file sends its output to
-// the same file, at the end of what is already in it.
 fn inherit_redirect(id: size) void = {
 	if (id == sched::NOID) {
 		return;
@@ -220,14 +202,11 @@ fn inherit_redirect(id: size) void = {
 	sched::set_redirect(id, *(&path: *[]u8), place);
 };
 
-// The processes that are running, one per line: the number of the process
-// and the command it was started with.
 fn pslist(regs: *architecture::registers) u64 = {
 	const n = sched::list(asbuf(regs.rdi: uintptr, regs.rsi: size));
 	return n: u64;
 };
 
-// Stops a process.
 fn killpid(regs: *architecture::registers) u64 = {
 	return if (sched::kill(regs.rdi: size)) 1 else 0;
 };
@@ -241,9 +220,7 @@ fn session_id(v: u64) size = {
 	return v: size;
 };
 
-// Waits for a session's generation to move on from the one the caller saw. If
-// it already moved, the call answers at once. Otherwise the thread parks in
-// the scheduler and only comes back with a bell, a timeout, or a kill.
+// A stale generation returns at once; otherwise park until bell, timeout, kill.
 fn session_wait(regs: *architecture::registers) uintptr = {
 	const ses = session_id(regs.rdi);
 	if (ses >= session::MAXSESSIONS) {
@@ -260,7 +237,6 @@ fn session_wait(regs: *architecture::registers) uintptr = {
 	return sched::tick(regs);
 };
 
-// Rings a session's doorbell with a new tag and wakes its waiters.
 fn session_bell(regs: *architecture::registers) u64 = {
 	const ses = session_id(regs.rdx);
 	if (ses >= session::MAXSESSIONS) {
@@ -281,15 +257,13 @@ fn session_records(regs: *architecture::registers) u64 = {
 	return session::list(asbuf(regs.rdi: uintptr, regs.rsi: size)): u64;
 };
 
-// Reads a file from an offset. The offset is in the fifth register, which
-// is where the fifth argument of a call goes.
+// r8 carries the offset (fifth syscall argument).
 fn readat(regs: *architecture::registers) u64 = {
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	const dest = asbuf(regs.rdx: uintptr, regs.rcx: size);
 	return fs::read_at(path, regs.r8: u64, dest): u64;
 };
 
-// Writes to a file at an offset.
 fn writeat(regs: *architecture::registers) u64 = {
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	const data = asstr(regs.rdx: uintptr, regs.rcx: size);
@@ -297,16 +271,11 @@ fn writeat(regs: *architecture::registers) u64 = {
 	return fs::write_at(path, b, regs.r8: u64): u64;
 };
 
-// Moves the calling process into a directory. A relative path is from where
-// the process already is.
 fn changepath(regs: *architecture::registers) u64 = {
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	return if (fs::chdir(path)) 1 else 0;
 };
 
-// Writes the calling process's directory into a buffer it owns. The path is
-// made here rather than in the caller, since only the kernel knows which node
-// a process is sitting in.
 fn cwdpath(regs: *architecture::registers) u64 = {
 	const p = fs::cwd();
 	const b = *(&p: *[]u8);
@@ -345,9 +314,7 @@ fn handle(regs: *architecture::registers) uintptr = {
 		regs.rax = redirectpath(regs);
 		return regs: uintptr;
 	case READCHR =>
-		// Input was routed when it arrived, so a program that only reads
-		// key edges cannot leave its typing behind for the shell once it
-		// gives up the keyboard.
+		// Input was routed when it arrived; late readers do not steal it.
 		regs.rax = sched::deliver(console::pollch()): u64;
 		return regs: uintptr;
 	case YIELD =>
@@ -371,7 +338,6 @@ fn handle(regs: *architecture::registers) uintptr = {
 		regs.rax = statpath(regs);
 		return regs: uintptr;
 	case SCREEN =>
-		// The console size, so a program can fit itself to the screen.
 		*((regs.rdi: uintptr): *u32) = console::screen_rows(): u32;
 		*((regs.rsi: uintptr): *u32) = console::screen_cols(): u32;
 		regs.rax = 1;
@@ -410,8 +376,7 @@ fn handle(regs: *architecture::registers) uintptr = {
 		return regs: uintptr;
 	case PANIC =>
 		if (regs.rdi == PANIC_MAGIC) {
-			// Cause a real fault, so even a deliberate panic gets a
-			// real register dump rather than a made-up one.
+			// Real fault: the panic screen gets a real register dump.
 			debug::describe("Kernel Panic", "panic requested from the shell");
 			_ = architecture::probe(0x100000000);
 		};
@@ -425,10 +390,6 @@ fn handle(regs: *architecture::registers) uintptr = {
 		regs.rax = 0;
 		return regs: uintptr;
 	case MILLIS =>
-		// The clock is a file for people, but a game asks for it on
-		// every loop. Reading and parsing a number each time cost more
-		// than the frame itself, so programs can ask for the tick count
-		// straight instead.
 		regs.rax = architecture::millis();
 		return regs: uintptr;
 	case SURFACE_NEW =>

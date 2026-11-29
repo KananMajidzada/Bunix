@@ -282,9 +282,7 @@ int unlink(const char *path) {
 // POSIX puts both spellings in circulation.
 int remove(const char *path) { return unlink(path); }
 
-// A rename is a copy and a removal, which is all a filesystem of files can
-// make of it. DOOM writes a savegame to a temporary name and renames it over
-// the real one, so that a crash mid-write cannot leave a half-saved game.
+// Copy+remove rename. Keeps save writes from leaving half-written files on crash.
 int rename(const char *from, const char *to) {
     size_t len = 0, cap = 0;
     uint8_t *buf = slurp(from, 0, &len, &cap);
@@ -316,8 +314,6 @@ int isatty(int fd) {
 int dup(int fd) { return -1; }
 
 char *getcwd(char *buf, size_t n) {
-    // The kernel knows which directory the process is in, since that is a
-    // node in the tree rather than a name it keeps.
     char tmp[512];
     size_t len = bunix_pwd(tmp, sizeof(tmp) - 1);
     if (len == 0) { tmp[0] = '/'; tmp[1] = 0; len = 1; }
@@ -410,8 +406,6 @@ void seekdir(DIR *d, long pos) {
     if (d && pos >= 0 && (size_t)pos <= d->length) d->off = (size_t)pos;
 }
 
-// Time. The kernel counts ticks and publishes them as /proc/uptime, so that
-// decimal string is the only clock there is.
 static uint64_t uptime_ticks(void) {
     char buf[32];
     size_t n = small_read("/proc/uptime", buf, sizeof(buf) - 1);

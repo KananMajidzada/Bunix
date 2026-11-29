@@ -8,9 +8,6 @@ let in_poll = false;
 let serial_only = false;
 let display_started = false;
 
-// The boot command line can ask for a serial console before the machine's
-// video has been probed. The display itself is started later, once the kernel
-// knows whether a framebuffer exists.
 export fn set_serial_only(only: bool) void = {
 	serial_only = only;
 };
@@ -25,24 +22,14 @@ export fn configure(only: bool) void = {
 	};
 };
 
-// A window manager owns the framebuffer once it starts. Until then, and on a
-// disk boot that has no desktop, the text console paints into it directly.
 export fn use_framebuffer(on: bool) void = {
 	if (!serial_only && display_started) {
 		vga_use_framebuffer(on);
 	};
 };
 
-// Everything goes to both screens. The serial port carries the bytes straight
-// through for a terminal to interpret; the compositor draws them in the
-// terminal it owns, interpreting the escape sequences itself.
-//
-// The window manager draws the cell that changed and pushes just that cell, so
-// a letter appears at once. Redrawing the whole frame here instead would mean
-// copying three megabytes for every character, which is why output used to
-// arrive in batches: the frame was only drawn once the program next waited for
-// a key. Repainting is still left to the window manager for the moments when
-// the picture really does change all over, such as a scroll or a resize.
+// Output goes to serial and to the compositor's terminal. The window manager
+// draws changed cells; full repaints stay with it.
 export fn putc(ch: u8) void = {
 	serial_putc(ch);
 	if (serial_only) {
@@ -52,9 +39,6 @@ export fn putc(ch: u8) void = {
 	session::putc(ch, session::target());
 };
 
-// The size of the console, so a program can lay itself out to fit. With the
-// window manager running that is the terminal window a program draws into;
-// without it there is only the text console to measure.
 export fn screen_rows() size = {
 	return vga_rows();
 };
@@ -63,14 +47,11 @@ export fn screen_cols() size = {
 	return vga_cols();
 };
 
-// Draws whatever has been written to the screen since the last frame.
 export fn sync() void = {
-	// The window manager now draws on its own schedule.
 	void;
 };
 
-// Vector 33 is the keyboard. Taking its scancode here, rather than when a
-// program asks for input, is what keeps keystrokes from being lost.
+// IRQ1: take the scancode now; polling later would lose keys.
 export fn irq(vec: u64) void = {
 	if (vec == 33) {
 		keyboard_irq();
@@ -102,15 +83,12 @@ export fn println(s: str) void = {
 
 export fn clear() void = {
 	if (serial_only) {
-		// A terminal understands this; the text console has its own clear.
 		print("\x1B[2J\x1B[H");
 		return;
 	};
 	vga_clear();
 };
 
-// A register dump is only readable in hex, and the decimal form of a fault
-// address says nothing about which address was meant.
 const hexchars: [16]u8 = ['0', '1', '2', '3', '4', '5', '6', '7',
 	'8', '9', 'a', 'b', 'c', 'd', 'e', 'f'];
 
@@ -168,9 +146,7 @@ export fn getch() u8 = {
 	};
 };
 
-// Moves the pointer along with whatever the waiting loop is doing. More than
-// one thread can be waiting for input, so a guard keeps a preempted draw from
-// being interleaved by another one.
+// in_poll keeps two waiting threads from interleaving mouse packets.
 export fn poll_mouse() void = {
 	if (serial_only) {
 		return;
@@ -186,9 +162,7 @@ export fn poll_mouse() void = {
 	const dx = mouse_dx();
 	const dy = mouse_dy();
 	const b = mouse_buttons();
-	// Pointer edges belong to the window manager, which reads them from
-	// /dev/mouse. Every edge is put in that queue now; the manager decides
-	// whether it is a menu click, a drag, or a button for a drawing program.
+	// Queue pointer edges for /dev/mouse.
 	if (dx != 0 || dy != 0 || b != lastbtn) {
 		mouse_note(dx, dy, b);
 		lastbtn = b;
@@ -196,10 +170,7 @@ export fn poll_mouse() void = {
 	in_poll = false;
 };
 
-// Returns one byte for a program that is reading characters, or zero when
-// nothing is waiting. A PS/2 scancode is filed against the thread that owned
-// the keyboard when it arrived; a byte from the serial terminal is filed here,
-// since that is the only moment its owner is known.
+// Serial bytes are filed here; their owner is known only at this moment.
 export fn pollch() u8 = {
 	if (serial_has_data()) {
 		const b = serial_getc();
@@ -215,22 +186,15 @@ export fn pollch() u8 = {
 	return 0;
 };
 
-// The next key edge for a program that draws rather than types: the scancode
-// with KEY_UP when the key was released. Zero when none is waiting. This is
-// what /dev/kbd serves.
 export fn keyev() u64 = {
 	return keyboard_keyev();
 };
 
 @init fn init() void = {
-	// The machine checks the permission for input and output against the
-	// task state segment, and there is none until it is set up.
+	// I/O permission comes from the TSS; set it up before enabling devices.
 	architecture::tss_init();
 	serial_init();
-	// The display and pointer are set up once the boot command line has been
-	// read in main. A headless bring-up must not touch either of them.
-	// The keyboard is brought up in main, after the IDT and the PIC know
-	// where IRQ1 goes. Enabling it here would raise interrupts into a table
-	// that has not been installed yet.
+	// Display and pointer are set up in main after reading the command line.
+	// IRQ1 needs the IDT and PIC ready first.
 	rt::con_write = &write;
 };

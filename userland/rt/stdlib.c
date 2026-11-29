@@ -36,7 +36,6 @@ static unsigned long long strtox(const char *s, char **end, int base,
     for (;; p++) {
         int d = digitval(*p);
         if (d < 0 || d >= base) break;
-        // Wrap rather than trap, which is what the standard asks for.
         v = v * (unsigned long long)base + (unsigned long long)d;
         any = 1;
     }

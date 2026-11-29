@@ -1,11 +1,7 @@
 use fb;
 use rt;
 
-// The window manager as a user program.
-//
-// It owns the picture on the screen and the desktop's behaviour; the kernel
-// only passes it bytes and frames through files. That is the same deal every
-// other program gets: this one happens to draw the desktop.
+// WM user program. Kernel gives bytes/frames through /dev files.
 
 type mouseev = struct @packed {
 	dx: i16,
@@ -42,9 +38,6 @@ fn get64(b: []u8, at: size) u64 = {
 	return v;
 };
 
-// The kernel passes --init when it starts the desktop itself; it opens the
-// first shell just afterwards. A desktop started from a shell gets no such
-// help and has to open that shell itself.
 fn has_flag(flag: str) bool = {
 	const a = rt::arg();
 	const b = *(&a: *[]u8);
@@ -96,9 +89,7 @@ fn requests() bool = {
 	let w = 0z;
 	let h = 0z;
 	gfx_dims(&w, &h);
-	// The kernel's no-session value is all ones. Kit's NONE is only a small
-	// marker for an unused slot, so it has to be translated here or a failed
-	// request binds a program to a session that does not exist.
+	// Kernel no-session is ~0; kit NONE is a small slot marker.
 	const answer = if (wi == NONE) ~0z else wi;
 	let reply: [32]u8 = [0...];
 	put64(reply[..], 0, answer: u64);
@@ -113,9 +104,6 @@ let lastframe = 0u64;
 let lastflip = 0u64;
 
 def MAXFRAME: size = 1280 * 1024 * 4;
-// The legacy /dev/fb channel is rarely used now that drawing programs map a
-// surface. Its scratch pages are taken only when a frame actually arrives, so
-// the common path does not spend memory or startup time on them.
 let frame_scratch: uintptr = 0;
 
 fn frames() bool = {
@@ -149,8 +137,6 @@ fn frames() bool = {
 	return true;
 };
 
-// Programs that map a shared surface ring /dev/flip when a frame is ready.
-// The pixels are already in the window's buffer, so this is only a doorbell.
 fn flips() bool = {
 	let hdr: [16]u8 = [0...];
 	const n = rt::readfile("/dev/flip", hdr[..]);
@@ -165,8 +151,6 @@ fn flips() bool = {
 	return surface_show(get64(hdr[..], 0): size);
 };
 
-// A drawing program has ended. The kernel only tells us the two numbers it
-// knows; kit decides whether they named one of its windows and clears it.
 fn exits() bool = {
 	let b: [32]u8 = [0...];
 	const n = rt::readfile("/dev/sessionexit", b[..]);
@@ -178,10 +162,6 @@ fn exits() bool = {
 	return i > 0;
 };
 
-// A new terminal window needs a shell of its own. It has to start in that
-// session before it says anything, or its banner and prompt land in the
-// terminal the window was opened from. The kernel binds the shell to the
-// window afterwards so its keystrokes go to the right place as well.
 fn on_new_window(wi: size) void = {
 	const s: [1]u8 = [wi: u8];
 	_ = rt::writefile("/dev/sessionspawn", s[..]);
@@ -193,7 +173,6 @@ fn on_new_window(wi: size) void = {
 	_ = rt::writefile("/dev/sessionbind", b[..]);
 };
 
-// Deleting a drawing window ends the program that owned it.
 fn on_close_window(id: size) void = {
 	_ = rt::kill(id);
 };
@@ -230,8 +209,6 @@ export @symbol("main") fn main() void = {
 	const init = has_flag("--init");
 	if (!init) {
 		rt::println("wm: starting terminal shell");
-		// The text console was painting into the framebuffer before the
-		// desktop took over. From here on the first terminal owns it.
 		const off: [1]u8 = [0];
 		_ = rt::writefile("/dev/fbconsole", off[..]);
 	};
@@ -259,9 +236,6 @@ export @symbol("main") fn main() void = {
 		if (exits()) {
 			work = true;
 		};
-		// Poll for a few pointer edges, not thirty-two. Each try pokes the
-		// PS/2 controller with interrupts off, so a long empty poll made the
-		// whole desktop stutter while the pointer was sitting still.
 		for (let pass = 0z; pass < 4; pass += 1) {
 			const n = rt::readfile("/dev/mouse", ev[..]);
 			if (n != 8) {
@@ -275,7 +249,6 @@ export @symbol("main") fn main() void = {
 		report_state();
 		flush();
 		sync();
-		// Give the drawing program and the shell a turn each loop.
 		rt::cop();
 	};
 };

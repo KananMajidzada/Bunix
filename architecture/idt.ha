@@ -7,7 +7,6 @@ export def SYSCALL: size = 128;
 export let fault_hook: nullable *fn(regs: *registers) uintptr = null;
 export let irq_hook: nullable *fn(vec: u64) void = null;
 
-// Register save area built on the stack by isr_common, in push order.
 export type registers = struct {
 	r15: u64, r14: u64, r13: u64, r12: u64,
 	r11: u64, r10: u64, r9: u64, r8: u64,
@@ -19,8 +18,6 @@ export type registers = struct {
 
 export let sched_hook: nullable *fn(regs: *registers) uintptr = null;
 export let syscall_hook: nullable *fn(regs: *registers) uintptr = null;
-
-// The address a fault was raised for, kept by the page-fault stub.
 
 @symbol("architecture.cr2_addr") let cr2_addr: u64;
 

@@ -1,7 +1,4 @@
-// inttypes.h - the fixed width types and the format macros that go with them.
-//
-// Bunix has no host libc to borrow these from, so they are spelled out here.
-// The PRI macros are for 64-bit int/long, which is what this target uses.
+// inttypes.h - fixed width types and format macros.
 
 #ifndef BUNIX_INTTYPES_H
 #define BUNIX_INTTYPES_H

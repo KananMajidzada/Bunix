@@ -1,8 +1,4 @@
-// dlfcn.h - the dynamic loader interface.
-//
-// Bunix has no shared objects and no dynamic loader. These entry points exist
-// so a program that references them builds; each one reports that it could not
-// do the thing rather than quietly succeeding.
+// dlfcn.h - no dynamic loader in Bunix; stubs fail plainly.
 
 #ifndef BUNIX_DLFCN_H
 #define BUNIX_DLFCN_H

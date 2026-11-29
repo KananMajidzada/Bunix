@@ -1,4 +1,3 @@
-// Five-by-seven glyphs, one byte per column, bit zero at the top.
 
 export const FONT: [95][5]u8 = [
 	[0x00, 0x00, 0x00, 0x00, 0x00],

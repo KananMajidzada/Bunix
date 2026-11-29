@@ -1,4 +1,3 @@
-// The slice header handed to ensure and unensure.
 export type slice = struct {
 	data: nullable *opaque,
 	length: size,
@@ -23,7 +22,6 @@ fn alignup(n: size) size = {
 	return (n + (ALIGN - 1)) & ~(ALIGN - 1);
 };
 
-// Asks the kernel for a fresh run of pages and makes it the bump region.
 fn grow(min: uintptr) bool = {
 	let want = min;
 	if (want < CHUNK) {
@@ -85,7 +83,6 @@ export @symbol("rt.free") fn free_(p: nullable *opaque) void = {
 	free_head = addr;
 };
 
-// Grows or shrinks an allocation in place when it fits.
 fn realloc(p: nullable *opaque, n: size) nullable *opaque = {
 	const op = match (p) {
 	case null =>

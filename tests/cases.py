@@ -1,8 +1,4 @@
-"""QEMU regression cases for Bunix.
-
-Each case gets a fresh work directory and fresh disk images. Cases use only
-ordinary shell commands; they do not add test hooks to the kernel or shell.
-"""
+"""QEMU regression cases for Bunix; shell commands only, no test hooks."""
 import os
 import shutil
 import struct
@@ -42,9 +38,7 @@ DOOM_KILLER = [
     "bunix_kill(pid);return 0;}",
 ]
 
-# A pointer event is a 64-bit word from /dev/mouse. QEMU injects real PS/2
-# movement on the monitor, so this proves the whole path from the controller
-# to a program that only opens a file.
+# Events are 64-bit words; QEMU injects real PS/2 movement.
 MOUSE_PROBE = [
     "#include <stdio.h>",
     "#include <dev.h>",
@@ -63,9 +57,7 @@ MOUSE_PROBE = [
     "}",
 ]
 
-# Writing PCM must return with interrupts on and let the card finish the
-# block. The counters in /proc/audio show both halves: a block was handed to
-# the hardware and its interrupt came back while the shell stayed alive.
+# /proc/audio counts blocks handed to the card and interrupts back.
 AUDIO_PROBE = [
     "#include <stdio.h>",
     "#include <string.h>",
@@ -85,8 +77,7 @@ AUDIO_PROBE = [
     "}",
 ]
 
-# One guest-built program exercises both sides of a session doorbell. With an
-# argument it is the ringer; without one it is the waiter and reporter.
+# With an argument this rings; without one it waits and reports.
 SESSION_PROBE = [
     "#include <stdio.h>",
     "#include <syscalls.h>",
@@ -140,7 +131,7 @@ def quote(line):
 
 
 def audio_counts(text):
-    """Return the latest (blocks, irqs) status, or None if there is none."""
+    """Latest (blocks, irqs) from /proc/audio, or None."""
     found = None
     for line in text.splitlines():
         if not line.startswith("sb16 base "):
@@ -155,8 +146,7 @@ def audio_counts(text):
 
 
 def ask(b, res, cmd, needle, timeout=15, name=None, prompt=True):
-    # send() drains the serial line first, so a command does not need to sit
-    # waiting for a separate prompt after its expected output has arrived.
+    # send() drains serial first; no separate prompt wait needed.
     b.send(cmd)
     ok = b.wait_text(needle, timeout)
     return res.check(name or needle.strip() or "prompt", ok)
@@ -246,9 +236,7 @@ def case_shell(ctx, res):
         ask(b, res, "history", "alias ll=ls -l", 10, "history")
         ask(b, res, "unalias ll", PROMPT, 10, "alias_forget")
 
-        # After clear the prompt is at the left edge. Up used to move the
-        # cursor back over the prompt before clearing the line, so the recalled
-        # command appeared alone. It must stay after ush>.
+        # Up used to erase the prompt while recalling a command.
         ask(b, res, "clear", PROMPT, 10, "clear")
         b.serdrain()
         b.ser.sendall(b"\x1b[A")
@@ -331,8 +319,7 @@ def case_disk(ctx, res):
         # White paper with black ink, not the RGB test pattern of a VESA mode.
         res.check("screen_visible", bright > 100000 and dark > 500)
 
-        # The old 80x25 grid left most of a 1024x768 display blank. Text has
-        # to be able to reach the last rows of the screen.
+        # Text must reach the last row; 80x25 left most of the screen blank.
         b.send("seq 1 60")
         b.wait_text(PROMPT, 20)
         filled = b.shot("filled")
@@ -344,10 +331,7 @@ def case_disk(ctx, res):
             return
         ask(b, res, "/mnt/diskprobe", "disk boot compile", 15, "disk_run")
 
-        # A disk boot has no desktop, but wm is an ordinary /bin program and
-        # can be started with one word from the shell. The kernel is not here
-        # to start the first terminal's shell, so the desktop must do it and
-        # bring a fresh ush> back.
+        # On a disk boot the desktop starts the terminal shell.
         b.serdrain()
         b.send("wm")
         res.check("wm_prompt", b.wait_text("ush> ", 20))
@@ -787,8 +771,7 @@ def case_mouse(ctx, res):
     with ctx.boot("mouse") as b:
         if not booted(b, res):
             return
-        # The window manager is another reader of /dev/mouse. Stop it so the
-        # probe sees the injected movement instead of racing it for events.
+        # Kill wm first: it competes for /dev/mouse events.
         b.send("ps")
         b.wait_text(PROMPT, 10)
         wmpid = None
@@ -803,9 +786,7 @@ def case_mouse(ctx, res):
                              "/tmp/mouse", "mouse_source"):
             return
         b.send("/tmp/mouse")
-        # Let the guest reach its polling loop before moving the pointer.
-        # The first movement after a fresh display can be swallowed while
-        # the virtual mouse is still being brought up.
+        # Wait for the guest to poll; the first movement can be lost.
         time.sleep(0.3)
         for i in range(8):
             b.cmd("mouse_move %d %d" % ((i + 1) * 10, (i + 1) * 4), 0.3)
@@ -1036,7 +1017,7 @@ def case_theme(ctx, res):
         res.check("theme_empty_keeps_colors", b.color_count(empty_shot,
                   (0x10, 0x20, 0x30)) > 10000)
 
-        # Losing the file is safe too. An explicit default restores the look.
+        # A missing file is safe; an explicit default restores the look.
         ask(b, res, "rm /usr/etc/theme", "removed", 15, "theme_remove")
         ask(b, res, "theme reload", "refresh requested", 15,
             "theme_missing_reload")

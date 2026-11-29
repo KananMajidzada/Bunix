@@ -1,4 +1,3 @@
-// Port environment: POSIX syscall wrappers using Bunix userland syscalls
 
 type shdr = struct {
 	data: uintptr,

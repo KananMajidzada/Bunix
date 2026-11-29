@@ -1,9 +1,4 @@
-"""Small QEMU harness for the Bunix regression suite.
-
-Every boot gets its own serial socket, monitor socket and logs inside the
-suite's work directory. The suite never kills QEMU processes it did not start;
-each Boot closes its own machine through the monitor.
-"""
+"""QEMU harness for the Bunix suite; each boot owns its sockets and process."""
 import os
 import select
 import socket
@@ -197,8 +192,7 @@ class Boot:
         return self
 
     def __exit__(self, kind, value, traceback):
-        # Tell the machine to quit before closing the sockets. If it already
-        # stopped, the wait below simply returns.
+        # Ask the machine to quit before closing the sockets.
         if not self.closed and self.m is not None:
             try:
                 self.m.sendall(b"quit\n")

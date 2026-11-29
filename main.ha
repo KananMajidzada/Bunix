@@ -16,9 +16,7 @@ use sys;
 use syscall;
 use user;
 
-// Compares one boot-command word with a name. The command line lives in
-// firmware memory, not in a null-terminated Hare string, so this cannot use
-// the shell's string helpers.
+// Boot words are not NUL-terminated Hare strings.
 fn word_eq(v: []u8, word: str) bool = {
 	const w = *(&word: *[]u8);
 	if (len(v) != len(w)) {
@@ -34,8 +32,7 @@ fn word_eq(v: []u8, word: str) bool = {
 
 fn on_fault(regs: *architecture::registers) uintptr = {
 	if ((regs.cs & 3) == 3) {
-		// A fault in user space is usually one address that was meant for
-		// something else, and the decimal form says nothing about which.
+		// Print hex addresses; decimal hides which address faulted.
 		console::print("\nexception ");
 		console::printnum(regs.vector);
 		console::print(" at ");
@@ -62,9 +59,6 @@ fn on_fault(regs: *architecture::registers) uintptr = {
 	debug::fault(regs);
 };
 
-// An interrupt may be the keyboard's, the card's, or one of the things
-// added later. Each module looks at the line and ignores the ones that are
-// not its own.
 fn on_irq(vec: u64) void = {
 	console::irq(vec);
 	sound::audio_irq(vec);
@@ -75,15 +69,11 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 		debug::panic("no multiboot information");
 	};
 
-	// A mark on the serial line with the information the kernel was
-	// given, to see that it arrived.
 	architecture::outb(0x3F8, 0x21);
 	architecture::outb(0x3F8, 0x0D);
 	architecture::outb(0x3F8, 0x0A);
 	const mb = boot::at(mbi);
-	// A serial console can be asked for by name, and is used on its own when
-	// the loader reports no framebuffer. Nothing in this path needs a screen
-	// or a PS/2 controller, which is what a bring-up over a cable needs.
+	// Serial-only bring-up needs no screen or PS/2 controller.
 	const consoleopt = boot::option(mb, "console=");
 	const serialopt = word_eq(consoleopt, "serial");
 	console::set_serial_only(serialopt);
@@ -104,9 +94,7 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 			fb::vbe();
 		};
 	};
-	// A loader with no video information is not necessarily headless: the
-	// fallback above may still have found a card. Only when neither source
-	// gives a framebuffer does the shell move entirely to the serial line.
+	// The VBE fallback may find a card even without loader video info.
 	const headless = serialopt || !fb::active();
 	console::configure(headless);
 	if (headless) {
@@ -201,10 +189,7 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 	architecture::sched_hook = &sched::tick;
 	architecture::sti();
 
-	// The window manager is a program too. It takes over the screen before
-	// the shell starts writing into its first terminal. The boot command line
-	// can name another one, so a new desktop can be tried without rebuilding
-	// the kernel: wm=/mywm.
+	// wm=/mywm selects another desktop without rebuilding the kernel.
 	const chosen = boot::option(mb, "wm=");
 	let wm: str = if (len(chosen) > 0) *(&chosen: *str) else user::wm;
 	if (headless && wm != "none" && wm != "shell") {
@@ -222,10 +207,7 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 		console::println("No desktop started. Type 'install' to put Bunix on a disk.");
 		shell::monitor(init_id);
 	} else {
-		// The kernel starts the first terminal's shell just after the desktop.
-		// Tell this copy of the window manager not to start one itself. A copy
-		// launched later from a shell has no such help, so it gets no flag and
-		// opens its own shell in the first window.
+		// --init tells the boot window manager not to start its own shell.
 		let wmcmd: [512]u8 = [0...];
 		let n = 0z;
 		const wmb = *(&wm: *[]u8);

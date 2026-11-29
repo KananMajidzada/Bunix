@@ -3,8 +3,7 @@ use rt;
 
 def MAXLINES: size = 512;
 
-// What is different between two files. The lines that are only in one of
-// them are shown, one under the other.
+// Line-by-line diff.
 export @symbol("main") fn main() void = {
 	const a = rt::arg();
 	const arg = *(&a: *[]u8);
@@ -26,8 +25,7 @@ export @symbol("main") fn main() void = {
 		rt::println("diff: cannot read the files");
 		return;
 	};
-	// The lines are walked together, and where they differ the difference
-	// is said.
+
 	let i = 0z;
 	let j = 0z;
 	for (i < first.count || j < second.count) {
@@ -63,9 +61,6 @@ export @symbol("main") fn main() void = {
 	};
 };
 
-// A file read into memory, with its lines found. The tables of where the
-// lines are are kept apart from the file itself, so that a file does not
-// have to be copied about.
 type file = struct {
 	buf: []u8,
 	starts: *[MAXLINES]size,
@@ -78,7 +73,6 @@ let e1: [MAXLINES]size = [0...];
 let s2: [MAXLINES]size = [0...];
 let e2: [MAXLINES]size = [0...];
 
-// Reads a file and finds its lines.
 fn read_file(
 	path: []u8,
 	buf: []u8,
@@ -107,7 +101,6 @@ fn read_file(
 	return f;
 };
 
-// Whether two sets of bytes are the same.
 fn same(a: []u8, b: []u8) bool = {
 	if (len(a) != len(b)) {
 		return false;

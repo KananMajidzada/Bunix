@@ -40,8 +40,6 @@ let hist_len: [MAXHIST]size = [0...];
 let hist_count: size = 0;
 let hist_pos: size = 0;
 
-// The directory the process was in before the last cd, so that "cd -" can
-// go back to it.
 let prevdir: [512]u8 = [0...];
 let prevlen: size = 0;
 
@@ -312,7 +310,6 @@ export @symbol("main") fn main() void = {
 	rt::write(buf[..n]);
 };
 
-// The prompt, and the loop that goes with it.
 fn shell() void = {
 	for (true) {
 		rt::print("ush> ");
@@ -327,15 +324,11 @@ fn shell() void = {
 	};
 };
 
-// Where the output of a command is sent, when the line says so with a ">"
-// or a ">>" at the end of it.
 type redirect = struct {
 	mark: size,
 	add: bool,
 };
 
-// Looks for the mark that sends the output of a command to a file. The mark
-// has to be outside of quotes, so that a file name may have one in it.
 fn find_redirect(line: []u8, r: *redirect) bool = {
 	r.mark = 0;
 	r.add = false;
@@ -361,7 +354,6 @@ fn find_redirect(line: []u8, r: *redirect) bool = {
 	return false;
 };
 
-// Takes the quotes off a word, when it has them.
 fn strip_quotes(word: str) str = {
 	const b = *(&word: *[]u8);
 	if (len(b) >= 2) {
@@ -373,8 +365,6 @@ fn strip_quotes(word: str) str = {
 	return word;
 };
 
-// Runs one line of input. The alias is put in first, then the command is
-// looked up. It says whether the shell should keep going.
 fn run_line(line: []u8) bool = {
 	hist_add(line);
 	const expanded = expand_alias(line);
@@ -384,18 +374,13 @@ fn run_line(line: []u8) bool = {
 def MAXPIPE: size = 8;
 const NOBAR: size = ~0z;
 
-// Runs a line that may be a pipeline. A pipe is a file: the command on the
-// left writes to a file of its own, and the command on the right is given
-// that file, so that the left one has finished before the right one starts.
-// That is not what a pipe does on a system where the two run at once, but
-// the file is real and the filters work.
+// Pipeline via temp files in /dev/pipe; stages run in order.
 fn run_pipe(line: []u8, input: []u8, depth: size) bool = {
 	const bar = find_bar(line);
 	if (bar == NOBAR) {
 		if (len(input) == 0) {
 			return run_one(line);
 		};
-		// The command is given the file the one before it wrote.
 		let buf: [512]u8 = [0...];
 		const n = put_input(buf[..], line, input);
 		return run_one(buf[..n]);
@@ -406,12 +391,9 @@ fn run_pipe(line: []u8, input: []u8, depth: size) bool = {
 	};
 	const left = line[..bar];
 	let right = line[bar + 1..];
-	// The spaces after the pipe are not the name of a command.
 	for (len(right) > 0 && (right[0] == (' ': u8) || right[0] == ('\t': u8))) {
 		right = right[1..];
 	};
-	// Each pipe has a file of its own, so that a line with more than one
-	// pipe in it does not write over what it is reading.
 	let name: [24]u8 = [0...];
 	const pn = pipe_name(name[..], depth);
 	if (!rt::redirect(*(&name[..pn]: *str), false)) {
@@ -425,8 +407,6 @@ fn run_pipe(line: []u8, input: []u8, depth: size) bool = {
 	return ok && more;
 };
 
-// Where the pipe between two commands is, or NOBAR when there is none. A
-// pipe in quotes is part of a word, and not a pipe.
 fn find_bar(line: []u8) size = {
 	let quote = 0u8;
 	for (let i = 0z; i < len(line); i += 1) {
@@ -448,8 +428,6 @@ fn find_bar(line: []u8) size = {
 	return NOBAR;
 };
 
-// The name of the file a command in a pipeline writes to. It is a file like
-// any other, and it sits with the other files the system makes for itself.
 fn pipe_name(buf: []u8, depth: size) size = {
 	const prefix = *(&"/dev/pipe": *[]u8);
 	let n = 0z;
@@ -465,9 +443,6 @@ fn pipe_name(buf: []u8, depth: size) size = {
 	return n;
 };
 
-// A line with the file a command is given put in it. The file goes before
-// a >, so that the name of the file the output goes to is still taken for
-// the name of the file, and not for another argument.
 fn put_input(buf: []u8, line: []u8, input: []u8) size = {
 	let r = redirect { mark = 0, add = false };
 	let cut = len(line);
@@ -498,16 +473,11 @@ fn put_input(buf: []u8, line: []u8, input: []u8) size = {
 	return n;
 };
 
-// Runs one command, and sends its output to a file when it was told to.
 fn run_one(line: []u8) bool = {
-	// The output of the command may be sent to a file instead of the
-	// screen. The mark is looked for before the command is run, so that
-	// the file is made even when the command itself is not there.
 	let r = redirect { mark = 0, add = false };
 	if (!find_redirect(line, &r) || r.mark == 0) {
 		return run_command(line);
 	};
-	// The name of the file is what is left, without the spaces around it.
 	const skip: size = if (r.add) 2 else 1;
 	let name = line[r.mark + skip..];
 	let start = 0z;
@@ -545,8 +515,6 @@ fn run_command(line: []u8) bool = {
 	const sp = lib::first_space(line);
 	const cmd = line[..sp];
 	const rest = if (sp < len(line)) line[sp + 1..] else line[0..0];
-	// A line with nothing to run on it, as when a pipe has nothing after
-	// it, is not a command that could not be found.
 	if (len(cmd) == 0) {
 		return true;
 	};
@@ -567,15 +535,12 @@ fn run_command(line: []u8) bool = {
 		rt::println("forcing a kernel fault; reboot after this");
 		_ = rt::test_fault();
 	} else if (str_eq(cmd, "echo")) {
-		// The spaces at the end are not part of what is said, which
-		// matters when the line was cut where a > began.
 		let end = len(rest);
 		for (end > 0 && (rest[end - 1] == (' ': u8)
 				|| rest[end - 1] == ('\t': u8))) {
 			end -= 1;
 		};
 		let said = rest[..end];
-		// Quotes around the whole of it are not part of what is said.
 		if (len(said) >= 2 && ((said[0] == ('"': u8)
 				&& said[len(said) - 1] == ('"': u8))
 				|| (said[0] == 39 && said[len(said) - 1] == 39))) {
@@ -694,8 +659,6 @@ fn starts(s: str, p: str) bool = {
 	return true;
 };
 
-// Run a program in an image of its own and wait for it. The loader picks the
-// image by the first word of the line.
 fn run(line: []u8) void = {
 	const pid = rt::spawn_shared(*(&line: *str));
 	if (pid == ~0u64) {
@@ -715,8 +678,6 @@ fn report(ok: bool, yes: str, no: str) void = {
 	};
 };
 
-// A command naming something in the filesystem rather than a built-in. The
-// loader decides whether it is an executable to run or a file to read.
 fn is_path(cmd: []u8) bool = {
 	if (len(cmd) == 0 || cmd[0] != ('/': u8)) {
 		return false;
@@ -815,7 +776,6 @@ fn run_cd(rest: []u8) void = {
 
 // Moves to a directory, remembering where it was.
 fn do_cd(path: str) void = {
-	// Where it is now, so that a dash can go back to it.
 	const here = rt::getcwd();
 	const hb = *(&here: *[]u8);
 	prevlen = 0;
@@ -1072,8 +1032,6 @@ fn run_help() void = {
 // How many chapters the tutorial has, besides the opening page.
 def CHAPTERS: size = 5;
 
-// The tutorial, a page at a time, so that a page fits on the screen. With no
-// chapter named it shows where to begin.
 fn run_tutorial(rest: []u8) void = {
 	let a = rest;
 	for (len(a) > 0 && (a[0] == (' ': u8) || a[0] == ('\t': u8))) {
@@ -1491,8 +1449,7 @@ fn parse_num(s: []u8) size = {
 	return n;
 };
 
-// A hex dump, "hd <path> [offset]". Read through a heap window so it works on
-// a file too large for a stack buffer, which is what a linked executable is.
+// A hex dump, "hd <path> [offset]".
 fn run_hd(rest: []u8) void = {
 	if (len(rest) == 0) {
 		rt::println("usage: hd <path> [offset]");
@@ -1760,7 +1717,6 @@ fn expand_alias(line: []u8) []u8 = {
 		return line;
 	};
 	let n = 0z;
-	// The value is usually written in quotes, so that it can hold spaces.
 	const v = unquote(alias_vals[i][..]);
 	for (let k = 0z; k < len(v) && n < len(expbuf); k += 1) {
 		expbuf[n] = v[k];
@@ -2075,9 +2031,7 @@ fn wait_byte() u8 = {
 	return 0;
 };
 
-// Draws the line again, with the cursor where it belongs. The cursor starts
-// old_lpos bytes into the input, so that is how far back it has to move before
-// clearing; using the new position would step over the prompt and erase it.
+// Redraw line; back up by old_lpos to avoid erasing the prompt.
 fn repaint(buf: []u8, n: size, lpos: size, old_lpos: size) void = {
 	// Back to the start of the line, clear it, and print it again.
 	for (let i = 0z; i < old_lpos; i += 1) {

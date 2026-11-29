@@ -1,4 +1,4 @@
-// Copy n bytes. The regions may overlap.
+// Overlap is allowed.
 export fn memmove(dest: *opaque, src: *const opaque, n: size) void = {
 	let d = dest: *[*]u8;
 	let s = src: *[*]u8;

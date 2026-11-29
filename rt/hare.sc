@@ -2,9 +2,7 @@ OUTPUT_FORMAT(elf64-x86-64)
 ENTRY(_start)
 
 SECTIONS {
-	# The kernel is linked high, at 64 MiB, so that the user window at
-	# 4..36 MiB - which every address space replaces with its own pages -
-	# never shadows the kernel's own data and stack.
+	# Linked at 64 MiB; each address space replaces the 4..36 MiB user window.
 	. = 0x04000000;
 
 	.multiboot : ALIGN(4) {
@@ -44,8 +42,7 @@ SECTIONS {
 		PROVIDE_HIDDEN(__fini_array_end = .);
 	}
 
-	# Where the image ends. The space for the variables that start at
-	# zero is not in the file, so this is the end of what is loaded.
+	# End of the file image; BSS is not stored on disk.
 	__image_end = .;
 
 	.bss : ALIGN(4096) {

@@ -1,9 +1,6 @@
 use architecture;
 
-// PS/2 mouse on the auxiliary port of the i8042 controller. We poll it from
-// the input paths rather than taking IRQ12, so the pointer moves whenever the
-// machine is waiting for a key. Three-byte packets carry sign deltas and the
-// button bits; we accumulate them until the window manager reads them.
+// PS/2 mouse on the i8042 auxiliary port. Polled from input paths, not IRQ12.
 
 let mouse_ready = false;
 let mouse_got = 0z;
@@ -70,10 +67,8 @@ fn mouse_pending() bool = {
 	return (st & 1) != 0 && (st & 0x20) != 0;
 };
 
-// Packet assembly runs in whichever thread is waiting for input, and there can
-// be more than one. A timer tick between two bytes of a packet would let the
-// other thread read the rest and resynchronise on a data byte, so the whole
-// parse holds interrupts off.
+// Interrupts stay off through a packet: another input thread could otherwise
+// take the remaining bytes and resynchronise on a data byte.
 export fn mouse_poll() void = {
 	const irq = architecture::irq_save();
 	for (mouse_pending()) {
@@ -120,18 +115,9 @@ export fn mouse_dy() int = {
 
 export fn mouse_buttons() u8 = mouse_btns;
 
-// ---------------------------------------------------------------------------
-// The mouse as a program sees it, through /dev/mouse.
-//
-// Each event is one 64-bit word: the movement since the last one in the low
-// 16 bits and the next 16, both signed, and the buttons at byte 4 with bit 0
-// for the left button, 1 for the right and 2 for the middle. A word with no
-// movement in it is still worth having when the buttons changed, and the
-// buttons come as they are now rather than as edges, so a program that has
-// missed a whole burst still knows what is down.
-//
-// Movement folds into the word waiting to be read while the buttons stay as
-// they are, so a quick hand is never outrun by a game busy drawing a frame.
+// /dev/mouse events are 64-bit words: signed dx and dy in the low halves,
+// button bits at byte 4. Buttons are the current state, not edges; movement
+// folds into the pending word.
 
 def MEVQ: size = 64;
 let mq_dx: [MEVQ]int = [0...];
@@ -140,7 +126,6 @@ let mq_b: [MEVQ]u8 = [0...];
 let mhead = 0z;
 let mn = 0z;
 
-// Files mouse movement and the button state for the program that is drawing.
 export fn mouse_note(dx: int, dy: int, b: u8) void = {
 	const irq = architecture::irq_save();
 	if (mn > 0) {
@@ -148,8 +133,7 @@ export fn mouse_note(dx: int, dy: int, b: u8) void = {
 		if (mq_b[t] == b && (dx != 0 || dy != 0)) {
 			let x = mq_dx[t] + dx;
 			let y = mq_dy[t] + dy;
-			// A word holds 16 bits of each; past that the excess is dropped
-			// rather than allowed to wrap into the wrong direction.
+			// Clamp to the 16 bits a word holds.
 			if (x > 32767) {
 				x = 32767;
 			};
@@ -169,8 +153,7 @@ export fn mouse_note(dx: int, dy: int, b: u8) void = {
 		};
 	};
 	if (mn == MEVQ) {
-		// Nobody is reading fast enough. The oldest word goes, so what is
-		// missing is the movement rather than the buttons.
+		// Drop the oldest word; keep the current button state.
 		mhead = (mhead + 1) % MEVQ;
 		mn -= 1;
 	};
@@ -182,8 +165,6 @@ export fn mouse_note(dx: int, dy: int, b: u8) void = {
 	architecture::irq_restore(irq);
 };
 
-// The next word, or false when no event is waiting: a program polls this
-// between frames rather than blocking on it.
 export fn mouseev(out: *u64) bool = {
 	const irq = architecture::irq_save();
 	if (mn == 0) {

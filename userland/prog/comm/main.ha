@@ -3,10 +3,7 @@ use rt;
 
 def MAXLINES: size = 512;
 
-// The lines two files have in common, and the lines they do not. The first
-// column is the lines only the first file has, the second is the lines only
-// the second has, and the third is the lines both have. The files are
-// expected to be sorted. -1, -2 and -3 leave out a column.
+// Compare two sorted files. -1/-2/-3 suppress columns.
 export @symbol("main") fn main() void = {
 	const a = rt::arg();
 	const arg = *(&a: *[]u8);
@@ -20,7 +17,6 @@ export @symbol("main") fn main() void = {
 	for (let i = 0z; i < n; i += 1) {
 		const w = words[i];
 		if (len(w) > 1 && w[0] == ('-': u8)) {
-			// More than one column can be left out in the same word.
 			let ok = true;
 			for (let j = 1z; j < len(w); j += 1) {
 				if (w[j] == ('1': u8)) {
@@ -58,8 +54,7 @@ export @symbol("main") fn main() void = {
 		rt::println("comm: cannot read the files");
 		return;
 	};
-	// The two files are walked together, a line at a time, so that each
-	// line is put in the column it belongs in.
+
 	let i = 0z;
 	let j = 0z;
 	for (i < first.count || j < second.count) {
@@ -109,9 +104,6 @@ export @symbol("main") fn main() void = {
 	};
 };
 
-// A file read into memory, with its lines found. The tables of where the
-// lines are are kept apart from the file itself, so that a file does not
-// have to be copied about.
 type file = struct {
 	buf: []u8,
 	starts: *[MAXLINES]size,
@@ -124,7 +116,6 @@ let e1: [MAXLINES]size = [0...];
 let s2: [MAXLINES]size = [0...];
 let e2: [MAXLINES]size = [0...];
 
-// Reads a file and finds its lines.
 fn read_file(
 	path: []u8,
 	buf: []u8,
@@ -153,7 +144,6 @@ fn read_file(
 	return f;
 };
 
-// Whether two sets of bytes are the same.
 fn same(a: []u8, b: []u8) bool = {
 	if (len(a) != len(b)) {
 		return false;
@@ -166,8 +156,6 @@ fn same(a: []u8, b: []u8) bool = {
 	return true;
 };
 
-// Whether one line comes before another, the way a sorting of the lines
-// would put them.
 fn less(a: []u8, b: []u8) bool = {
 	let n = len(a);
 	if (len(b) < n) {

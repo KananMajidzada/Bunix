@@ -161,9 +161,7 @@ architecture.write_cr4:
 	movq %rdi, %cr4
 	ret
 
-# Puts the FPU and SSE into a known state. fxrstor leaves the registers at
-# whatever the last fxsave recorded, so the image is set up first and the
-# control words are cleared, which also sets the x87 tag word.
+# fxrstor reloads whatever fxsave recorded; fninit first seeds a clean image.
 .global architecture.fpu_init
 architecture.fpu_init:
 	fninit

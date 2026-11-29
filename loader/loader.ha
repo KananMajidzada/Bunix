@@ -6,21 +6,15 @@ use sched;
 use user;
 
 export const BASE: u64 = 0x400000;
-// The window above the image: the heap grows up from the end of the program,
-// then the argument page, then the stack at the top. A program that draws
-// keeps a whole screen of pixels and a game's working set besides, so the
-// window is the 32 MiB that paging lays out for every space: 0x400000 to
-// 0x2400000, with the argument page at 0x23E0000 a good way below the stack
-// so a deep recursion runs into the guard long before it reaches the
-// arguments.
+// User window: heap from image end, argument page, stack at the top. The ARG
+// page sits below the stack guard.
 export const WINDOW: u64 = 0x2000000;
 export const STACK_TOP: u64 = 0x2400000;
 export const ARG: u64 = 0x23E0000;
 export const HEAP_END: u64 = 0x23E0000;
 
 def PAGE: u64 = 4096;
-// The stack has to hold whatever the program recurses with, and a compiler
-// recurses a long way down its own syntax tree.
+// Compilers recurse deeply over syntax trees.
 def STACK_PAGES: u64 = 16;
 def MAXARG: size = 4096;
 
@@ -43,11 +37,9 @@ export fn reserve() void = {
 
 export fn run(arg: str) size = run_with(arg, false);
 
-// Starts a process with a fresh namespace of its own.
 export fn run_fresh(arg: str) size = run_with(arg, true);
 
-// The first word of the argument names the program. A path is stripped down to
-// its last element, so /bin/wc and wc select the same image.
+// Program names match by last path element.
 fn pick(b: []u8) int = {
 	let e = 0z;
 	for (e < len(b) && b[e] != (' ': u8)) {
@@ -81,7 +73,6 @@ fn same(a: []u8, b: []u8) bool = {
 	return true;
 };
 
-// The argument left after the program name, skipping one space.
 fn rest_of(b: []u8) []u8 = {
 	let e = 0z;
 	for (e < len(b) && b[e] != (' ': u8)) {
@@ -93,7 +84,6 @@ fn rest_of(b: []u8) []u8 = {
 	return b[e..];
 };
 
-// The first word of the line: the program being asked for.
 fn first_word(b: []u8) []u8 = {
 	let e = 0z;
 	for (e < len(b) && b[e] != (' ': u8)) {
@@ -102,8 +92,6 @@ fn first_word(b: []u8) []u8 = {
 	return b[..e];
 };
 
-// Everything a new process needs above its image: a stack at the top of the
-// window and one page holding the argument string.
 fn finish(
 	space: uintptr,
 	entry: u64,
@@ -112,7 +100,7 @@ fn finish(
 	fresh: bool,
 	cmd: []u8,
 ) size = {
-	// Leave one byte at the end of the argument page for the C runtime's terminator.
+	// Keep a byte for the C runtime's terminator.
 	if (len(payload) >= MAXARG) {
 		return sched::NOID;
 	};
@@ -155,8 +143,6 @@ def ETDYN: u16 = 3;
 def PHENT: u64 = 56;
 def MAXPH: u16 = 64;
 
-// Cheap check for "is this an executable image", so the shell can tell a file
-// to run from a name that is simply wrong.
 fn looks_executable(path: []u8) bool = {
 	let st = fs::filestat { length = 0, isdir = false };
 	if (!fs::stat(*(&path: *str), &st) || st.isdir || st.length < 64) {
@@ -168,10 +154,7 @@ fn looks_executable(path: []u8) bool = {
 		head[2] == ('L': u8) && head[3] == ('F': u8);
 };
 
-// Runs an executable that lives in the filesystem: the ELF a compiler has just
-// written, as opposed to one of the images folded into the kernel. The file is
-// a flat x86-64 image linked at BASE, so it is mapped segment by segment out of
-// its own program headers.
+// Flat x86-64 image linked at BASE, mapped from its program headers.
 fn run_elf(path: []u8, payload: []u8) size = {
 	let st = fs::filestat { length = 0, isdir = false };
 	if (!fs::stat(*(&path: *str), &st) || st.isdir || st.length < 64) {
@@ -208,7 +191,6 @@ fn run_elf(path: []u8, payload: []u8) size = {
 		return sched::NOID;
 	};
 
-	// Where the image lands: the span its loadable segments cover.
 	let lo = ~0u64;
 	let hi = 0u64;
 	for (let i = 0u16; i < phnum; i += 1) {
@@ -245,8 +227,7 @@ fn run_elf(path: []u8, payload: []u8) size = {
 	for (let i = 0u64; i < span / PAGE; i += 1) {
 		paging::map_user(space, lo + i * PAGE, frames + (i * PAGE): uintptr, true);
 	};
-	// Freshly allocated frames are not zeroed, and the gap between a segment's
-	// file bytes and its memory size has to read back as zeroes.
+	// Fresh frames are not zeroed: clear the BSS gap.
 	const zero_words = span / 8;
 	if (zero_words > 0) {
 		architecture::store64(frames, 0, zero_words: size);
@@ -285,18 +266,12 @@ fn run_elf(path: []u8, payload: []u8) size = {
 fn run_with(arg: str, fresh: bool) size = {
 	const b = *(&arg: *[]u8);
 
-	// A word naming an executable in the filesystem runs that, which is how a
-	// program a compiler just produced gets to run. The path has to be
-	// checked before the built-in names: pick() matches on the last element, so
-	// without this /tmp/hello would find the image folded in as /bin/hello.
+	// Check filesystem paths before built-ins: pick() matches the last element.
 	const word = first_word(b);
 	if (len(word) > 0 && word[0] == ('/': u8) && looks_executable(word)) {
 		return run_elf(word, rest_of(b));
 	};
 
-	// Otherwise a name matching one of the images folded into the kernel runs
-	// that, and anything else falls back to the shell image, which is how the
-	// shell itself starts and how a plain file still gets read out.
 	const pi = pick(b);
 
 	let blob = slice_of(&user::prog[0]: uintptr, len(user::prog));

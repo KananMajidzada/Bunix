@@ -3,9 +3,7 @@ use boot;
 use mem;
 use paging;
 
-// Linear 32-bit framebuffer handed to the kernel by the bootloader. Drawing
-// lands in a RAM shadow; present copies it onto the card in one pass, so a
-// frame never shows half a repaint and a moved window never leaves a trail.
+// Draw into a RAM shadow; present copies it to the card so frames are whole.
 
 export def CW: size = 12;
 export def CH: size = 16;
@@ -13,8 +11,8 @@ export def CH: size = 16;
 export def BLACK: u32 = 0x000000;
 export def WHITE: u32 = 0xFFFFFF;
 
-let addr: uintptr = 0;		// where drawing goes (the shadow, once set up)
-let real: uintptr = 0;		// the card's own memory
+let addr: uintptr = 0;		// drawing target (shadow once set up)
+let real: uintptr = 0;		// card memory
 let shadow: uintptr = 0;
 let pitch: size = 0;
 let fbw: size = 0;
@@ -27,7 +25,6 @@ export fn active() bool = {
 export fn width() size = fbw;
 export fn height() size = fbh;
 
-// Claims a shadow the size of the screen and points drawing at it.
 fn shadow_init() void = {
 	const bytes = pitch * fbh;
 	const pages = (((bytes + 4095z) / 4096z): u64);
@@ -103,7 +100,6 @@ export fn fill(x: size, y: size, w: size, h: size, c: u32) void = {
 	};
 };
 
-// Copies the shadow onto the card. A full frame is one pass of 8-byte moves.
 export fn present() void = {
 	if (shadow == 0) {
 		return;
@@ -127,11 +123,7 @@ export fn present_rect(x: size, y: size, w: size, h: size) void = {
 	};
 };
 
-// Copies a rectangle of tightly packed 32-bit pixels from a buffer the caller
-// owns into the shadow, clipped to the screen. Nothing reaches the card, so a
-// caller can lay a whole picture out and show it later in one present; the
-// window manager uses it to repaint a drawing window from the copy it keeps
-// of the program's last frame.
+// Blit packed pixels into the shadow; nothing reaches the card until present.
 export fn blit(x: size, y: size, w: size, h: size, src: uintptr, spitch: size) void = {
 	if (addr == 0 || w == 0 || h == 0 || x >= fbw || y >= fbh) {
 		return;
@@ -192,18 +184,9 @@ export fn text_big(x: size, y: size, s: str, sc: size, fg: u32, bg: u32) void = 
 	};
 };
 
-// The framebuffer as a file, in the Plan 9 spirit: a program that draws gets
-// at the display by writing /dev/fb, with no call of its own. The file is the
-// screen as a flat, tightly packed block of 32-bit pixels, width * height * 4
-// bytes, row after row with no padding. The hardware's own stride is an inner
-// detail and never crosses the boundary, so a program lays out a frame as it
-// pleases and does not have to know how the card happens to be addressed.
-//
-// A write lands in the shadow and then the rows it touched are copied onto the
-// card, so a frame is never shown half-painted and a program that updates one
-// band does not pay for the whole screen.
+// /dev/fb is tightly packed width * height * 4 bytes; the card's stride is
+// internal. Writes go to the shadow, then only touched rows reach the card.
 
-// The size in bytes of the framebuffer file: one 32-bit pixel per pixel.
 export fn dev_size() u64 = {
 	if (addr == 0) {
 		return 0;
@@ -211,16 +194,11 @@ export fn dev_size() u64 = {
 	return (fbw * fbh * 4): u64;
 };
 
-// The screen the file describes, so a program can lay a frame out to fit.
 export fn dev_dims(w: *size, h: *size) void = {
 	*w = fbw;
 	*h = fbh;
 };
 
-// Copies a run of pixels the caller owns onto the screen. The pixels are
-// packed 32-bit, width w then height h, and sit at the byte offset off in the
-// file, which names a pixel position by off / 4. Whole rows are moved in one
-// pass; the ragged head and tail of a partial write go a pixel at a time.
 export fn dev_write(data: []u8, off: u64) size = {
 	const total = dev_size();
 	if (total == 0 || off >= total || len(data) == 0) {
@@ -230,31 +208,26 @@ export fn dev_write(data: []u8, off: u64) size = {
 	if (off + n > total) {
 		n = total - off;
 	};
-	// The pixel the write starts at, and the row and column it names.
 	let p = (off / 4): u64;
 	let src = 0z;
 	for (p < (fbw * fbh): u64 && (src: u64) < n) {
 		const y = p / (fbw: u64);
 		const x = p % (fbw: u64);
 		const dst = addr + (y * (pitch: u64) + x * 4): uintptr;
-		// How many bytes of this row are left to write.
 		let room = ((fbw: u64) - x) * 4;
 		if (room > n - (src: u64)) {
 			room = n - (src: u64);
 		};
-		// A whole run to the end of the row moves at once.
 		architecture::memcpy(dst, (&data[src]: uintptr), room: size);
 		src += room: size;
 		p += room / 4;
 	};
-	// The rows the write covered, copied onto the card in one pass.
 	const first = (off / 4) / (fbw: u64);
 	const last = (p - 1) / (fbw: u64);
 	present_rect(0, first: size, fbw, (last - first + 1): size);
 	return n: size;
 };
 
-// Copies pixels off the screen into the caller's buffer, packed the same way.
 export fn dev_read(buf: []u8, off: u64, n: size) size = {
 	const total = dev_size();
 	if (total == 0 || off >= total || n == 0) {
@@ -285,8 +258,7 @@ fn addr_of(x: int, y: int) uintptr = {
 	return addr + ((((y: size) * pitch) + ((x: size) * 4)): uintptr);
 };
 
-// Copies one row of a rectangle in 8-byte units. The direction depends on where
-// the destination sits so an overlap does not clobber pixels still to be read.
+// Copy direction avoids clobbering an overlapping source.
 fn copy_row(sx: int, sy: int, w: int, dx: int, dy: int) void = {
 	const sb = addr_of(sx, sy);
 	const db = addr_of(sx + dx, sy + dy);
@@ -309,8 +281,6 @@ fn copy_row(sx: int, sy: int, w: int, dx: int, dy: int) void = {
 	};
 };
 
-// Slides a rectangle by (dx, dy) in place; the copy order keeps it correct when
-// the source and destination overlap.
 export fn move_rect(x: size, y: size, w: size, h: size, dx: int, dy: int) void = {
 	if (!active() || (dx == 0 && dy == 0)) {
 		return;
@@ -333,9 +303,7 @@ export fn move_rect(x: size, y: size, w: size, h: size, dx: int, dy: int) void =
 		};
 	};
 };
-// A window manager's own pixels are already in its shadow. Writing them
-// through this file puts them straight on the card without copying them
-// into the kernel's shadow first, which halves the work of every frame.
+// Compositor pixels come from its own shadow and go straight to the card.
 export fn dev_present(data: []u8, off: u64) size = {
 	if (real == 0 || off >= (pitch * fbh): u64 || len(data) == 0) {
 		return 0;

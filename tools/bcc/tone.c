@@ -1,19 +1,11 @@
-// tone - the sound card's device file, end to end.
-//
-// The card is two files like every other piece of the machine: /dev/audioctl
-// says the format, and writing samples to /dev/audio plays them. This program
-// sets a format, plays a 440 Hz tone for a moment, and stops. It proves that a
-// program needs nothing of the sound hardware beyond a write.
-//
-// It is also the smallest example of the interface a port uses: a game that
-// already writes its frames to /dev/fb writes its samples here.
+// tone - set the format, then play a second of 440 Hz through /dev/audio.
 
 #include <stdint.h>
 #include <stdio.h>
 
 #include <dev.h>
 
-// One cycle of a sine wave, sixty-four steps, at a comfortable amplitude.
+// One 64-step sine cycle.
 static const int16_t sine[64] = {
     0, 1960, 3902, 5806, 7654, 9428, 11111, 12688,
     14142, 15460, 16629, 17638, 18478, 19139, 19616, 19904,
@@ -34,8 +26,7 @@ int main(void) {
         return 1;
     }
 
-    // The phase is a fraction of a cycle in the top bits and the fraction
-    // below, so the pitch does not drift the way an integer step would.
+    // Fixed-point phase keeps the pitch from drifting.
     const uint32_t step = (uint32_t)(((uint64_t)64 * HZ * 65536) / RATE);
     uint32_t phase = 0;
 
@@ -51,8 +42,7 @@ int main(void) {
         bunix_audio_write(buf, (size_t)n * sizeof(int16_t));
     }
 
-    // The card plays behind the program, so let the last block finish
-    // before the program leaves and its sound is stopped with it.
+    // Let the last block finish before exit stops the sound.
     bunix_sleepms(500);
     bunix_audio_stop();
     printf("tone: played %d Hz for a second\n", HZ);

@@ -1,4 +1,3 @@
-// Port environment: POSIX-compatible shell
 
 use rt;
 use syscall;
@@ -14,17 +13,14 @@ export fn main() void = {
 	const cwd: [MAX_PATH]u8 = [0...];
 	
 	for (true) {
-		// Get current working directory
 		syscall.getcwd(&cwd, MAX_PATH);
 		
-		// Print prompt
 		const user = syscall.getlogin();
 		rt::print(user);
 		rt::print("@bunix:");
 		rt::print(cwd);
 		rt::print("$ ");
 		
-		// Read line
 		let line: [MAX_LINE]u8 = [0...];
 		const len = read_line(&line, MAX_LINE);
 		if (len == 0) {
@@ -32,13 +28,11 @@ export fn main() void = {
 			continue;
 		};
 		
-		// Add to history
 		if (hist_count < 100) {
 			history[hist_count] = rt::slice_to_str(line[..len]);
 			hist_count += 1;
 		};
 		
-		// Parse and execute
 		execute_line(&line, len);
 	};
 };
@@ -67,10 +61,8 @@ fn execute_line(buf: *u8, len: size) void = {
 	let argc = 0z;
 	let argv: [MAX_ARGS]*u8 = [0...];
 	
-	// Parse arguments
 	let i = 0z;
 	for (i < len && argc < MAX_ARGS) {
-		// Skip whitespace
 		for (i < len && (buf[i] == (' ': u8) || buf[i] == ('\t': u8))) {
 			i += 1;
 		};
@@ -81,7 +73,6 @@ fn execute_line(buf: *u8, len: size) void = {
 		argv[argc] = buf + i;
 		argc += 1;
 		
-		// Find end of argument
 		for (i < len && buf[i] != (' ': u8) && buf[i] != ('\t': u8)) {
 			i += 1;
 		};
@@ -96,7 +87,6 @@ fn execute_line(buf: *u8, len: size) void = {
 		return;
 	};
 	
-	// Built-in commands
 	if (rt::strcmp(argv[0], "exit") == 0) {
 		syscall::exit(0);
 	} else if (rt::strcmp(argv[0], "cd") == 0) {
@@ -138,15 +128,12 @@ fn execute_line(buf: *u8, len: size) void = {
 			rt::println(history[j]);
 		};
 	} else {
-		// External command - fork and exec
 		const pid = syscall::fork();
 		if (pid == 0) {
-			// Child
 			syscall::exec(argv[0], argv, (0: *const *const u8));
 			rt::println("command not found: ", argv[0]);
 			syscall::exit(127);
 		} else if (pid > 0) {
-			// Parent
 			let status = 0;
 			syscall::waitpid(pid, &status, 0);
 		} else {

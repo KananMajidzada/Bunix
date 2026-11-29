@@ -1,25 +1,15 @@
 use rt;
 
-// Puts Bunix on a disk, so that a machine can be started from it.
-//
-// The kernel is read out of /dev/kernel, which is the kernel itself, and
-// the boot sector is the one the kernel carries. The disk is given a
-// partition table: an MBR on an ordinary disk, or a fresh GPT when one was
-// already there. The kernel and the filesystem keep the sectors the kernel
-// has already reserved for them.
+// Install Bunix to disk. Kernel comes from /dev/kernel, boot sector from /dev/bootsec.
 
 def SECT: u64 = 512;
 def KERNLBA: u64 = 2048;
 def ALIGN: u64 = 2048;
 
-// Where the record in the boot sector is, and where the partition table
-// and the signature go.
 def RECOFF: size = 0x180;
 def PTTOFF: size = 0x1BE;
 
-// The boot sector reads its second stage from here. On an MBR disk that is
-// the old sector 1. On a GPT disk sector 1 holds the GPT header, so the
-// stage goes after the partition entries.
+// GPT puts stage2 after partition entries; MBR uses sector 1.
 def STAGE2_MBR: u64 = 1;
 def STAGE2_GPT: u64 = 34;
 def GPTENT: size = 128;
@@ -30,17 +20,12 @@ const KERNEL: str = "/dev/kernel";
 const BOOTSEC: str = "/dev/bootsec";
 const STAGE2: str = "/dev/stage2";
 
-// The record the kernel writes about the disk, which says how big the disk
-// is and where the filesystem on it is.
 let drec: [256]u8 = [0...];
 let drecn: size = 0;
 
-// GPT metadata is built here rather than on the stack: the partition array
-// is sixteen KiB and the installer's stack is best left small.
+// GPT metadata kept off the stack.
 let gptparts: [GPTCOUNT * GPTENT]u8 = [0...];
 let gpthead: [512]u8 = [0...];
-// The answer has to outlive the function that reads it, so it is not on the
-// stack the next call will reuse.
 let answerbuf: [64]u8 = [0...];
 
 export @symbol("main") fn main() void = {
@@ -81,9 +66,7 @@ export @symbol("main") fn main() void = {
 	rt::printnum(ksect);
 	rt::println(" sectors.");
 
-	// The filesystem stays where the kernel has already put it. Moving it
-	// would mean copying every file on the disk, and there is nothing to
-	// gain from it: the kernel is written before the filesystem begins.
+	// Filesystem stays at its existing reserved location.
 	const dstart = disk_filesystem();
 	if (dstart == 0) {
 		rt::println("The filesystem cannot be found on the disk.");
@@ -127,9 +110,6 @@ export @symbol("main") fn main() void = {
 		return;
 	};
 
-	// The boot sector: the code the kernel carries, the record that says
-	// where things are, the partition table, and the signature that tells
-	// the BIOS the disk can be started from.
 	let sector: [512]u8 = [0...];
 	const bs = rt::readfile(BOOTSEC, sector[..]);
 	if (bs == 0) {
@@ -174,7 +154,6 @@ export @symbol("main") fn main() void = {
 		rt::println("done.");
 	};
 
-	// The second stage of the boot, which the boot sector reads.
 	rt::print("Writing the second stage... ");
 	let stage: [8192]u8 = [0...];
 	const sn = rt::readfile(STAGE2, stage[..]);
@@ -188,7 +167,6 @@ export @symbol("main") fn main() void = {
 	};
 	rt::println("done.");
 
-	// The kernel itself, in pieces, since it is too big for one buffer.
 	rt::print("Writing the kernel... ");
 	let buf: [8192]u8 = [0...];
 	let off: u64 = 0;
@@ -211,22 +189,18 @@ export @symbol("main") fn main() void = {
 	rt::println("you want, and start it from the disk.");
 };
 
-// Reads the record the kernel keeps about the disk.
 fn read_disk() void = {
 	drecn = rt::readfile("/proc/disk", drec[..]);
 };
 
-// How many sectors the disk has, or zero when there is none.
 fn disk_sectors() u64 = {
 	return number_after("sectors ");
 };
 
-// Where the filesystem on the disk begins.
 fn disk_filesystem() u64 = {
 	return number_after("filesystem at ");
 };
 
-// Finds the start of a word in the record.
 fn find_word(w: str) size = {
 	const needle = *(&w: *[]u8);
 	let i = 0z;
@@ -248,7 +222,6 @@ fn find_word(w: str) size = {
 	return drecn;
 };
 
-// The number that follows a word in the record.
 fn number_after(word: str) u64 = {
 	let i = find_word(word);
 	let v: u64 = 0;
@@ -264,7 +237,6 @@ fn number_after(word: str) u64 = {
 	return v;
 };
 
-// The rest of the line after a word in the record.
 fn text_after(word: str) str = {
 	let i = find_word(word);
 	const start = i;
@@ -274,7 +246,6 @@ fn text_after(word: str) str = {
 	return *(&drec[start..i]: *str);
 };
 
-// Whether two short words are the same.
 fn word_is(a: str, b: str) bool = {
 	const x = *(&a: *[]u8);
 	const y = *(&b: *[]u8);
@@ -289,7 +260,6 @@ fn word_is(a: str, b: str) bool = {
 	return true;
 };
 
-// How big the kernel is, in bytes.
 fn kernel_size() u64 = {
 	let buf: [4096]u8 = [0...];
 	let off: u64 = 0;
@@ -303,10 +273,7 @@ fn kernel_size() u64 = {
 	return 0;
 };
 
-// One entry of the master boot record. The BIOS does not need the cylinder
-// and head numbers, since it is told where the partitions are in sectors,
-// but it is given the ones that mean "past the end" so that it does not
-// try to work them out.
+// CHS fields use the maxed-out placeholder; BIOS uses LBA.
 fn partition(entry: []u8, status: u8, lba: u64, count: u64, kind: u8) void = {
 	entry[0] = status;
 	entry[1] = 0xFE;
@@ -320,9 +287,7 @@ fn partition(entry: []u8, status: u8, lba: u64, count: u64, kind: u8) void = {
 	put32(entry[12..], count);
 };
 
-// Writes a fresh GPT with the same two areas the MBR layout has. The stage
-// lives at sector 34, after the primary partition entries, so a BIOS that
-// boots from the protective MBR can still find it.
+// Stage2 lives at sector 34, after primary GPT entries.
 fn write_gpt(nsect: u64, ksect: u64, dstart: u64) bool = {
 	for (let i = 0z; i < len(gptparts); i += 1) {
 		gptparts[i] = 0;
