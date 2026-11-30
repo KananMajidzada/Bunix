@@ -177,9 +177,9 @@ export @symbol("main") fn main() void = {
 			return;
 		};
 		if (rt::writeat(DISK, buf[..n], (KERNLBA * SECT) + off) != n) {
-			rt::print("failed to write the kernel to the disk (disk has ");
-			rt::printnum(nsect);
-			rt::println(" sectors).");
+			rt::print("failed to write the kernel at ");
+			rt::printnum(off);
+			rt::println(".");
 			return;
 		};
 		off += (n: u64);

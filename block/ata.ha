@@ -138,6 +138,10 @@ fn select(sec: u64, cmd: u8) bool = {
 	if (!present || sec >= nsec) {
 		return false;
 	};
+	// The last command may still be finishing on real disks.
+	if (!wait_bsy()) {
+		return false;
+	};
 	architecture::outb(DRVS, 0xE0 | ((sec >> 24) & 0x0F): u8);
 	architecture::io_wait();
 	architecture::outb(SECT, 1);
@@ -158,7 +162,10 @@ export fn read(sec: u64, buf: []u8) bool = {
 		return false;
 	};
 	architecture::insl(DATA, (&buf[0]: uintptr), 128);
-	return true;
+	if (!wait_bsy()) {
+		return false;
+	};
+	return (architecture::inb(STAT) & ERR) == 0;
 };
 
 export fn write(sec: u64, buf: []u8) bool = {
