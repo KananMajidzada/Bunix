@@ -281,7 +281,7 @@ user/progs.ha: build/progs.bin $(PROG_ELFS)
 
 # One audio backend feeds the PC speaker and sb16; QEMU needs gtk and pa.
 run: bunix.bin
-	$(QEMU) -m 256 -kernel bunix.bin -display gtk -serial stdio \
+	GDK_BACKEND=x11 $(QEMU) -m 256 -kernel bunix.bin -display gtk,grab-on-hover=on -serial stdio \
 	       -audiodev pa,id=snd0 \
 	       -device sb16,audiodev=snd0 -M pcspk-audiodev=snd0
 
@@ -292,7 +292,7 @@ run-nographic: bunix.bin
 
 # WAV backend for checking sound without listening.
 run-wav: bunix.bin
-	$(QEMU) -m 256 -kernel bunix.bin -display gtk -serial stdio \
+	GDK_BACKEND=x11 $(QEMU) -m 256 -kernel bunix.bin -display gtk,grab-on-hover=on -serial stdio \
 	       -audiodev wav,id=snd0,path=/tmp/bunix.wav \
 	       -device sb16,audiodev=snd0 -M pcspk-audiodev=snd0
 

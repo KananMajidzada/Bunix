@@ -30,8 +30,8 @@ make
 Then boot the kernel directly in QEMU:
 
 ```sh
-/usr/bin/qemu-system-x86_64 -m 256 \
-  -kernel bunix.bin -display gtk -serial stdio
+GDK_BACKEND=x11 /usr/bin/qemu-system-x86_64 -m 256 \
+  -kernel bunix.bin -display gtk,grab-on-hover=on -serial stdio
 ```
 
 Or just:
@@ -53,7 +53,8 @@ the serial line, so it also shows `ush>` and accepts typing.
 ### Keyboard focus on Wayland
 
 On a Wayland desktop, GTK sometimes leaves keyboard focus with the terminal
-that launched QEMU. Click the QEMU window once, or force the X11 backend:
+that launched QEMU. `make run` now forces X11 and grabs keys on hover. For a
+manual QEMU command, force the backend yourself:
 
 ```sh
 GDK_BACKEND=x11 /usr/bin/qemu-system-x86_64 ...your usual arguments...
