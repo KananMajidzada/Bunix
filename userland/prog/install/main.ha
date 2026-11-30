@@ -168,16 +168,18 @@ export @symbol("main") fn main() void = {
 	rt::println("done.");
 
 	rt::print("Writing the kernel... ");
-	let buf: [8192]u8 = [0...];
+	let buf: [4096]u8 = [0...];
 	let off: u64 = 0;
 	for (off < ksize) {
 		const n = rt::readat(KERNEL, off, buf[..]);
 		if (n == 0) {
-			rt::println("failed.");
+			rt::println("failed to read the kernel image.");
 			return;
 		};
 		if (rt::writeat(DISK, buf[..n], (KERNLBA * SECT) + off) != n) {
-			rt::println("failed.");
+			rt::print("failed to write the kernel to the disk (disk has ");
+			rt::printnum(nsect);
+			rt::println(" sectors).");
 			return;
 		};
 		off += (n: u64);
