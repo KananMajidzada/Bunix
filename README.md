@@ -124,7 +124,7 @@ Now boot from the disk itself, with no `-kernel`:
 Bunix starts at `ush>`. No desktop is running yet:
 
 ```text
-No desktop started. Type 'install' to put Bunix on a disk.
+no desktop started. Type 'install' to put Bunix on a disk.
 bunix user shell, type 'help'
 ush>
 ```

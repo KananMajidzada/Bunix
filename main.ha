@@ -204,7 +204,7 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 		console::println("no desktop, starting shell only");
 		const init_id = loader::run("/sh");
 		sched::bind_shell(init_id, 0);
-		console::println("No desktop started. Type 'install' to put Bunix on a disk.");
+		console::println("no desktop started. Type 'install' to put Bunix on a disk.");
 		shell::monitor(init_id);
 	} else {
 		// --init tells the boot window manager not to start its own shell.
