@@ -210,6 +210,7 @@ def case_shell(ctx, res):
         s = b.serial()
         res.check("bootlog", "initializing memory" in s and
                   "starting user init." in s)
+        res.check("shell_first", "no desktop, starting shell only" in s)
         res.check("no_zero_stamp", "[0000000]" not in s)
         res.check("no_boot_prefix", "boot:" not in s)
         res.check("no_placeholder", "placeholder" not in s)
@@ -771,17 +772,6 @@ def case_mouse(ctx, res):
     with ctx.boot("mouse") as b:
         if not booted(b, res):
             return
-        # Kill wm first: it competes for /dev/mouse events.
-        b.send("ps")
-        b.wait_text(PROMPT, 10)
-        wmpid = None
-        for line in b.serial().replace("\r", "").splitlines():
-            f = line.split()
-            if len(f) >= 2 and f[1] == "/wm" and f[0].isdigit():
-                wmpid = f[0]
-        res.check("wm_found", wmpid is not None)
-        if wmpid:
-            ask(b, res, "kill " + wmpid, PROMPT, 10, "wm_stopped")
         if not compile_lines(b, res, "/tmp/mouse.c", MOUSE_PROBE,
                              "/tmp/mouse", "mouse_source"):
             return
@@ -968,7 +958,12 @@ def case_theme(ctx, res):
     with ctx.boot("theme") as b:
         if not booted(b, res, "theme_boot"):
             return
-        time.sleep(0.5)
+        b.serdrain()
+        b.send("wm")
+        res.check("theme_wm_prompt", b.wait_text("ush> ", 20))
+        res.check("theme_wm_shell",
+                  "wm: starting terminal shell" in b.serial())
+        time.sleep(1)
         default_shot = b.shot("default")
         default_px = b.color_count(default_shot, (0xC9, 0xC9, 0xC9))
         custom_px = b.color_count(default_shot, (0x10, 0x20, 0x30))

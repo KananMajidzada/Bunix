@@ -121,7 +121,7 @@ Now boot from the disk itself, with no `-kernel`:
   -M pcspk-audiodev=snd0
 ```
 
-A disk boot passes `wm=none`, so it lands straight at `ush>`:
+Bunix starts at `ush>`. No desktop is running yet:
 
 ```text
 No desktop started. Type 'install' to put Bunix on a disk.
@@ -129,15 +129,14 @@ bunix user shell, type 'help'
 ush>
 ```
 
-To start the desktop from there, just type:
+Type `wm` to start the desktop:
 
 ```text
 ush> wm
 ```
 
-The desktop opens its own shell in the first terminal window and gives you a
-live prompt. On a `-kernel` boot the kernel starts that shell itself and passes
-`--init` to `/wm`, so there is never a duplicate prompt.
+The desktop opens its own shell in the first terminal window. A boot line can
+still pass `wm=/wm` to start the desktop during boot.
 
 ## The shell
 

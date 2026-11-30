@@ -1,1 +1,1 @@
-export const wm: str = "/wm";
+export const wm: str = "none";
