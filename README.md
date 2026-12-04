@@ -415,7 +415,7 @@ if it is not installed. `make test-list` names every case.
 A bad address in a user program kills that program; the desktop keeps running.
 If the kernel itself faults, it stops safely and prints a white panic screen
 with the reason and a register dump. The same text goes to the serial line.
-Reboot to recover.
+Reboot to recover (`reboot`, or Ctrl+Alt+Del).
 
 Two commands can demonstrate this, but they stop the machine, so only run them
 when you are ready to reboot:
