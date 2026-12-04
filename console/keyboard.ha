@@ -1,4 +1,5 @@
 use architecture;
+use block;
 use sched;
 
 const unshifted: [128]u8 = [
@@ -41,6 +42,7 @@ const shifted: [128]u8 = [
 
 let shift = false;
 let ctrl = false;
+let alt = false;
 
 // E0-prefixed set 1 codes; release sets bit 7.
 
@@ -216,6 +218,11 @@ fn feed(sc: u8) void = {
 		return;
 	};
 	if (sc == 0x38) {
+		alt = true;
+		return;
+	};
+	if (sc == 0xB8) {
+		alt = false;
 		return;
 	};
 	if (sc == 0xE0) {
@@ -244,13 +251,19 @@ fn feed(sc: u8) void = {
 		} else if (sc == 0x52) {
 			csi_tilde(2);              // Insert
 		} else if (sc == 0x53) {
+			if (ctrl && alt) {
+				_ = block::flush();
+				architecture::reboot();
+			};
 			csi_tilde(3);              // Delete
 		} else if (sc == 0x1D) {
 			ctrl = true;               // E0 1D is the right Ctrl
 		} else if (sc == 0x9D) {
 			ctrl = false;
 		} else if (sc == 0x38) {
-			return;                    // E0 38 is the right Alt
+			alt = true;                // E0 38 is the right Alt
+		} else if (sc == 0xB8) {
+			alt = false;
 		} else if (sc == 0x5B) {
 			csi_tilde(1);              // keypad Home
 		} else if (sc == 0x5C) {
