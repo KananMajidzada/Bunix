@@ -594,15 +594,52 @@ fn null_write(buf: []u8) size = {
 	return len(buf);
 };
 
-fn gen_zero(buf: []u8) size = {
-	let n = len(buf);
-	if (n > 512) {
-		n = 512;
+fn zero_read(buf: []u8, off: u64, n: size) size = {
+	_ = off;
+	let m = n;
+	if (m > len(buf)) {
+		m = len(buf);
 	};
-	for (let i = 0z; i < n; i += 1) {
+	for (let i = 0z; i < m; i += 1) {
 		buf[i] = 0;
 	};
-	return n;
+	return m;
+};
+
+let rng_state: u64 = 0x9E3779B97F4A7C15;
+
+fn rng_next() u64 = {
+	if (rng_state == 0) {
+		rng_state = architecture::ticks() ^ 0xA5A5A5A5A5A5A5A5;
+	};
+	rng_state ^= rng_state << 13;
+	rng_state ^= rng_state >> 7;
+	rng_state ^= rng_state << 17;
+	return rng_state ^ architecture::ticks();
+};
+
+fn random_read(buf: []u8, off: u64, n: size) size = {
+	_ = off;
+	let m = n;
+	if (m > len(buf)) {
+		m = len(buf);
+	};
+	let i = 0z;
+	for (i + 8 <= m) {
+		const v = rng_next();
+		for (let j = 0z; j < 8; j += 1) {
+			buf[i + j] = ((v >> ((j * 8): u64)) & 0xFF): u8;
+		};
+		i += 8;
+	};
+	if (i < m) {
+		const v = rng_next();
+		for (let j = 0z; i < m; i += 1) {
+			buf[i] = ((v >> ((j * 8): u64)) & 0xFF): u8;
+			j += 1;
+		};
+	};
+	return m;
 };
 
 fn gen_threads(buf: []u8) size = {
@@ -1644,8 +1681,14 @@ export fn init() void = {
 	nodes[nullnode].wdev = &null_write;
 	link(dev, nullnode);
 	const zero = mknode("zero", false);
-	nodes[zero].gen = &gen_zero;
+	nodes[zero].gdsk = &zero_read;
 	link(dev, zero);
+	const random = mknode("random", false);
+	nodes[random].gdsk = &random_read;
+	link(dev, random);
+	const urandom = mknode("urandom", false);
+	nodes[urandom].gdsk = &random_read;
+	link(dev, urandom);
 
 	const cons = mknode("cons", false);
 	nodes[cons].wdev = &console::write;
