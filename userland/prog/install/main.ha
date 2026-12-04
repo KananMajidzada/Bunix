@@ -195,6 +195,13 @@ export @symbol("main") fn main() void = {
 		off += (n: u64);
 	};
 	rt::println("100% done.");
+	rt::print("Syncing disk... ");
+	if (!rt::sync()) {
+		rt::println("failed.");
+		show_disk_error();
+		return;
+	};
+	rt::println("done.");
 
 	rt::println("");
 	rt::println("Bunix is on the disk. Take it out, put it in the machine");
