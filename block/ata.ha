@@ -258,7 +258,7 @@ export fn flush() bool = {
 export fn write(sec: u64, buf: []u8) bool = {
 	last_lba = sec;
 	for (let i = 0z; i < RETRIES; i += 1) {
-		if (write_once(sec, buf) && flush()) {
+		if (write_once(sec, buf)) {
 			return true;
 		};
 		soft_reset();
