@@ -93,6 +93,21 @@ architecture.reboot:
 2:	hlt
 	jmp 2b
 
+/* ACPI power off for common hypervisors, then halt. */
+.global architecture.poweroff
+architecture.poweroff:
+	cli
+	movw $0x604, %dx
+	movw $0x2000, %ax
+	outw %ax, %dx
+	movw $0xB004, %dx
+	movw $0x2000, %ax
+	outw %ax, %dx
+	movw $0x4004, %dx
+	movw $0x3400, %ax
+	outw %ax, %dx
+	jmp rt.halt
+
 /* Read one byte, used to provoke a fault on an unmapped address. */
 .global architecture.probe
 architecture.probe:

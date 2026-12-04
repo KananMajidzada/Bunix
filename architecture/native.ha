@@ -13,6 +13,7 @@ export fn io_wait() void;
 export fn probe(addr: uintptr) u8;
 export fn pause() void;
 export fn reboot() never;
+export fn poweroff() never;
 export fn irq_save() u64;
 export fn irq_restore(flags: u64) void;
 export fn memcpy(dst: uintptr, src: uintptr, n: size) void;

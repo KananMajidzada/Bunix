@@ -347,7 +347,7 @@ fn handle(regs: *architecture::registers) uintptr = {
 		return regs: uintptr;
 	case HALT =>
 		_ = block::flush();
-		rt::halt();
+		architecture::poweroff();
 	case REBOOT =>
 		_ = block::flush();
 		architecture::reboot();
