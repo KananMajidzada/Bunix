@@ -539,19 +539,7 @@ fn run_command(line: []u8) bool = {
 		rt::println("forcing a kernel fault; reboot after this");
 		_ = rt::test_fault();
 	} else if (str_eq(cmd, "echo")) {
-		let end = len(rest);
-		for (end > 0 && (rest[end - 1] == (' ': u8)
-				|| rest[end - 1] == ('\t': u8))) {
-			end -= 1;
-		};
-		let said = rest[..end];
-		if (len(said) >= 2 && ((said[0] == ('"': u8)
-				&& said[len(said) - 1] == ('"': u8))
-				|| (said[0] == 39 && said[len(said) - 1] == 39))) {
-			said = said[1..len(said) - 1];
-		};
-		rt::write(said);
-		rt::println("");
+		run_echo(rest);
 	} else if (str_eq(cmd, "cat")) {
 		run_cat(expand_glob(rest));
 	} else if (str_eq(cmd, "cd")) {
@@ -1312,6 +1300,31 @@ fn run_sleep(rest: []u8) void = {
 };
 
 // The seconds since the machine started.
+fn run_echo(rest: []u8) void = {
+	let end = len(rest);
+	for (end > 0 && (rest[end - 1] == (' ': u8) || rest[end - 1] == ('\t': u8))) {
+		end -= 1;
+	};
+	let said = rest[..end];
+	let nl = true;
+	if (len(said) >= 2 && said[0] == ('-': u8) && said[1] == ('n': u8)
+			&& (len(said) == 2 || said[2] == (' ': u8) || said[2] == ('\t': u8))) {
+		nl = false;
+		said = said[2..];
+		for (len(said) > 0 && (said[0] == (' ': u8) || said[0] == ('\t': u8))) {
+			said = said[1..];
+		};
+	};
+	if (len(said) >= 2 && ((said[0] == ('"': u8) && said[len(said) - 1] == ('"': u8))
+			|| (said[0] == 39 && said[len(said) - 1] == 39))) {
+		said = said[1..len(said) - 1];
+	};
+	rt::write(said);
+	if (nl) {
+		rt::println("");
+	};
+};
+
 fn run_date() void = {
 	let b: [64]u8 = [0...];
 	const n = rt::readfile("/proc/date", b[..]);
