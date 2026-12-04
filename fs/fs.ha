@@ -642,6 +642,12 @@ fn random_read(buf: []u8, off: u64, n: size) size = {
 	return m;
 };
 
+fn gen_cpuinfo(buf: []u8) size = {
+	let n = put_str(buf, "arch x86_64\n");
+	n += put_str(buf[n..], "page 4096\n");
+	return n;
+};
+
 fn gen_threads(buf: []u8) size = {
 	let n = put_str(buf, "threads ");
 	n += put_num(buf[n..], sched::live(): u64);
@@ -1843,6 +1849,9 @@ export fn init() void = {
 	const threads = mknode("threads", false);
 	nodes[threads].gen = &gen_threads;
 	link(proc, threads);
+	const cpuinfo = mknode("cpuinfo", false);
+	nodes[cpuinfo].gen = &gen_cpuinfo;
+	link(proc, cpuinfo);
 
 	const self = mknode("self", false);
 	nodes[self].gen = &gen_self;
