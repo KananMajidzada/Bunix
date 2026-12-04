@@ -10,6 +10,7 @@ export @symbol("main") fn main() void = {
 	const n = lib::split(line, &words);
 	let long = false;
 	let deep = false;
+	let rev = false;
 	let paths: [lib::MAXWORDS][]u8 = [[]...];
 	let npath = 0z;
 	for (let i = 0z; i < n; i += 1) {
@@ -23,6 +24,8 @@ export @symbol("main") fn main() void = {
 					long = true;
 				} else if (w[j] == ('R': u8)) {
 					deep = true;
+				} else if (w[j] == ('r': u8)) {
+					rev = true;
 				} else {
 					ok = false;
 				};
@@ -44,7 +47,7 @@ export @symbol("main") fn main() void = {
 		npath = 1;
 	};
 	for (let i = 0z; i < npath; i += 1) {
-		list(paths[i], long, npath > 1, deep);
+		list(paths[i], long, npath > 1, deep, rev);
 	};
 };
 
@@ -99,7 +102,7 @@ fn show_file(path: []u8) void = {
 // The names of a directory, one per line. A path that is not a directory is
 // listed as itself, the way a listing of one file works. When there is more
 // than one path, a directory says which one it is.
-fn list(path: []u8, long: bool, many: bool, deep: bool) void = {
+fn list(path: []u8, long: bool, many: bool, deep: bool, rev: bool) void = {
 	if (!rt::isdir(*(&path: *str))) {
 		if (!rt::exists(*(&path: *str))) {
 			rt::print("ls: no such file: ");
@@ -126,21 +129,49 @@ fn list(path: []u8, long: bool, many: bool, deep: bool) void = {
 		return;
 	};
 	let start = 0z;
-	for (let i = 0z; i <= n; i += 1) {
-		if (i == n || buf[i] == ('\n': u8)) {
-			if (i > start) {
-				const name = buf[start..i];
+	if (rev) {
+		// Collect name strings in order, then output in reverse.
+		let names: [lib::MAXWORDS][]u8 = [[]...];
+		let nname = 0z;
+		let curs = 0z;
+		for (let i = 0z; i <= n; i += 1) {
+			if (i == n || buf[i] == ('\n': u8)) {
+				if (i > curs && nname < lib::MAXWORDS) {
+					names[nname] = buf[curs..i];
+					nname += 1;
+				};
+				curs = i + 1;
+			};
+		};
+		// Output in reverse.
+		for (let r = nname - 1; r >= 0; r -= 1) {
+			if (r < nname) {
 				if (long) {
-					show_long(path, name);
+					show_long(path, names[r]);
 				} else {
-					rt::write(name);
+					rt::write(names[r]);
 					rt::println("");
 				};
-				if (deep) {
-					descend(path, name, long);
-				};
 			};
-			start = i + 1;
+		};
+	} else {
+		// Normal order.
+		for (let i = 0z; i <= n; i += 1) {
+			if (i == n || buf[i] == ('\n': u8)) {
+				if (i > start) {
+					const name = buf[start..i];
+					if (long) {
+						show_long(path, name);
+					} else {
+						rt::write(name);
+						rt::println("");
+					};
+					if (deep) {
+						descend(path, name, long, rev);
+					};
+				};
+				start = i + 1;
+			};
 		};
 	};
 };
@@ -148,7 +179,7 @@ fn list(path: []u8, long: bool, many: bool, deep: bool) void = {
 // Looks into a directory that is in a directory, when the listing is to be
 // of everything below it. The path is put in a buffer of its own, because
 // the buffer the name is joined in is used again by the listing below.
-fn descend(dir: []u8, name: []u8, long: bool) void = {
+fn descend(dir: []u8, name: []u8, long: bool, rev: bool) void = {
 	const full = join(dir, name);
 	if (!rt::isdir(*(&full: *str))) {
 		return;
@@ -161,5 +192,5 @@ fn descend(dir: []u8, name: []u8, long: bool) void = {
 	};
 	rt::write(sub[..n]);
 	rt::println(":");
-	list(sub[..n], long, false, true);
+	list(sub[..n], long, false, true, rev);
 };
