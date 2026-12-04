@@ -590,6 +590,21 @@ fn gen_disk(buf: []u8) size = {
 	return n;
 };
 
+fn null_write(buf: []u8) size = {
+	return len(buf);
+};
+
+fn gen_zero(buf: []u8) size = {
+	let n = len(buf);
+	if (n > 512) {
+		n = 512;
+	};
+	for (let i = 0z; i < n; i += 1) {
+		buf[i] = 0;
+	};
+	return n;
+};
+
 fn gen_threads(buf: []u8) size = {
 	let n = put_str(buf, "threads ");
 	n += put_num(buf[n..], sched::live(): u64);
@@ -1625,7 +1640,12 @@ export fn init() void = {
 		link(bin, id);
 	};
 
-	link(dev, mknode("null", false));
+	const nullnode = mknode("null", false);
+	nodes[nullnode].wdev = &null_write;
+	link(dev, nullnode);
+	const zero = mknode("zero", false);
+	nodes[zero].gen = &gen_zero;
+	link(dev, zero);
 
 	const cons = mknode("cons", false);
 	nodes[cons].wdev = &console::write;
