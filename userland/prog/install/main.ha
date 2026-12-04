@@ -141,6 +141,7 @@ export @symbol("main") fn main() void = {
 	rt::print("Writing the boot sector... ");
 	if (rt::writeat(DISK, sector[..], 0) != 512) {
 		rt::println("failed.");
+		show_disk_error();
 		return;
 	};
 	rt::println("done.");
@@ -149,6 +150,7 @@ export @symbol("main") fn main() void = {
 		rt::print("Writing the GPT... ");
 		if (!write_gpt(nsect, ksect, dstart)) {
 			rt::println("failed.");
+			show_disk_error();
 			return;
 		};
 		rt::println("done.");
@@ -158,11 +160,12 @@ export @symbol("main") fn main() void = {
 	let stage: [8192]u8 = [0...];
 	const sn = rt::readfile(STAGE2, stage[..]);
 	if (sn == 0) {
-		rt::println("failed.");
+		rt::println("failed to read the second stage.");
 		return;
 	};
 	if (rt::writeat(DISK, stage[..sn], stage2 * SECT) != sn) {
 		rt::println("failed.");
+		show_disk_error();
 		return;
 	};
 	rt::println("done.");
