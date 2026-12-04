@@ -74,7 +74,7 @@ type entry = struct {
 	paths: bool,
 };
 
-const MANUAL: [87]entry = [
+const MANUAL: [88]entry = [
 	entry { name = "cat", help = "print files", builtin = true , paths = true },
 	entry { name = "cd", help = "move to another directory", builtin = true , paths = false },
 	entry { name = "pwd", help = "say where this is", builtin = true , paths = false },
@@ -99,6 +99,7 @@ const MANUAL: [87]entry = [
 	entry { name = "which", help = "say where a command is", builtin = true , paths = false },
 	entry { name = "man", help = "say what a command does", builtin = true , paths = false },
 	entry { name = "uptime", help = "say how long the machine has been up", builtin = true , paths = false },
+	entry { name = "date", help = "show the RTC date and time", builtin = true , paths = false },
 	entry { name = "free", help = "say how much memory is left", builtin = true , paths = false },
 	entry { name = "vol", help = "say or set the sound volume: vol [0-100]", builtin = true , paths = false },
 	entry { name = "sleep", help = "wait for a number of seconds", builtin = true , paths = false },
@@ -584,6 +585,8 @@ fn run_command(line: []u8) bool = {
 		rt::print("up ");
 		rt::printnum(uptime_secs());
 		rt::println(" seconds");
+	} else if (str_eq(cmd, "date")) {
+		run_date();
 	} else if (str_eq(cmd, "free")) {
 		let fb: [128]u8 = [0...];
 		const k = rt::readfile("/proc/mem", fb[..]);
@@ -1308,6 +1311,16 @@ fn run_sleep(rest: []u8) void = {
 };
 
 // The seconds since the machine started.
+fn run_date() void = {
+	let b: [64]u8 = [0...];
+	const n = rt::readfile("/proc/date", b[..]);
+	if (n == 0) {
+		rt::println("date: no clock");
+		return;
+	};
+	rt::write(b[..n]);
+};
+
 fn uptime_secs() u64 = {
 	let buf: [64]u8 = [0...];
 	const n = rt::readfile("/proc/uptime", buf[..]);

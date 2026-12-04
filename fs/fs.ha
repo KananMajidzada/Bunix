@@ -420,8 +420,40 @@ fn gen_version(buf: []u8) size = {
 	return n;
 };
 
+fn put_num2(buf: []u8, n: u64) size = {
+	if (n < 10) {
+		buf[0] = '0': u8;
+		buf[1] = ('0': u8 + n: u8);
+		return 2;
+	};
+	return put_num(buf, n);
+};
+
 fn gen_uptime(buf: []u8) size = {
 	let n = put_num(buf, architecture::seconds());
+	buf[n] = '\n': u8;
+	n += 1;
+	return n;
+};
+
+fn gen_date(buf: []u8) size = {
+	const c = architecture::read_clock();
+	let n = put_num(buf, c.year);
+	buf[n] = '-': u8;
+	n += 1;
+	n += put_num2(buf[n..], c.month);
+	buf[n] = '-': u8;
+	n += 1;
+	n += put_num2(buf[n..], c.day);
+	buf[n] = ' ': u8;
+	n += 1;
+	n += put_num2(buf[n..], c.hour);
+	buf[n] = ':': u8;
+	n += 1;
+	n += put_num2(buf[n..], c.min);
+	buf[n] = ':': u8;
+	n += 1;
+	n += put_num2(buf[n..], c.sec);
 	buf[n] = '\n': u8;
 	n += 1;
 	return n;
@@ -1701,6 +1733,9 @@ export fn init() void = {
 	const uptime = mknode("uptime", false);
 	nodes[uptime].gen = &gen_uptime;
 	link(proc, uptime);
+	const date = mknode("date", false);
+	nodes[date].gen = &gen_date;
+	link(proc, date);
 
 	const millisfile = mknode("millis", false);
 	nodes[millisfile].gen = &gen_millis;
