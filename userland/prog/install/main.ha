@@ -170,7 +170,13 @@ export @symbol("main") fn main() void = {
 	rt::print("Writing the kernel... ");
 	let buf: [4096]u8 = [0...];
 	let off: u64 = 0;
+	let next: u64 = 0;
 	for (off < ksize) {
+		if (off >= next) {
+			rt::printnum((off * 100) / ksize);
+			rt::print("% ");
+			next = off + 1024 * 1024;
+		};
 		const n = rt::readat(KERNEL, off, buf[..]);
 		if (n == 0) {
 			rt::println("failed to read the kernel image.");
@@ -185,7 +191,7 @@ export @symbol("main") fn main() void = {
 		};
 		off += (n: u64);
 	};
-	rt::println("done.");
+	rt::println("100% done.");
 
 	rt::println("");
 	rt::println("Bunix is on the disk. Take it out, put it in the machine");
