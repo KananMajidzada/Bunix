@@ -399,6 +399,31 @@ fn version_info(buf: []u8, n: size, line: size) size = {
 	return m;
 };
 
+let bootline: [128]u8 = [0...];
+let bootline_len: size = 0;
+
+export fn set_cmdline(line: []u8) void = {
+	bootline_len = if (len(line) < len(bootline)) len(line) else len(bootline);
+	for (let i = 0z; i < bootline_len; i += 1) {
+		bootline[i] = line[i];
+	};
+};
+
+fn gen_cmdline(buf: []u8) size = {
+	let n = bootline_len;
+	if (n > len(buf)) {
+		n = len(buf);
+	};
+	for (let i = 0z; i < n; i += 1) {
+		buf[i] = bootline[i];
+	};
+	if (n < len(buf)) {
+		buf[n] = '\n': u8;
+		n += 1;
+	};
+	return n;
+};
+
 fn gen_version(buf: []u8) size = {
 	let n = 0z;
 	for (let i = 0z; i < len(sys::ART); i += 1) {
@@ -1729,6 +1754,9 @@ export fn init() void = {
 	const version = mknode("version", false);
 	nodes[version].gen = &gen_version;
 	link(proc, version);
+	const cmdline = mknode("cmdline", false);
+	nodes[cmdline].gen = &gen_cmdline;
+	link(proc, cmdline);
 
 	const uptime = mknode("uptime", false);
 	nodes[uptime].gen = &gen_uptime;

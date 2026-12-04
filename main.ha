@@ -73,6 +73,7 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 	architecture::outb(0x3F8, 0x0D);
 	architecture::outb(0x3F8, 0x0A);
 	const mb = boot::at(mbi);
+	fs::set_cmdline(boot::cmdline(mb));
 	// Serial-only bring-up needs no screen or PS/2 controller.
 	const consoleopt = boot::option(mb, "console=");
 	const serialopt = word_eq(consoleopt, "serial");

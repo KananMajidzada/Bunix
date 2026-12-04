@@ -73,7 +73,7 @@ fn begins(b: []u8, key: str) bool = {
 	return true;
 };
 
-export fn option(mb: *info, key: str) []u8 = {
+export fn cmdline(mb: *info) []u8 = {
 	if ((mb.flags & FLAG_CMD) == 0 || mb.cmdline == 0) {
 		return [];
 	};
@@ -88,7 +88,15 @@ export fn option(mb: *info, key: str) []u8 = {
 	if (n == 0) {
 		return [];
 	};
-	const line = span(p, n);
+	return span(p, n);
+};
+
+export fn option(mb: *info, key: str) []u8 = {
+	const line = cmdline(mb);
+	const n = len(line);
+	if (n == 0) {
+		return [];
+	};
 	let i = 0z;
 	for (i < n) {
 		for (i < n && line[i] == (' ': u8)) {
