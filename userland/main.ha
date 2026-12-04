@@ -74,7 +74,7 @@ type entry = struct {
 	paths: bool,
 };
 
-const MANUAL: [88]entry = [
+const MANUAL: [89]entry = [
 	entry { name = "cat", help = "print files", builtin = true , paths = true },
 	entry { name = "cd", help = "move to another directory", builtin = true , paths = false },
 	entry { name = "pwd", help = "say where this is", builtin = true , paths = false },
@@ -116,6 +116,7 @@ const MANUAL: [88]entry = [
 	entry { name = "exit", help = "leave the shell", builtin = true , paths = false },
 	entry { name = "halt", help = "stop the machine", builtin = true , paths = false },
 	entry { name = "poweroff", help = "stop the machine", builtin = true , paths = false },
+	entry { name = "shutdown", help = "stop the machine", builtin = true , paths = false },
 	entry { name = "reboot", help = "restart the machine", builtin = true , paths = false },
 	entry { name = "sync", help = "flush disk writes", builtin = true , paths = false },
 	entry { name = "sort", help = "sort the lines: -n numbers, -r back, -u one of each", builtin = false , paths = true },
@@ -646,7 +647,7 @@ fn run_command(line: []u8) bool = {
 		} else {
 			rt::println("sync failed");
 		};
-	} else if (str_eq(cmd, "halt") || str_eq(cmd, "poweroff")) {
+	} else if (str_eq(cmd, "halt") || str_eq(cmd, "poweroff") || str_eq(cmd, "shutdown")) {
 		rt::print("halting. ");
 		rt::haltsys();
 	} else if (str_eq(cmd, "reboot")) {
