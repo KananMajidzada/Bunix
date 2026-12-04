@@ -12,7 +12,9 @@ know the names of your apps.
 ![Bunix at the shell](doc/readme-shell.png)
 
 At `ush>` you can start working right away. Type `help` to see what the shell
-knows, or `tutorial` for a guided walk through the system.
+knows, or `tutorial` for a guided walk through the system. `date` shows the RTC
+clock, `sync` flushes disk writes, `reboot` restarts, and `halt`/`shutdown`
+powers off.
 
 ![Bunix desktop](doc/readme-desktop.png)
 
