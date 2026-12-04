@@ -78,6 +78,21 @@ architecture.io_wait:
 	outb %al, %dx
 	ret
 
+/* Reset through the keyboard controller; fall back to a triple fault. */
+.global architecture.reboot
+architecture.reboot:
+	cli
+	movw $0x64, %dx
+	movb $0xFE, %al
+	outb %al, %dx
+	/* If 8042 reset did not work, load a bad IDT and fault. */
+	lidt 1f(%rip)
+	int3
+1:	.quad 0
+	.quad 0
+2:	hlt
+	jmp 2b
+
 /* Read one byte, used to provoke a fault on an unmapped address. */
 .global architecture.probe
 architecture.probe:

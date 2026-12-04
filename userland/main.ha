@@ -74,7 +74,7 @@ type entry = struct {
 	paths: bool,
 };
 
-const MANUAL: [85]entry = [
+const MANUAL: [87]entry = [
 	entry { name = "cat", help = "print files", builtin = true , paths = true },
 	entry { name = "cd", help = "move to another directory", builtin = true , paths = false },
 	entry { name = "pwd", help = "say where this is", builtin = true , paths = false },
@@ -115,6 +115,8 @@ const MANUAL: [85]entry = [
 	entry { name = "exit", help = "leave the shell", builtin = true , paths = false },
 	entry { name = "halt", help = "stop the machine", builtin = true , paths = false },
 	entry { name = "poweroff", help = "stop the machine", builtin = true , paths = false },
+	entry { name = "reboot", help = "restart the machine", builtin = true , paths = false },
+	entry { name = "sync", help = "flush disk writes", builtin = true , paths = false },
 	entry { name = "sort", help = "sort the lines: -n numbers, -r back, -u one of each", builtin = false , paths = true },
 	entry { name = "uniq", help = "drop the lines that repeat", builtin = false , paths = true },
 	entry { name = "head", help = "the first lines: -n N or -N", builtin = false , paths = true },
@@ -635,9 +637,18 @@ fn run_command(line: []u8) bool = {
 		};
 	} else if (str_eq(cmd, "multi")) {
 		run_multi();
+	} else if (str_eq(cmd, "sync")) {
+		if (rt::sync()) {
+			rt::println("disk flushed");
+		} else {
+			rt::println("sync failed");
+		};
 	} else if (str_eq(cmd, "halt") || str_eq(cmd, "poweroff")) {
 		rt::print("halting. ");
 		rt::haltsys();
+	} else if (str_eq(cmd, "reboot")) {
+		rt::print("rebooting. ");
+		rt::reboot();
 	} else {
 		rt::print("unknown command: ");
 		rt::println(*(&cmd: *str));
@@ -1207,7 +1218,7 @@ fn tut_machine() void = {
 	rt::println("the disk, ps for the programs that are running.");
 	rt::println("");
 	rt::println("install puts Bunix on a disk and asks before it writes. halt");
-	rt::println("stops it.");
+	rt::println("stops it. reboot restarts it.");
 	rt::println("");
 	rt::println("A disk you start Bunix from is mounted at /mnt. The rest is in");
 	rt::println("memory, so a file you put in /mnt is the one that is still there");

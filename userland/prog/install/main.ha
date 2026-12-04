@@ -180,6 +180,7 @@ export @symbol("main") fn main() void = {
 			rt::print("failed to write the kernel at ");
 			rt::printnum(off);
 			rt::println(".");
+			show_disk_error();
 			return;
 		};
 		off += (n: u64);
@@ -193,6 +194,23 @@ export @symbol("main") fn main() void = {
 
 fn read_disk() void = {
 	drecn = rt::readfile("/proc/disk", drec[..]);
+};
+
+fn show_disk_error() void = {
+	read_disk();
+	const sec = number_after("last sector ");
+	const st = number_after("last status ");
+	const er = number_after("last error ");
+	if (st == 0 && er == 0) {
+		return;
+	};
+	rt::print("disk sector ");
+	rt::printnum(sec);
+	rt::print(", status ");
+	rt::printnum(st);
+	rt::print(", error ");
+	rt::printnum(er);
+	rt::println(".");
 };
 
 fn disk_sectors() u64 = {

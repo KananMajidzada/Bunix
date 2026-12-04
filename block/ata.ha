@@ -16,6 +16,8 @@ def DRQ: u8 = 0x08;
 def ERR: u8 = 0x01;
 def DF: u8 = 0x20;
 def LSIZE: u64 = 512;
+def RETRIES: size = 4;
+def CACHE_FLUSH: u8 = 0xE7;
 
 let present: bool = false;
 let nsec: u64 = 0;
@@ -24,6 +26,9 @@ let modelbuf: [40]u8 = [0...];
 let modellen: size = 0;
 let removable = false;
 let table: u8 = 0;
+let last_lba: u64 = 0;
+let last_status: u8 = 0;
+let last_err: u8 = 0;
 
 @init fn init() void = {
 	// I/O permission comes from the TSS.
@@ -112,12 +117,16 @@ fn wait_bsy() bool = {
 	for (let i = 0z; i < 1000000; i += 1) {
 		const st = architecture::inb(STAT);
 		if ((st & (ERR | DF)) != 0) {
+			last_status = st;
+			last_err = architecture::inb(0x1F1);
 			return false;
 		};
 		if ((st & BSY) == 0) {
 			return true;
 		};
 	};
+	last_status = architecture::inb(STAT);
+	last_err = architecture::inb(0x1F1);
 	return false;
 };
 
@@ -125,12 +134,16 @@ fn wait_drq() bool = {
 	for (let i = 0z; i < 1000000; i += 1) {
 		const st = architecture::inb(STAT);
 		if ((st & (ERR | DF)) != 0) {
+			last_status = st;
+			last_err = architecture::inb(0x1F1);
 			return false;
 		};
 		if ((st & DRQ) != 0) {
 			return true;
 		};
 	};
+	last_status = architecture::inb(STAT);
+	last_err = architecture::inb(0x1F1);
 	return false;
 };
 
@@ -154,7 +167,21 @@ fn select(sec: u64, cmd: u8) bool = {
 	return true;
 };
 
-export fn read(sec: u64, buf: []u8) bool = {
+fn soft_reset() void = {
+	// SRST on the device control register, then clear it.
+	architecture::outb(0x3F6, 0x06);
+	architecture::io_wait();
+	architecture::outb(0x3F6, 0x02);
+	for (let i = 0z; i < 16; i += 1) {
+		architecture::io_wait();
+	};
+	_ = wait_bsy();
+	architecture::outb(DRVS, 0xE0);
+	architecture::io_wait();
+	_ = wait_bsy();
+};
+
+fn read_once(sec: u64, buf: []u8) bool = {
 	if (len(buf) < LSIZE: size || !select(sec, 0x20)) {
 		return false;
 	};
@@ -165,10 +192,27 @@ export fn read(sec: u64, buf: []u8) bool = {
 	if (!wait_bsy()) {
 		return false;
 	};
-	return (architecture::inb(STAT) & ERR) == 0;
+	last_status = architecture::inb(STAT);
+	if ((last_status & (ERR | DF)) != 0) {
+		last_err = architecture::inb(0x1F1);
+		return false;
+	};
+	last_err = 0;
+	return true;
 };
 
-export fn write(sec: u64, buf: []u8) bool = {
+export fn read(sec: u64, buf: []u8) bool = {
+	last_lba = sec;
+	for (let i = 0z; i < RETRIES; i += 1) {
+		if (read_once(sec, buf)) {
+			return true;
+		};
+		soft_reset();
+	};
+	return false;
+};
+
+fn write_once(sec: u64, buf: []u8) bool = {
 	if (len(buf) < LSIZE: size || !select(sec, 0x30)) {
 		return false;
 	};
@@ -179,5 +223,49 @@ export fn write(sec: u64, buf: []u8) bool = {
 	if (!wait_bsy()) {
 		return false;
 	};
-	return (architecture::inb(STAT) & ERR) == 0;
+	last_status = architecture::inb(STAT);
+	if ((last_status & (ERR | DF)) != 0) {
+		last_err = architecture::inb(0x1F1);
+		return false;
+	};
+	last_err = 0;
+	return true;
 };
+
+export fn flush() bool = {
+	if (!present) {
+		return true;
+	};
+	if (!wait_bsy()) {
+		return false;
+	};
+	architecture::outb(DRVS, 0xE0);
+	architecture::io_wait();
+	architecture::outb(CMDS, CACHE_FLUSH);
+	architecture::io_wait();
+	if (!wait_bsy()) {
+		return false;
+	};
+	last_status = architecture::inb(STAT);
+	if ((last_status & (ERR | DF)) != 0) {
+		last_err = architecture::inb(0x1F1);
+		return false;
+	};
+	last_err = 0;
+	return true;
+};
+
+export fn write(sec: u64, buf: []u8) bool = {
+	last_lba = sec;
+	for (let i = 0z; i < RETRIES; i += 1) {
+		if (write_once(sec, buf) && flush()) {
+			return true;
+		};
+		soft_reset();
+	};
+	return false;
+};
+
+export fn last() u64 = last_lba;
+export fn last_stat() u8 = last_status;
+export fn last_error() u8 = last_err;

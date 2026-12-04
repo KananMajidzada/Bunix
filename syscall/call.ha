@@ -1,4 +1,5 @@
 use architecture;
+use block;
 use console;
 use debug;
 use fs;
@@ -18,6 +19,7 @@ export def CREATE: u64 = 7;
 export def REMOVE: u64 = 8;
 export def READDIR: u64 = 9;
 export def HALT: u64 = 10;
+export def REBOOT: u64 = 35;
 export def SPAWN: u64 = 11;
 export def ALIVE: u64 = 12;
 export def FRESH: u64 = 13;
@@ -42,6 +44,7 @@ export def WAIT: u64 = 31;
 export def BELL: u64 = 32;
 export def SESSIONS: u64 = 33;
 export def SAMEFILE: u64 = 34;
+export def SYNC: u64 = 36;
 
 // Diagnostic calls need a magic word as well as the call number.
 def PANIC_MAGIC: u64 = 0x42554E49;
@@ -343,7 +346,14 @@ fn handle(regs: *architecture::registers) uintptr = {
 		regs.rax = 1;
 		return regs: uintptr;
 	case HALT =>
+		_ = block::flush();
 		rt::halt();
+	case REBOOT =>
+		_ = block::flush();
+		architecture::reboot();
+	case SYNC =>
+		regs.rax = if (block::flush()) 1 else 0;
+		return regs: uintptr;
 	case SPAWN =>
 		regs.rax = spawnpath(regs);
 		return regs: uintptr;

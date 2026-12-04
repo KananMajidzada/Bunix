@@ -25,6 +25,8 @@ type shdr = struct {
 @symbol("rt.sys_remove") fn sys_remove(pptr: uintptr, plen: size) u64;
 @symbol("rt.sys_readdir") fn sys_readdir(pptr: uintptr, plen: size, dptr: uintptr, dlen: size) u64;
 @symbol("rt.sys_halt") fn sys_halt() never;
+@symbol("rt.sys_reboot") fn sys_reboot() never;
+@symbol("rt.sys_sync") fn sys_sync() u64;
 @symbol("rt.sys_spawn") fn sys_spawn(pptr: uintptr, plen: size) u64;
 @symbol("rt.sys_spawn_shared") fn sys_spawn_shared(pptr: uintptr, plen: size) u64;
 @symbol("rt.sys_alive") fn sys_alive(id: u64) u64;
@@ -323,6 +325,8 @@ export fn readdir(path: str, dest: []u8) size = {
 };
 
 export fn haltsys() never = sys_halt();
+export fn reboot() never = sys_reboot();
+export fn sync() bool = sys_sync() != 0;
 
 export fn spawn(path: str) u64 = {
 	const p = *(&path: *shdr);

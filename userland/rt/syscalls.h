@@ -19,6 +19,8 @@ typedef long ssize_t;
 #define SYS_REMOVE      8
 #define SYS_REaddir     9
 #define SYS_HALT        10
+#define SYS_REBOOT      35
+#define SYS_SYNC        36
 #define SYS_SPAWN       11
 #define SYS_ALIVE       12
 #define SYS_FRESH       13
@@ -217,6 +219,14 @@ static inline int bunix_fresh(void) {
 
 static inline void bunix_halt(void) {
     syscall0(SYS_HALT);
+}
+
+static inline void bunix_reboot(void) {
+    syscall0(SYS_REBOOT);
+}
+
+static inline int bunix_sync(void) {
+    return (int)syscall0(SYS_SYNC);
 }
 
 // The directory the process is in. A relative path is taken from there.

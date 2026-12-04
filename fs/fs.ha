@@ -518,6 +518,18 @@ fn gen_disk(buf: []u8) size = {
 	n += put_num(buf[n..], sb_sect: u64);
 	buf[n] = '\n': u8;
 	n += 1;
+	n += put_str(buf[n..], "last sector ");
+	n += put_num(buf[n..], block::last());
+	buf[n] = '\n': u8;
+	n += 1;
+	n += put_str(buf[n..], "last status ");
+	n += put_num(buf[n..], block::last_stat(): u64);
+	buf[n] = '\n': u8;
+	n += 1;
+	n += put_str(buf[n..], "last error ");
+	n += put_num(buf[n..], block::last_error(): u64);
+	buf[n] = '\n': u8;
+	n += 1;
 	return n;
 };
 
