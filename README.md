@@ -458,7 +458,6 @@ This README.md and comment from my code edited by ai because of my bad english,i
 **Sefer Qojayev**
 ```
 ```
-
 **Danis Gulmammadov**
 ```
 
