@@ -449,16 +449,16 @@ This README.md and comment from my code edited by ai because of my bad english,i
 
 ## SPECIAL THANKS!
 ```
-**Arda Kaan Gobel**
+Arda Kaan Gobel
 ```
 ```
-**Ege Kayra Gobel**
+Ege Kayra Gobel
 ```
 ```
-**Sefer Qojayev**
+Sefer Qojayev
 ```
 ```
-**Danis Gulmammadov**
+Danis Gulmammadov
 ```
 
 
