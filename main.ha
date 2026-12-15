@@ -7,6 +7,7 @@ use fb;
 use fs;
 use loader;
 use mem;
+use net;
 use paging;
 use rt;
 use sched;
@@ -171,6 +172,22 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 	if (sound::audio_present()) {
 		console::print("sb16, irq ");
 		console::printnum(sound::audio_irq_line());
+	} else {
+		console::print("none");
+	};
+	console::println("");
+
+	console::print("net:       ");
+	const netok = net::init();
+	if (netok) {
+		console::print("e1000 ");
+		console::printnum((net::our_ip() >> 24): u64);
+		console::print(".");
+		console::printnum(((net::our_ip() >> 16) & 0xFF): u64);
+		console::print(".");
+		console::printnum(((net::our_ip() >> 8) & 0xFF): u64);
+		console::print(".");
+		console::printnum((net::our_ip() & 0xFF): u64);
 	} else {
 		console::print("none");
 	};

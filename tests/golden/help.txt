@@ -132,3 +132,12 @@ bunix shell. The commands are:
   mktemp   make a fresh empty file in /tmp
   truncate set a file size: -s n file
   xargs    run a command with words from the input
+  ifconfig show or set the network address
+  ping     ICMP echo to a host: ping [-c n] host
+  route    show the default route
+  netstat  show the network sockets
+  nc       copy between the keyboard and a socket
+  httpget  fetch a page over HTTP
+  nslookup look up a host name
+  dhcp     ask a DHCP server for an address
+  www      a text web browser: www <url>

@@ -110,7 +110,7 @@ type entry = struct {
 	paths: bool,
 };
 
-const MANUAL: [133]entry = [
+const MANUAL: [142]entry = [
 	entry { name = "cat", help = "print files", builtin = true , paths = true },
 	entry { name = "cd", help = "move to another directory", builtin = true , paths = false },
 	entry { name = "pwd", help = "say where this is", builtin = true , paths = false },
@@ -244,6 +244,15 @@ const MANUAL: [133]entry = [
 	entry { name = "mktemp", help = "make a fresh empty file in /tmp", builtin = false , paths = false },
 	entry { name = "truncate", help = "set a file size: -s n file", builtin = false , paths = true },
 	entry { name = "xargs", help = "run a command with words from the input", builtin = false , paths = true },
+	entry { name = "ifconfig", help = "show or set the network address", builtin = false , paths = false },
+	entry { name = "ping", help = "ICMP echo to a host: ping [-c n] host", builtin = false , paths = false },
+	entry { name = "route", help = "show the default route", builtin = false , paths = false },
+	entry { name = "netstat", help = "show the network sockets", builtin = false , paths = false },
+	entry { name = "nc", help = "copy between the keyboard and a socket", builtin = false , paths = false },
+	entry { name = "httpget", help = "fetch a page over HTTP", builtin = false , paths = false },
+	entry { name = "nslookup", help = "look up a host name", builtin = false , paths = false },
+	entry { name = "dhcp", help = "ask a DHCP server for an address", builtin = false , paths = false },
+	entry { name = "www", help = "a text web browser: www <url>", builtin = false , paths = false },
 ];
 
 fn load_bin() void = {

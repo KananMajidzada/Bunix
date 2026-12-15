@@ -5,6 +5,7 @@ use debug;
 use fs;
 use session;
 use loader;
+use net;
 use rt;
 use sched;
 
@@ -55,6 +56,17 @@ export def GETPID: u64 = 43;
 export def SETFG: u64 = 44;
 export def SLEEP: u64 = 45;
 export def ALARM: u64 = 46;
+export def SOCKET: u64 = 47;
+export def BIND: u64 = 48;
+export def LISTEN: u64 = 49;
+export def ACCEPT: u64 = 50;
+export def CONNECT: u64 = 51;
+export def SENDTO: u64 = 52;
+export def RECVFROM: u64 = 53;
+export def SOCKCLOSE: u64 = 54;
+export def POLLNET: u64 = 55;
+export def NETINFO: u64 = 56;
+export def NETSET: u64 = 57;
 
 // Diagnostic calls need a magic word as well as the call number.
 def PANIC_MAGIC: u64 = 0x42554E49;
@@ -481,6 +493,60 @@ fn handle(regs: *architecture::registers) uintptr = {
 		return sleepcall(regs);
 	case ALARM =>
 		regs.rax = sched::alarm_set(regs.rdi);
+		return regs: uintptr;
+	case SOCKET =>
+		const sid = net::sock_create(regs.rdi: u8);
+		regs.rax = if (sid < 0) ~0u64 else sid: u64;
+		return regs: uintptr;
+	case BIND =>
+		regs.rax = if (net::sock_bind(regs.rdi: i32, regs.rsi: u32,
+			regs.rdx: u16)) 1 else 0;
+		return regs: uintptr;
+	case LISTEN =>
+		regs.rax = if (net::sock_listen(regs.rdi: i32, regs.rsi: u32)) 1 else 0;
+		return regs: uintptr;
+	case ACCEPT =>
+		const aid = net::sock_accept(regs.rdi: i32);
+		regs.rax = if (aid < 0) ~0u64 else aid: u64;
+		return regs: uintptr;
+	case CONNECT =>
+		regs.rax = if (net::sock_connect(regs.rdi: i32, regs.rsi: u32,
+			regs.rdx: u16)) 1 else 0;
+		return regs: uintptr;
+	case SENDTO =>
+		const sdata = asbuf(regs.rsi: uintptr, regs.rdx: size);
+		const sent = net::sock_sendto(regs.rdi: i32, sdata, regs.rcx: u32,
+			regs.r8: u16);
+		regs.rax = sent: u64;
+		return regs: uintptr;
+	case RECVFROM =>
+		const rbuf = asbuf(regs.rsi: uintptr, regs.rdx: size);
+		let rip: u32 = 0;
+		let rport: u16 = 0;
+		const got = net::sock_recvfrom(regs.rdi: i32, rbuf, &rip, &rport);
+		if (regs.rcx != 0) {
+			*((regs.rcx: uintptr): *u32) = rip;
+		};
+		if (regs.r8 != 0) {
+			*((regs.r8: uintptr): *u16) = rport;
+		};
+		regs.rax = got: u64;
+		return regs: uintptr;
+	case SOCKCLOSE =>
+		regs.rax = if (net::sock_close(regs.rdi: i32)) 1 else 0;
+		return regs: uintptr;
+	case POLLNET =>
+		regs.rax = if (net::sock_poll(regs.rdi: i32, regs.rsi != 0)) 1 else 0;
+		return regs: uintptr;
+	case NETINFO =>
+		const ibuf = asbuf(regs.rdi: uintptr, regs.rsi: size);
+		net::poll();
+		regs.rax = net::info_text(ibuf): u64;
+		return regs: uintptr;
+	case NETSET =>
+		net::set_cfg(regs.rdi: u32, regs.rsi: u32, regs.rdx: u32,
+			regs.rcx: u32);
+		regs.rax = 1;
 		return regs: uintptr;
 	case =>
 		regs.rax = 0xFFFFFFFFFFFFFFFF;

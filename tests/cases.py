@@ -1,6 +1,7 @@
 """QEMU regression cases for Bunix; shell commands only, no test hooks."""
 import os
 import shutil
+import socket
 import struct
 import subprocess
 import time
@@ -1127,6 +1128,111 @@ def case_mei(ctx, res):
         res.check("mei_no_duplicate_prompt", "ush> ush>" not in s)
 
 
+def case_net(ctx, res):
+    # Host services on loopback, reached from the guest at 10.0.2.2.
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    def tcp_echo():
+        srv = socket.socket()
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("0.0.0.0", 19002))
+        srv.listen(5)
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            try:
+                data = conn.recv(4096)
+                if data:
+                    conn.sendall(b"echo:" + data)
+            except OSError:
+                pass
+            conn.close()
+
+    def udp_echo():
+        srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("0.0.0.0", 19001))
+        while True:
+            try:
+                data, addr = srv.recvfrom(4096)
+            except OSError:
+                return
+            srv.sendto(b"echo:" + data, addr)
+
+    class Page(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"
+
+        def do_GET(self):
+            if self.path == "/next":
+                body = b"<html><body><p>secondpagehere</p></body></html>"
+            else:
+                body = (b"<html><body><p>bunixwebpage marker</p>"
+                        b'<p><a href="/next">next page</a></p></body></html>')
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    threading.Thread(target=tcp_echo, daemon=True).start()
+    threading.Thread(target=udp_echo, daemon=True).start()
+    threading.Thread(
+        target=lambda: HTTPServer(("0.0.0.0", 18080), Page).serve_forever(),
+        daemon=True).start()
+    time.sleep(0.3)
+
+    extra = ("-netdev", "user,id=n0", "-device", "e1000,netdev=n0")
+    with ctx.boot("net", extra=extra) as b:
+        if not booted(b, res, "net_boot_prompt"):
+            return
+        s = b.serial()
+        res.check("net_boot_line", "e1000" in s)
+        ask(b, res, "ifconfig", "addr 10.0.2.15", 15, "ifconfig")
+        ask(b, res, "route", "route default via 10.0.2.2", 15, "route")
+        ask(b, res, "dhcp", "dhcp: got 10.0.2.", 30, "dhcp")
+        ask(b, res, "ping -c 2 10.0.2.2", "2 received", 20, "ping")
+        ask(b, res, "nslookup localhost", "-> 127.0.0.1", 15, "nslookup")
+
+        # The browser first: its serial history then proves the tags went.
+        b.send("www http://10.0.2.2:18080/page")
+        res.check("www_page", b.wait_text("bunixwebpage", 20))
+        b.send("1")
+        res.check("www_follow", b.wait_text("secondpagehere", 15))
+        s = b.serial()
+        res.check("www_link_listed", "[1] /next" in s)
+        res.check("www_no_tags", "<p>bunixwebpage" not in s)
+        b.send("q")
+        res.check("www_quit", b.wait_text(PROMPT, 15))
+
+        b.send("nc 10.0.2.2 19002")
+        time.sleep(1.0)
+        b.send("hello-tcp")
+        res.check("nc_tcp_echo", b.wait_text("echo:hello-tcp", 15))
+        b.send("echo backinshell1")
+        res.check("nc_tcp_exit", b.wait_text("backinshell1", 15))
+
+        b.send("nc -u 10.0.2.2 19001")
+        time.sleep(1.0)
+        b.send("hello-udp")
+        res.check("nc_udp_echo", b.wait_text("echo:hello-udp", 15))
+        b.ser.sendall(b"\x03")
+        time.sleep(0.5)
+        b.send("echo backinshell2")
+        res.check("nc_udp_ctrlc", b.wait_text("backinshell2", 15))
+
+        ask(b, res, "httpget http://10.0.2.2:18080/page",
+            "bunixwebpage", 20, "httpget")
+        ask(b, res, "netstat", "addr 10.0.2.15", 15, "netstat")
+        s = b.serial()
+        res.check("net_no_duplicate_prompt", "ush> ush>" not in s)
+
+
 CASES = [
     ("shell", case_shell, False),
     ("perf", case_perf, False),
@@ -1145,6 +1251,7 @@ CASES = [
     ("session", case_session, False),
     ("mouse", case_mouse, False),
     ("sound", case_sound, False),
+    ("net", case_net, False),
     ("doom", case_doom, True),
 ]
 

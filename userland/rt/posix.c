@@ -19,6 +19,14 @@
 #include <stdlib.h>
 #include "syscalls.h"
 
+/* socket fds live in net.c (1000+); routed here. */
+int bunix_is_sockfd(int fd);
+ssize_t bunix_sock_read(int fd, void *buf, size_t count);
+ssize_t bunix_sock_write(int fd, const void *buf, size_t count);
+int bunix_sock_closefd(int fd);
+int bunix_sock_readable(int fd);
+int bunix_sock_writable(int fd);
+
 #define NFD 16
 #define PAGESZ 4096
 #define BUFCAP 65536
@@ -165,6 +173,7 @@ int creat(const char *p, int mode) {
 }
 
 ssize_t read(int fd, void *buf, size_t count) {
+    if (bunix_is_sockfd(fd)) return bunix_sock_read(fd, buf, count);
     bunix_dispatch_signals();
     if (fd == STDIN_FILENO) {
         // Line at a time, the way the console hands characters over.
@@ -189,6 +198,7 @@ ssize_t read(int fd, void *buf, size_t count) {
 }
 
 ssize_t write(int fd, const void *buf, size_t count) {
+    if (bunix_is_sockfd(fd)) return bunix_sock_write(fd, (void *)buf, count);
     bunix_dispatch_signals();
     if (fd == STDOUT_FILENO || fd == STDERR_FILENO) {
         return (ssize_t)bunix_write(buf, count);
@@ -213,6 +223,7 @@ ssize_t write(int fd, const void *buf, size_t count) {
 }
 
 int close(int fd) {
+    if (bunix_is_sockfd(fd)) return bunix_sock_closefd(fd);
     if (!valid(fd)) return -1;
     if (slots[fd].wronly) {
         bunix_writefile(slots[fd].path, slots[fd].buf, slots[fd].length);

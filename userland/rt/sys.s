@@ -292,6 +292,72 @@ rt.sys_alarm:
 	int $0x80
 	ret
 
+.global rt.sys_socket
+rt.sys_socket:
+	movq $47, %rax
+	int $0x80
+	ret
+
+.global rt.sys_bind
+rt.sys_bind:
+	movq $48, %rax
+	int $0x80
+	ret
+
+.global rt.sys_listen
+rt.sys_listen:
+	movq $49, %rax
+	int $0x80
+	ret
+
+.global rt.sys_accept
+rt.sys_accept:
+	movq $50, %rax
+	int $0x80
+	ret
+
+.global rt.sys_connect
+rt.sys_connect:
+	movq $51, %rax
+	int $0x80
+	ret
+
+.global rt.sys_sendto
+rt.sys_sendto:
+	movq $52, %rax
+	int $0x80
+	ret
+
+.global rt.sys_recvfrom
+rt.sys_recvfrom:
+	movq $53, %rax
+	int $0x80
+	ret
+
+.global rt.sys_sockclose
+rt.sys_sockclose:
+	movq $54, %rax
+	int $0x80
+	ret
+
+.global rt.sys_pollnet
+rt.sys_pollnet:
+	movq $55, %rax
+	int $0x80
+	ret
+
+.global rt.sys_netinfo
+rt.sys_netinfo:
+	movq $56, %rax
+	int $0x80
+	ret
+
+.global rt.sys_netset
+rt.sys_netset:
+	movq $57, %rax
+	int $0x80
+	ret
+
 .data
 .align 8
 .global rt.arg_ptr

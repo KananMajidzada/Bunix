@@ -5,6 +5,7 @@ use fb;
 use session;
 use gfx;
 use mem;
+use net;
 use paging;
 use rt;
 use sched;
@@ -1962,6 +1963,16 @@ export fn init() void = {
 	nodes[actl].gdsk = &sound::audioctl_read;
 	nodes[actl].wdsk = &sound::audioctl_write;
 	link(dev, actl);
+
+	// /dev/netcfg: "ip mask gw dns"; /dev/netinfo: full status text.
+	const netcfg = mknode("netcfg", false);
+	nodes[netcfg].gdsk = &net::cfg_read;
+	nodes[netcfg].wdsk = &net::cfg_write;
+	link(dev, netcfg);
+
+	const netinfo = mknode("netinfo", false);
+	nodes[netinfo].gdsk = &net::netinfo_read;
+	link(dev, netinfo);
 
 	const version = mknode("version", false);
 	nodes[version].gen = &gen_version;

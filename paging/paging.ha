@@ -13,24 +13,41 @@ let boot: uintptr = 0;
 // Framebuffer pages above 1 GiB are shared through boot_pdpt.
 @symbol("boot_pdpt") let boot_pdpt: [512]u64;
 
-let fbpd: uintptr = 0;
-let fb_slot: u64 = ~0u64;
+let mmpd: [4]uintptr = [0...];
+let mmslot: [4]u64 = [~0u64...];
+let mmcount: size = 0;
 
-export fn map_fb(paddr: uintptr, bytes: u64) void = {
+export fn map_mmio(paddr: uintptr, bytes: u64) void = {
 	const base = (paddr: u64) & ~0x1FFFFFu64;
 	const slot = (base >> 30) & 0x1FF;
 	const first = (base >> 21) & 0x1FF;
 	const pages = (bytes + 0x1FFFFF) >> 21;
-	if (fbpd == 0) {
-		fbpd = mem::frames_alloc(1);
-		zero(fbpd, 4096);
+	let pd: uintptr = 0;
+	for (let i = 0z; i < mmcount; i += 1) {
+		if (mmslot[i] == slot) {
+			pd = mmpd[i];
+			break;
+		};
+	};
+	if (pd == 0) {
+		if (mmcount >= len(mmpd)) {
+			return;
+		};
+		pd = mem::frames_alloc(1);
+		zero(pd, 4096);
+		mmpd[mmcount] = pd;
+		mmslot[mmcount] = slot;
+		mmcount += 1;
 	};
 	for (let i = 0u64; i < pages; i += 1) {
-		set(fbpd, first + i, ((base + (i << 21)): u64) | ENTRY_P | ENTRY_W | ENTRY_PS);
+		set(pd, first + i, ((base + (i << 21)): u64) | ENTRY_P | ENTRY_W | ENTRY_PS);
 	};
-	boot_pdpt[slot: size] = (fbpd: u64) | ENTRY_P | ENTRY_W;
-	fb_slot = slot;
+	boot_pdpt[slot: size] = (pd: u64) | ENTRY_P | ENTRY_W;
 	architecture::write_cr3(architecture::read_cr3());
+};
+
+export fn map_fb(paddr: uintptr, bytes: u64) void = {
+	map_mmio(paddr, bytes);
 };
 
 export fn init() void = {
@@ -84,8 +101,8 @@ export fn space_new() uintptr = {
 		};
 	};
 	set(pdpt, 0, (pd: u64) | ENTRY_P | ENTRY_W | ENTRY_U);
-	if (fb_slot != ~0u64) {
-		set(pdpt, fb_slot, (fbpd: u64) | ENTRY_P | ENTRY_W);
+	for (let i = 0z; i < mmcount; i += 1) {
+		set(pdpt, mmslot[i], (mmpd[i]: u64) | ENTRY_P | ENTRY_W);
 	};
 	set(pml4, 0, (pdpt: u64) | ENTRY_P | ENTRY_W | ENTRY_U);
 	return pml4;

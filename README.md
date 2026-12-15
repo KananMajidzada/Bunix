@@ -407,6 +407,29 @@ The log and then `ush>` come out on COM1 at 115200 baud, 8N1. The window
 manager, framebuffer and PS/2 devices are not started. The same path is chosen
 automatically when a disk boot finds no video device.
 
+## Networking
+
+With an e1000 network card the kernel speaks IPv4: ARP, ICMP, UDP and TCP.
+`make run` attaches one through QEMU user networking, so the guest starts
+at 10.0.2.15 with gateway 10.0.2.2 and DNS at 10.0.2.3. Run `dhcp` to take
+the address from QEMU's DHCP server instead, `ifconfig` to see or set the
+address and `route` to see the default route. The socket syscalls are
+poll-driven: a program opens a socket, connects or binds, and loops on
+readiness through `/dev/netcfg` and `/dev/netinfo`, which always hold the
+current configuration as text.
+
+The tools are `ping`, `nslookup`, `nc` (TCP or UDP, connect or listen),
+`netstat`, `httpget` and `www`, a small text browser: it prints a page
+without tags, lists its links, and follows the number you type, or `q` to
+leave. C programs get the usual socket calls, with one honest difference:
+addresses are in host byte order, so `htons` and friends are no-ops here.
+
+```sh
+dhcp
+ping -c 3 example.com
+www http://example.com/
+```
+
 ## Tests
 
 ```sh

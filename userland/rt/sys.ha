@@ -48,6 +48,17 @@ type shdr = struct {
 @symbol("rt.sys_setfg") fn sys_setfg(v: u64) u64;
 @symbol("rt.sys_sleep") fn sys_sleep(ms: u64, remptr: uintptr) u64;
 @symbol("rt.sys_alarm") fn sys_alarm(secs: u64) u64;
+@symbol("rt.sys_socket") fn sys_socket(kind: u64) u64;
+@symbol("rt.sys_bind") fn sys_bind(sock: u64, ip: u32, port: u64) u64;
+@symbol("rt.sys_listen") fn sys_listen(sock: u64, backlog: u64) u64;
+@symbol("rt.sys_accept") fn sys_accept(sock: u64) u64;
+@symbol("rt.sys_connect") fn sys_connect(sock: u64, ip: u32, port: u64) u64;
+@symbol("rt.sys_sendto") fn sys_sendto(sock: u64, ptr: uintptr, nbytes: size, ip: u32, port: u64) i64;
+@symbol("rt.sys_recvfrom") fn sys_recvfrom(sock: u64, ptr: uintptr, nbytes: size, ipptr: uintptr, portptr: uintptr) i64;
+@symbol("rt.sys_sockclose") fn sys_sockclose(sock: u64) u64;
+@symbol("rt.sys_pollnet") fn sys_pollnet(sock: u64, writable: u64) u64;
+@symbol("rt.sys_netinfo") fn sys_netinfo(ptr: uintptr, nbytes: size) u64;
+@symbol("rt.sys_netset") fn sys_netset(ip: u32, mask: u32, gw: u32, dns: u32) u64;
 @symbol("rt.sys_readat") fn sys_readat(pptr: uintptr, plen: size, dptr: uintptr, dlen: size, off: u64) u64;
 @symbol("rt.sys_writeat") fn sys_writeat(pptr: uintptr, plen: size, dptr: uintptr, dlen: size, off: u64) u64;
 @symbol("rt.sys_appendfile") fn sys_append(
@@ -296,6 +307,60 @@ export fn pause() u64 = sys_sleep(0, 0);
 
 // Sets an alarm due in secs seconds; returns the old alarm's seconds left.
 export fn alarm(secs: u64) u64 = sys_alarm(secs);
+
+// Sockets. Kinds: 1 stream, 2 datagram, 3 raw icmp.
+export fn socket_new(kind: u64) i64 = {
+	const r = sys_socket(kind);
+	if (r == ~0u64) {
+		return -1;
+	};
+	return r: i64;
+};
+
+export fn sock_bind(s: i64, ip: u32, port: u64) bool =
+	sys_bind(s: u64, ip, port) != 0;
+
+export fn sock_listen(s: i64, backlog: u64) bool =
+	sys_listen(s: u64, backlog) != 0;
+
+export fn sock_accept(s: i64) i64 = {
+	const r = sys_accept(s: u64);
+	if (r == ~0u64) {
+		return -1;
+	};
+	return r: i64;
+};
+
+export fn sock_connect(s: i64, ip: u32, port: u64) bool =
+	sys_connect(s: u64, ip, port) != 0;
+
+export fn sock_sendto(s: i64, data: []u8, ip: u32, port: u64) i64 = {
+	const d = *(&data: *shdr);
+	return sys_sendto(s: u64, d.data, d.length, ip, port);
+};
+
+// -1 when nothing is waiting; TCP gives 0 at EOF.
+export fn sock_recvfrom(s: i64, buf: []u8, ip_out: *u32, port_out: *u16) i64 = {
+	const d = *(&buf: *shdr);
+	return sys_recvfrom(s: u64, d.data, d.length,
+		ip_out: uintptr, port_out: uintptr);
+};
+
+export fn sock_close(s: i64) bool = sys_sockclose(s: u64) != 0;
+
+export fn sock_poll(s: i64, writable: bool) bool = {
+	const w: u64 = if (writable) 1 else 0;
+	return sys_pollnet(s: u64, w) != 0;
+};
+
+export fn netinfo(buf: []u8) size = {
+	const d = *(&buf: *shdr);
+	return sys_netinfo(d.data, d.length): size;
+};
+
+export fn netset(ip: u32, mask: u32, gw: u32, dns: u32) void = {
+	_ = sys_netset(ip, mask, gw, dns);
+};
 
 // The next input byte queued for whoever owns the keyboard, or zero.
 export fn peekchr() u8 = (sys_peekin() & 0xFF): u8;

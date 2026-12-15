@@ -11,6 +11,15 @@
 
 static uint64_t millis_now(void) { return syscall0(SYS_MILLIS); }
 
+/* socket fds live in net.c (1000+); routed here. */
+int bunix_is_sockfd(int fd);
+ssize_t bunix_sock_read(int fd, void *buf, size_t count);
+ssize_t bunix_sock_write(int fd, const void *buf, size_t count);
+int bunix_sock_closefd(int fd);
+int bunix_sock_readable(int fd);
+int bunix_sock_writable(int fd);
+
+
 // --- errno ---
 
 static int the_errno;
@@ -249,6 +258,14 @@ int poll(struct pollfd *fds, unsigned long nfds, int timeout) {
                 if (bunix_peekchr()) fds[i].revents |= 0x001;
             } else if (fds[i].fd == 1 || fds[i].fd == 2) {
                 fds[i].revents |= 0x004;
+            } else if (bunix_is_sockfd(fds[i].fd)) {
+                if ((fds[i].events & 0x001) && bunix_sock_readable(fds[i].fd))
+                    fds[i].revents |= 0x001;
+                if ((fds[i].events & 0x004) && bunix_sock_writable(fds[i].fd))
+                    fds[i].revents |= 0x004;
+                if (fds[i].revents == 0 && (fds[i].events & 0x001) &&
+                    bunix_sock_readable(fds[i].fd))
+                    fds[i].revents |= 0x001;
             } else if (fds[i].fd > 2) {
                 fds[i].revents = 0x001 | 0x004;
             }

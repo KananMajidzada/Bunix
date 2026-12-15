@@ -54,6 +54,17 @@ typedef long ssize_t;
 #define SYS_SETFG       44
 #define SYS_SLEEP       45
 #define SYS_ALARM       46
+#define SYS_SOCKET      47
+#define SYS_BIND        48
+#define SYS_LISTEN      49
+#define SYS_ACCEPT      50
+#define SYS_CONNECT     51
+#define SYS_SENDTO      52
+#define SYS_RECVFROM    53
+#define SYS_SOCKCLOSE   54
+#define SYS_POLLNET     55
+#define SYS_NETINFO     56
+#define SYS_NETSET      57
 
 #define BUNIX_PANIC_MAGIC 0x42554E49u
 
@@ -357,6 +368,55 @@ static inline uint64_t bunix_bell(uint64_t ses, const char *tag) {
 
 static inline size_t bunix_sessions(char *buf, size_t count) {
     return (size_t)syscall2(SYS_SESSIONS, (uint64_t)buf, count);
+}
+
+// Sockets. Ips and ports are host-order values here, not wire order.
+static inline uint64_t bunix_socket(uint64_t kind) {
+    return syscall1(SYS_SOCKET, kind);
+}
+
+static inline int bunix_bind(uint64_t sock, uint32_t ip, uint64_t port) {
+    return (int)syscall3(SYS_BIND, sock, ip, port);
+}
+
+static inline int bunix_listen(uint64_t sock, uint64_t backlog) {
+    return (int)syscall2(SYS_LISTEN, sock, backlog);
+}
+
+static inline uint64_t bunix_accept(uint64_t sock) {
+    return syscall1(SYS_ACCEPT, sock);
+}
+
+static inline int bunix_connect(uint64_t sock, uint32_t ip, uint64_t port) {
+    return (int)syscall3(SYS_CONNECT, sock, ip, port);
+}
+
+static inline long bunix_sendto(uint64_t sock, const void *buf, size_t len,
+                                uint32_t ip, uint64_t port) {
+    return (long)syscall5(SYS_SENDTO, sock, (uint64_t)buf, len, ip, port);
+}
+
+static inline long bunix_recvfrom(uint64_t sock, void *buf, size_t len,
+                                  uint32_t *ip_out, uint16_t *port_out) {
+    return (long)syscall5(SYS_RECVFROM, sock, (uint64_t)buf, len,
+                          (uint64_t)ip_out, (uint64_t)port_out);
+}
+
+static inline int bunix_sockclose(uint64_t sock) {
+    return (int)syscall1(SYS_SOCKCLOSE, sock);
+}
+
+static inline int bunix_pollnet(uint64_t sock, uint64_t writable) {
+    return (int)syscall2(SYS_POLLNET, sock, writable);
+}
+
+static inline size_t bunix_netinfo(char *buf, size_t len) {
+    return (size_t)syscall2(SYS_NETINFO, (uint64_t)buf, len);
+}
+
+static inline void bunix_netset(uint32_t ip, uint32_t mask, uint32_t gw,
+                                uint32_t dns) {
+    syscall4(SYS_NETSET, ip, mask, gw, dns);
 }
 
 #endif

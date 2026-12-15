@@ -16,7 +16,8 @@ PROGS = hello wc grep cp cc test_c fbtest tone wm tcc mei doom \
 	ps kill top theme install fsck reg \
 	sed dd cmp tee printf time pgrep killall watch less cal calc \
 	play view snap pack unpack snake chmod chown ln bao \
-	yes tac expand fold base64 sleep true false pwd echo hostname whoami mktemp truncate xargs
+	yes tac expand fold base64 sleep true false pwd echo hostname whoami mktemp truncate xargs \
+	ifconfig ping route netstat nc httpget nslookup dhcp www
 
 HARE_PROGS = $(filter-out $(C_PROGS),$(PROGS))
 C_PROGS = test_c fbtest tone
@@ -116,7 +117,7 @@ C_RT_DIR = userland/rt
 C_RT_CFLAGS = -ffreestanding -nostdlib -fno-pic -fno-pie -fno-builtin \
 	-fno-stack-protector -mno-red-zone -mfpmath=sse -O2 -fvisibility=hidden
 C_RT_SRCS = crt0.S cstart.c setjmp.S heap.c string.c stdio.c posix.c initfini.c \
-	ctype.c math.c stdlib.c scan.c stubs.c
+	ctype.c math.c stdlib.c scan.c stubs.c net.c
 # All objects depend on the headers: a stale one keeps the old syscall ABI.
 C_RT_HDRS = $(wildcard $(C_RT_DIR)/*.h) $(wildcard $(C_RT_DIR)/sys/*.h)
 C_RT_OBJS = $(patsubst %,build/rt/%.o,$(basename $(C_RT_SRCS)))
@@ -285,17 +286,20 @@ user/progs.ha: build/progs.bin $(PROG_ELFS)
 # One audio backend feeds the PC speaker and sb16; QEMU needs gtk and pa.
 run: bunix.bin
 	GDK_BACKEND=x11 $(QEMU) -m 256 -kernel bunix.bin -display gtk,grab-on-hover=on -serial stdio \
+	       -netdev user,id=net0 -device e1000,netdev=net0 \
 	       -audiodev pa,id=snd0 \
 	       -device sb16,audiodev=snd0 -M pcspk-audiodev=snd0
 
 run-nographic: bunix.bin
 	$(QEMU) -m 256 -kernel bunix.bin -display none -serial stdio \
+	       -netdev user,id=net0 -device e1000,netdev=net0 \
 	       -audiodev pa,id=snd0 \
 	       -device sb16,audiodev=snd0 -M pcspk-audiodev=snd0
 
 # WAV backend for checking sound without listening.
 run-wav: bunix.bin
 	GDK_BACKEND=x11 $(QEMU) -m 256 -kernel bunix.bin -display gtk,grab-on-hover=on -serial stdio \
+	       -netdev user,id=net0 -device e1000,netdev=net0 \
 	       -audiodev wav,id=snd0,path=/tmp/bunix.wav \
 	       -device sb16,audiodev=snd0 -M pcspk-audiodev=snd0
 
