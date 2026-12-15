@@ -222,6 +222,76 @@ rt.sys_samefile:
 	int $0x80
 	ret
 
+.global rt.sys_status
+rt.sys_status:
+	movq $37, %rax
+	int $0x80
+	ret
+
+.global rt.sys_sigpend
+rt.sys_sigpend:
+	movq $38, %rax
+	int $0x80
+	ret
+
+.global rt.sys_symlink
+rt.sys_symlink:
+	movq $39, %rax
+	int $0x80
+	ret
+
+.global rt.sys_chmod
+rt.sys_chmod:
+	movq $40, %rax
+	int $0x80
+	ret
+
+.global rt.sys_peekin
+rt.sys_peekin:
+	movq $41, %rax
+	int $0x80
+	ret
+
+.global rt.sys_chown
+rt.sys_chown:
+	movq $42, %rax
+	int $0x80
+	ret
+
+.global rt.sys_kill2
+rt.sys_kill2:
+	movq $21, %rax
+	int $0x80
+	ret
+
+.global rt.sys_getpid
+rt.sys_getpid:
+	movq $43, %rax
+	int $0x80
+	ret
+
+.global rt.sys_setfg
+rt.sys_setfg:
+	movq $44, %rax
+	int $0x80
+	ret
+
+.global rt.sys_sleep
+rt.sys_sleep:
+	movq $45, %rax
+	int $0x80
+	testq %rsi, %rsi
+	je 1f
+	movq %rdx, (%rsi)
+1:
+	ret
+
+.global rt.sys_alarm
+rt.sys_alarm:
+	movq $46, %rax
+	int $0x80
+	ret
+
 .data
 .align 8
 .global rt.arg_ptr

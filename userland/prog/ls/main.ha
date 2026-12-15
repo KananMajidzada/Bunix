@@ -71,21 +71,84 @@ fn join(dir: []u8, name: []u8) []u8 = {
 	return fullbuf[..n];
 };
 
-// One entry with its kind and its size.
+// one entry, long form
 fn show_long(dir: []u8, name: []u8) void = {
 	const full = join(dir, name);
-	const isdir = rt::isdir(*(&full: *str));
+	let bytes: u64 = 0;
+	let kind: u32 = 0;
+	let mtime: u64 = 0;
+	let mode: u32 = 0;
+	_ = rt::statx(*(&full: *str), &bytes, &kind, &mtime, &mode);
 	rt::write(name);
 	for (let i = len(name); i < 24; i += 1) {
 		rt::putc(' ');
 	};
-	if (isdir) {
+	if (kind != 0) {
 		rt::print("dir ");
 	} else {
 		rt::print("    ");
 	};
-	rt::printnum(rt::filesize(*(&full: *str)));
+	rt::printnum(bytes);
+	rt::print(" ");
+	// mode string, then owner, then date
+	rt::putc(if (kind != 0) ('d': u8) else ('-': u8));
+	for (let b = 8; b >= 0; b -= 1) {
+		const bit: u32 = 1 << (b: u32);
+		const ch: u8 = if (b % 3 == 2) 'r': u8
+		else if (b % 3 == 1) 'w': u8
+		else 'x': u8;
+		rt::putc(if ((mode & bit) != 0) ch else ('-': u8));
+	};
+	rt::print(" ");
+	if ((mode >> 12) == 0) {
+		rt::print("root");
+	} else {
+		rt::printnum((mode >> 12): u64);
+	};
+	rt::print(" ");
+	show_date(mtime);
 	rt::println("");
+};
+
+// ymd from epoch days
+fn show_date(secs: u64) void = {
+	const days = (secs / 86400): i64;
+	let z = days + 719468;
+	const era = z / 146097;
+	const doe = z - era * 146097;
+	const yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+	let y = yoe + era * 400;
+	const doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	const mp = (5 * doy + 2) / 153;
+	const d = doy - (153 * mp + 2) / 5 + 1;
+	const m = if (mp < 10) mp + 3 else mp - 9;
+	if (m <= 2) {
+		y += 1;
+	};
+	print_pad(y: u64, 4);
+	rt::putc('-': u8);
+	print_pad(m: u64, 2);
+	rt::putc('-': u8);
+	print_pad(d: u64, 2);
+};
+
+fn print_pad(v: u64, width: size) void = {
+	let buf: [20]u8 = [0...];
+	let i = len(buf);
+	let n = v;
+	if (n == 0) {
+		i -= 1;
+		buf[i] = '0': u8;
+	};
+	for (n > 0) {
+		i -= 1;
+		buf[i] = ((n % 10): u8) + ('0': u8);
+		n /= 10;
+	};
+	for (let k = len(buf) - i; k < width; k += 1) {
+		rt::putc('0': u8);
+	};
+	rt::write(buf[i..]);
 };
 
 // A file that is not in a directory, with its size.

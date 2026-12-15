@@ -28,6 +28,11 @@ let gptparts: [GPTCOUNT * GPTENT]u8 = [0...];
 let gpthead: [512]u8 = [0...];
 let answerbuf: [64]u8 = [0...];
 
+// write progress totals
+let prog_total: u64 = 0;
+let prog_done: u64 = 0;
+let prog_last: u64 = 999;
+
 export @symbol("main") fn main() void = {
 	rt::println("Bunix installer.");
 	rt::println("");
@@ -110,6 +115,19 @@ export @symbol("main") fn main() void = {
 		return;
 	};
 
+	// read stage2 first so the total is known
+	let stage: [8192]u8 = [0...];
+	const sn = rt::readfile(STAGE2, stage[..]);
+	if (sn == 0) {
+		rt::println("failed to read the second stage.");
+		return;
+	};
+	prog_total = 512 + (sn: u64) + ksize;
+	if (gpt) {
+		prog_total += 34304;
+	};
+	progress(0);
+
 	let sector: [512]u8 = [0...];
 	const bs = rt::readfile(BOOTSEC, sector[..]);
 	if (bs == 0) {
@@ -138,63 +156,60 @@ export @symbol("main") fn main() void = {
 	sector[510] = 0x55;
 	sector[511] = 0xAA;
 
-	rt::print("Writing the boot sector... ");
 	if (rt::writeat(DISK, sector[..], 0) != 512) {
-		rt::println("failed.");
+		rt::println("\rfailed.");
 		show_disk_error();
 		return;
 	};
-	rt::println("done.");
+	progress(512);
+	step_done("Writing the boot sector...");
 
 	if (gpt) {
-		rt::print("Writing the GPT... ");
 		if (!write_gpt(nsect, ksect, dstart)) {
-			rt::println("failed.");
+			rt::println("\rfailed.");
 			show_disk_error();
 			return;
 		};
-		rt::println("done.");
+		step_done("Writing the GPT...");
 	};
 
-	rt::print("Writing the second stage... ");
-	let stage: [8192]u8 = [0...];
-	const sn = rt::readfile(STAGE2, stage[..]);
-	if (sn == 0) {
-		rt::println("failed to read the second stage.");
-		return;
+	// stage2 goes in sector-sized pieces
+	let soff: u64 = 0;
+	for (soff < (sn: u64)) {
+		let cn: u64 = (sn: u64) - soff;
+		if (cn > SECT) {
+			cn = SECT;
+		};
+		if (rt::writeat(DISK, stage[(soff: size)..(soff + cn): size],
+				(stage2 * SECT) + soff) != (cn: size)) {
+			rt::println("\rfailed.");
+			show_disk_error();
+			return;
+		};
+		progress(cn);
+		soff += cn;
 	};
-	if (rt::writeat(DISK, stage[..sn], stage2 * SECT) != sn) {
-		rt::println("failed.");
-		show_disk_error();
-		return;
-	};
-	rt::println("done.");
+	step_done("Writing the second stage...");
 
-	rt::print("Writing the kernel... ");
 	let buf: [4096]u8 = [0...];
 	let off: u64 = 0;
-	let next: u64 = 0;
 	for (off < ksize) {
-		if (off >= next) {
-			rt::printnum((off * 100) / ksize);
-			rt::print("% ");
-			next = off + 1024 * 1024;
-		};
 		const n = rt::readat(KERNEL, off, buf[..]);
 		if (n == 0) {
-			rt::println("failed to read the kernel image.");
+			rt::println("\rfailed to read the kernel image.");
 			return;
 		};
 		if (rt::writeat(DISK, buf[..n], (KERNLBA * SECT) + off) != n) {
-			rt::print("failed to write the kernel at ");
+			rt::print("\rfailed to write the kernel at ");
 			rt::printnum(off);
 			rt::println(".");
 			show_disk_error();
 			return;
 		};
+		progress(n: u64);
 		off += (n: u64);
 	};
-	rt::println("100% done.");
+	step_done("Writing the kernel...");
 	rt::print("Syncing disk... ");
 	if (!rt::sync()) {
 		rt::println("failed.");
@@ -324,6 +339,41 @@ fn partition(entry: []u8, status: u8, lba: u64, count: u64, kind: u8) void = {
 };
 
 // Stage2 lives at sector 34, after primary GPT entries.
+// redraws on each new percent; counts only bytes already written
+fn progress(bytes: u64) void = {
+	prog_done += bytes;
+	if (prog_total == 0) {
+		return;
+	};
+	let pct = (prog_done * 100) / prog_total;
+	if (pct > 100) {
+		pct = 100;
+	};
+	if (pct == prog_last) {
+		return;
+	};
+	prog_last = pct;
+	rt::print("\r<");
+	const filled = ((pct * 50) / 100): size;
+	for (let i = 0z; i < filled; i += 1) {
+		rt::print("-");
+	};
+	rt::print(">");
+	for (let i = filled; i < 50; i += 1) {
+		rt::print("-");
+	};
+	rt::print(" ");
+	rt::printnum(pct);
+	rt::print("%   ");
+};
+
+// ends a progress line with the step text
+fn step_done(msg: str) void = {
+	rt::print("\r");
+	rt::print(msg);
+	rt::println(" done.");
+};
+
 fn write_gpt(nsect: u64, ksect: u64, dstart: u64) bool = {
 	for (let i = 0z; i < len(gptparts); i += 1) {
 		gptparts[i] = 0;
@@ -338,6 +388,7 @@ fn write_gpt(nsect: u64, ksect: u64, dstart: u64) bool = {
 	if (rt::writeat(DISK, gpthead[..], SECT) != 512) {
 		return false;
 	};
+	progress(512);
 	if (!gpt_parts(2)) {
 		return false;
 	};
@@ -346,7 +397,11 @@ fn write_gpt(nsect: u64, ksect: u64, dstart: u64) bool = {
 	if (!gpt_parts(nsect - 33)) {
 		return false;
 	};
-	return rt::writeat(DISK, gpthead[..], (nsect - 1) * SECT) == 512;
+	if (rt::writeat(DISK, gpthead[..], (nsect - 1) * SECT) != 512) {
+		return false;
+	};
+	progress(512);
+	return true;
 };
 
 fn gpt_parts(start: u64) bool = {
@@ -356,6 +411,7 @@ fn gpt_parts(start: u64) bool = {
 				(start + (i: u64)) * SECT) != 512) {
 			return false;
 		};
+		progress(512);
 	};
 	return true;
 };

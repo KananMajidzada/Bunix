@@ -1,8 +1,8 @@
 // signal.h - signals.
 //
-// Bunix does not deliver signals: a fault kills the process. The names and the
-// shapes are here so a program that installs a handler still builds, and so
-// that one which merely checks the names gets the right answer.
+// The kernel queues signals sent with kill(); the runtime delivers them at
+// read/write boundaries and inside poll/waitpid. A signal with no handler
+// takes its default action.
 
 #ifndef BUNIX_SIGNAL_H
 #define BUNIX_SIGNAL_H

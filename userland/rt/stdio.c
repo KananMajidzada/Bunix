@@ -528,9 +528,13 @@ int fgetc(FILE *f) {
     if (f->bufpos >= f->buflen) {
         size_t done = 0;
         while (done < BUFSIZ) {
-            ssize_t n = read(f->fd, f->buf + done, BUFSIZ - done);
+            size_t want = BUFSIZ - done;
+            ssize_t n = read(f->fd, f->buf + done, want);
             if (n <= 0) { f->flags |= F_EOF; break; }
             done += (size_t)n;
+            // A short read is all there is for now: a terminal line, or the
+            // end of a file. Asking again would block for a second line.
+            if ((size_t)n < want) break;
         }
         f->bufpos = 0;
         f->buflen = done;

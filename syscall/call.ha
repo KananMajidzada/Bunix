@@ -45,6 +45,16 @@ export def BELL: u64 = 32;
 export def SESSIONS: u64 = 33;
 export def SAMEFILE: u64 = 34;
 export def SYNC: u64 = 36;
+export def STATUS: u64 = 37;
+export def SIGPEND: u64 = 38;
+export def SYMLINK: u64 = 39;
+export def CHMOD: u64 = 40;
+export def PEEKIN: u64 = 41;
+export def CHOWN: u64 = 42;
+export def GETPID: u64 = 43;
+export def SETFG: u64 = 44;
+export def SLEEP: u64 = 45;
+export def ALARM: u64 = 46;
 
 // Diagnostic calls need a magic word as well as the call number.
 def PANIC_MAGIC: u64 = 0x42554E49;
@@ -117,7 +127,7 @@ fn redirectpath(regs: *architecture::registers) u64 = {
 	if (!fs::exists(path)) {
 		fs::create(path, false);
 	};
-	let st = fs::filestat { length = 0, isdir = false };
+	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
 	let place = 0u64;
 	if (fs::stat(path, &st)) {
 		place = st.length;
@@ -152,12 +162,18 @@ fn removepath(regs: *architecture::registers) u64 = {
 // rdx receives the size; rcx receives 1 for a directory, 0 for a file.
 fn statpath(regs: *architecture::registers) u64 = {
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
-	let st = fs::filestat { length = 0, isdir = false };
+	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
 	if (!fs::stat(path, &st)) {
 		return 0;
 	};
 	*((regs.rdx: uintptr): *u64) = st.length;
 	*((regs.rcx: uintptr): *u32) = if (st.isdir) 1 else 0;
+	if (regs.r8 != 0) {
+		*((regs.r8: uintptr): *u64) = st.mtime;
+	};
+	if (regs.r9 != 0) {
+		*((regs.r9: uintptr): *u32) = st.mode;
+	};
 	return 1;
 };
 
@@ -198,7 +214,7 @@ fn inherit_redirect(id: size) void = {
 		return;
 	};
 	let place = sched::redirect_place(sched::current_id());
-	let st = fs::filestat { length = 0, isdir = false };
+	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
 	if (fs::stat(path, &st)) {
 		place = st.length;
 	};
@@ -211,6 +227,12 @@ fn pslist(regs: *architecture::registers) u64 = {
 };
 
 fn killpid(regs: *architecture::registers) u64 = {
+	// Signal zero and nine stop the thread outright. Any other signal is
+	// queued for the thread's own shim to deliver or ignore.
+	const sig = regs.rsi;
+	if (sig != 0 && sig != 9) {
+		return if (sched::sigsend(regs.rdi: size, sig)) 1 else 0;
+	};
 	return if (sched::kill(regs.rdi: size)) 1 else 0;
 };
 
@@ -293,10 +315,18 @@ fn cwdpath(regs: *architecture::registers) u64 = {
 	return n: u64;
 };
 
+// rdi is millis (zero waits forever). The reply is 0 when the time is
+// up, 1 when a signal woke the sleeper, with millis left in rdx.
+fn sleepcall(regs: *architecture::registers) uintptr = {
+	regs.rax = 0;
+	sched::sleep_start(regs.rdi);
+	return sched::tick(regs);
+};
+
 fn handle(regs: *architecture::registers) uintptr = {
 	switch (regs.rax) {
 	case EXIT =>
-		sched::retire();
+		sched::retire_with(regs.rdi & 0xFF);
 		return sched::tick(regs);
 	case WRITE =>
 		regs.rax = writeout(regs);
@@ -418,6 +448,39 @@ fn handle(regs: *architecture::registers) uintptr = {
 		return regs: uintptr;
 	case SESSIONS =>
 		regs.rax = session_records(regs);
+		return regs: uintptr;
+	case STATUS =>
+		regs.rax = sched::status(regs.rdi: size);
+		return regs: uintptr;
+	case SIGPEND =>
+		regs.rax = sched::sig_take();
+		return regs: uintptr;
+	case SYMLINK =>
+		const target = asstr(regs.rdx: uintptr, regs.rcx: size);
+		const linkpath = asstr(regs.rdi: uintptr, regs.rsi: size);
+		regs.rax = if (fs::symlink(target, linkpath)) 1 else 0;
+		return regs: uintptr;
+	case CHMOD =>
+		const mpath = asstr(regs.rdi: uintptr, regs.rsi: size);
+		regs.rax = if (fs::chmod(mpath, regs.rdx: u32)) 1 else 0;
+		return regs: uintptr;
+	case CHOWN =>
+		const opath = asstr(regs.rdi: uintptr, regs.rsi: size);
+		regs.rax = if (fs::chown(opath, regs.rdx: u8)) 1 else 0;
+		return regs: uintptr;
+	case PEEKIN =>
+		regs.rax = sched::peek_focus(): u64;
+		return regs: uintptr;
+	case GETPID =>
+		regs.rax = sched::current_id(): u64;
+		return regs: uintptr;
+	case SETFG =>
+		regs.rax = if (sched::set_fg_current(regs.rdi)) 1 else 0;
+		return regs: uintptr;
+	case SLEEP =>
+		return sleepcall(regs);
+	case ALARM =>
+		regs.rax = sched::alarm_set(regs.rdi);
 		return regs: uintptr;
 	case =>
 		regs.rax = 0xFFFFFFFFFFFFFFFF;

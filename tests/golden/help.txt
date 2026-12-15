@@ -23,6 +23,7 @@ bunix shell. The commands are:
   which    say where a command is
   man      say what a command does
   uptime   say how long the machine has been up
+  date     show the RTC date and time
   free     say how much memory is left
   vol      say or set the sound volume: vol [0-100]
   sleep    wait for a number of seconds
@@ -37,8 +38,12 @@ bunix shell. The commands are:
   help     say what can be done
   tutorial a walk through the system
   exit     leave the shell
+  exec     run a command and leave the shell
   halt     stop the machine
   poweroff stop the machine
+  shutdown stop the machine
+  reboot   restart the machine
+  sync     flush disk writes
   sort     sort the lines: -n numbers, -r back, -u one of each
   uniq     drop the lines that repeat
   head     the first lines: -n N or -N
@@ -75,6 +80,8 @@ bunix shell. The commands are:
   kill     stop a process
   top      a live process view; q quits, k kills
   theme    show or set desktop colors
+  wm       start the kit desktop: wm kit or wm:kit
+  bao      the bao tiling desktop: wm bao or wm:bao
   install  put Bunix on a disk
   fsck     check the disk filesystem: --fix to repair
   hello    say hello from a program of its own
@@ -84,3 +91,44 @@ bunix shell. The commands are:
   type     say what a command is
   pushd    remember a directory and move
   popd     go back to a remembered directory
+  source   run the lines in a file
+  jobs     list background jobs
+  fg       bring a background job forward
+  bg       start a job in the background
+  wait     wait for a job or a pid
+  sed      edit lines streamingly: sed script file
+  dd       copy blocks: dd if=f of=g bs=n count=n
+  cmp      say if two files differ
+  tee      copy input to files and the screen
+  printf   formatted output
+  time     run a command and time it
+  pgrep    find pids by command name
+  killall  signal processes by name
+  watch    run a command again and again
+  less     read a file a page at a time
+  cal      a calendar month
+  calc     evaluate arithmetic
+  play     play a wav file
+  view     show a ppm or bmp picture
+  snap     save the screen to a ppm file
+  pack     put files into one archive
+  unpack   take an archive apart
+  snake    a small game; arrows or wasd, q quits
+  chmod    set file mode bits
+  chown    set file owner id
+  ln       ln -s target link: make a symbolic link
+  yes      print a line forever
+  tac      print a file backwards, line by line
+  expand   tabs to spaces: -t n the width
+  fold     wrap long lines: -w n the width
+  base64   base64 a file, -d to decode
+  sleep    wait for seconds
+  true     succeed, doing nothing
+  false    fail, doing nothing
+  pwd      say where this is
+  echo     say a line back
+  hostname print this machine name
+  whoami   print who is running things
+  mktemp   make a fresh empty file in /tmp
+  truncate set a file size: -s n file
+  xargs    run a command with words from the input

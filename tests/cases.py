@@ -120,9 +120,9 @@ SECT = 512
 RECOFF = 0x180
 SBBACK = 32
 SBLOG = 128
-DGEN = 464
-DCRC = 468
-LOGLEN = 112
+DGEN = 482
+DCRC = 486
+LOGLEN = 124
 
 
 def quote(line):
@@ -236,6 +236,10 @@ def case_shell(ctx, res):
         ask(b, res, "ll /bin", "reg", 10, "alias_runs")
         ask(b, res, "history", "alias ll=ls -l", 10, "history")
         ask(b, res, "unalias ll", PROMPT, 10, "alias_forget")
+        ask(b, res, "echo $((2 + 3 * 4))", "14", 10, "arith_expand")
+        ask(b, res, "echo $(echo hi)", "hi", 10, "cmd_subst")
+        ask(b, res, "echo x{1..3}y", "x1y x2y x3y", 10, "brace_range")
+        ask(b, res, "echo {a,b}", "a b", 10, "brace_list")
 
         # Up used to erase the prompt while recalling a command.
         ask(b, res, "clear", PROMPT, 10, "clear")
@@ -278,8 +282,9 @@ def case_installer(ctx, res):
         if not booted(b, res, "small_boot"):
             return
         ask(b, res, "install", "Bunix installer.", 20, "small_installer")
-        ask(b, res, "yes", "The disk is too small to hold Bunix.", 20,
-            "small_rejected")
+        b.wait_text("ush> ", 20)
+        res.check("small_rejected",
+                  "The disk is too small to hold Bunix." in b.serial())
         res.check("no_success_line", "Bunix is on the disk" not in b.serial())
         with open(small, "rb") as f:
             first = f.read(SECT)
@@ -483,7 +488,7 @@ def root(path):
 
 def find_entry(buf, name):
     for i in range(buf[0]):
-        off = 1 + i * 42
+        off = 1 + i * 48
         nlen = buf[off + 1]
         nm = bytes(buf[off + 2:off + 2 + nlen]).decode("ascii", "replace")
         if nm == name:
@@ -504,9 +509,9 @@ def make_log(gen, parent, idx, old, new, count):
     wle(log, 12, idx)
     wle(log, 16, count)
     wle(log, 20, count)
-    log[24:66] = old
-    log[66:108] = new
-    wle(log, 108, crc(log[:108]))
+    log[24:72] = old
+    log[72:120] = new
+    wle(log, 120, crc(log[:120]))
     return log
 
 
@@ -565,7 +570,7 @@ def case_fsck(ctx, res):
     sb = rd(rollback, sb_off(rollback), SECT)
     buf = root(rollback)
     idx, off = find_entry(buf, "diskprobe")
-    old = bytes(buf[off:off + 42])
+    old = bytes(buf[off:off + 48])
     new = bytearray(old)
     wle(new, 34, 2)
     wle(new, 38, 1)
@@ -586,14 +591,14 @@ def case_fsck(ctx, res):
     sb = rd(forward, sb_off(forward), SECT)
     buf = root(forward)
     idx, off = find_entry(buf, "diskprobe.c")
-    old = bytes(buf[off:off + 42])
+    old = bytes(buf[off:off + 48])
     new = bytearray(old)
     wle(new, 34, 0)
     wle(new, 38, 0)
     gen = rle(sb, 16) + 1
     wr(forward, sb_off(forward) + SBLOG,
        make_log(gen, 1, idx, old, new, buf[0]))
-    buf[off:off + 42] = new
+    buf[off:off + 48] = new
     wle(buf, DGEN, gen)
     save_root(forward, buf)
     serial = disk_commands(ctx, res, "fsck-forward", forward, [

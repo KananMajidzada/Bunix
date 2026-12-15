@@ -4,7 +4,7 @@ type shdr = struct {
 	capacity: size,
 };
 
-@symbol("rt.sys_exit") fn sys_exit() never;
+@symbol("rt.sys_exit") fn sys_exit(code: u64) never;
 @symbol("rt.sys_write") fn sys_write(ptr: uintptr, n: size) u64;
 @symbol("rt.sys_read") fn sys_read(
 	pptr: uintptr,
@@ -31,12 +31,23 @@ type shdr = struct {
 @symbol("rt.sys_spawn_shared") fn sys_spawn_shared(pptr: uintptr, plen: size) u64;
 @symbol("rt.sys_alive") fn sys_alive(id: u64) u64;
 @symbol("rt.sys_fresh") fn sys_fresh() u64;
-@symbol("rt.sys_stat") fn sys_stat(pptr: uintptr, plen: size, sizeptr: uintptr, modeptr: uintptr) u64;
+@symbol("rt.sys_stat") fn sys_stat(pptr: uintptr, plen: size, sizeptr: uintptr, modeptr: uintptr, timeptr: uintptr, mdptr: uintptr) u64;
 @symbol("rt.sys_screen") fn sys_screen(rowsp: uintptr, colsp: uintptr) u64;
 @symbol("rt.sys_chdir") fn sys_chdir(pptr: uintptr, plen: size) u64;
 @symbol("rt.sys_pwd") fn sys_pwd(dptr: uintptr, dlen: size) u64;
 @symbol("rt.sys_ps") fn sys_ps(dptr: uintptr, dlen: size) u64;
 @symbol("rt.sys_kill") fn sys_kill(id: u64) u64;
+@symbol("rt.sys_kill2") fn sys_kill2(id: u64, sig: u64) u64;
+@symbol("rt.sys_status") fn sys_status(id: u64) u64;
+@symbol("rt.sys_sigpend") fn sys_sigpend() u64;
+@symbol("rt.sys_peekin") fn sys_peekin() u64;
+@symbol("rt.sys_symlink") fn sys_symlink(pptr: uintptr, plen: size, tptr: uintptr, tlen: size) u64;
+@symbol("rt.sys_chmod") fn sys_chmod(pptr: uintptr, plen: size, mode: u64) u64;
+@symbol("rt.sys_chown") fn sys_chown(pptr: uintptr, plen: size, uid: u64) u64;
+@symbol("rt.sys_getpid") fn sys_getpid() u64;
+@symbol("rt.sys_setfg") fn sys_setfg(v: u64) u64;
+@symbol("rt.sys_sleep") fn sys_sleep(ms: u64, remptr: uintptr) u64;
+@symbol("rt.sys_alarm") fn sys_alarm(secs: u64) u64;
 @symbol("rt.sys_readat") fn sys_readat(pptr: uintptr, plen: size, dptr: uintptr, dlen: size, off: u64) u64;
 @symbol("rt.sys_writeat") fn sys_writeat(pptr: uintptr, plen: size, dptr: uintptr, dlen: size, off: u64) u64;
 @symbol("rt.sys_appendfile") fn sys_append(
@@ -130,7 +141,9 @@ export fn printnum(n: u64) void = {
 	write(buf[i..]);
 };
 
-export fn exit() never = sys_exit();
+export fn exit() never = sys_exit(0);
+
+export fn exit_with(code: u64) never = sys_exit(code);
 
 export fn page_alloc(pages: u64) uintptr = sys_alloc(pages);
 
@@ -161,19 +174,32 @@ export fn readfile(path: str, dest: []u8) size = {
 	return sys_read(p.data, p.length, d.data, d.length): size;
 };
 
-// Scratch for the size syscall: bytes at offset 0, kind at offset 8. A
-// package-level buffer, since the call needs their addresses.
-let statbuf: [16]u8 = [0...];
+// Scratch for the size syscall: bytes at 0, kind at 8, time at 16 and
+// mode at 24. A package-level buffer, since the call needs their addresses.
+let statbuf: [32]u8 = [0...];
 
 fn stat_of(path: str, bytes: *u64, kind: *u32) bool = {
 	const p = *(&path: *shdr);
 	statbuf[0] = 0;
 	statbuf[8] = 0;
-	if (sys_stat(p.data, p.length, &statbuf[0]: uintptr, &statbuf[8]: uintptr) == 0) {
+	if (sys_stat(p.data, p.length, &statbuf[0]: uintptr, &statbuf[8]: uintptr, &statbuf[16]: uintptr, &statbuf[24]: uintptr) == 0) {
 		return false;
 	};
 	*bytes = *((&statbuf[0]: uintptr): *u64);
 	*kind = *((&statbuf[8]: uintptr): *u32);
+	return true;
+};
+
+// Size, kind, modification time and mode (permissions low, owner above).
+export fn statx(path: str, bytes: *u64, kind: *u32, mtime: *u64, mode: *u32) bool = {
+	const p = *(&path: *shdr);
+	if (sys_stat(p.data, p.length, &statbuf[0]: uintptr, &statbuf[8]: uintptr, &statbuf[16]: uintptr, &statbuf[24]: uintptr) == 0) {
+		return false;
+	};
+	*bytes = *((&statbuf[0]: uintptr): *u64);
+	*kind = *((&statbuf[8]: uintptr): *u32);
+	*mtime = *((&statbuf[16]: uintptr): *u64);
+	*mode = *((&statbuf[24]: uintptr): *u32);
 	return true;
 };
 
@@ -234,6 +260,60 @@ export fn ps() []u8 = {
 // Stops a process.
 export fn kill(id: u64) bool = {
 	return sys_kill(id) != 0;
+};
+
+// Queues a signal for a process; its own shim delivers it.
+export fn sigsend(id: u64, sig: u64) bool = {
+	return sys_kill2(id, sig) != 0;
+};
+
+// This process's id.
+export fn mypid() u64 = sys_getpid();
+
+// Hands the keyboard to a pid, or back to the shell with ~0.
+export fn setfg(v: u64) bool = sys_setfg(v) != 0;
+
+// The exit code of a finished process, or ~0 while it still runs.
+export fn status(id: u64) u64 = sys_status(id);
+
+// The signals queued for this process, collected and cleared.
+export fn sigpending() u64 = sys_sigpend();
+
+// Sleeps ms millis in the kernel. Returns 0 when the time is up, 1 when
+// a signal woke it early (remaining millis go to rem when given).
+export fn sleep_ms_rem(ms: u64, rem: *u64) u64 = sys_sleep(ms, rem: uintptr);
+
+export fn sleep_ms(ms: u64) u64 = {
+	if (ms == 0) {
+		cop();
+		return 0;
+	};
+	return sys_sleep(ms, 0);
+};
+
+// Waits until a signal arrives, then returns 1.
+export fn pause() u64 = sys_sleep(0, 0);
+
+// Sets an alarm due in secs seconds; returns the old alarm's seconds left.
+export fn alarm(secs: u64) u64 = sys_alarm(secs);
+
+// The next input byte queued for whoever owns the keyboard, or zero.
+export fn peekchr() u8 = (sys_peekin() & 0xFF): u8;
+
+export fn symlink(target: str, path: str) bool = {
+	const t = *(&target: *shdr);
+	const p = *(&path: *shdr);
+	return sys_symlink(p.data, p.length, t.data, t.length) != 0;
+};
+
+export fn chmod(path: str, mode: u64) bool = {
+	const p = *(&path: *shdr);
+	return sys_chmod(p.data, p.length, mode) != 0;
+};
+
+export fn chown(path: str, uid: u64) bool = {
+	const p = *(&path: *shdr);
+	return sys_chown(p.data, p.length, uid) != 0;
 };
 
 export fn readat(path: str, off: u64, dest: []u8) size = {

@@ -119,6 +119,12 @@ fn parse(b: []u8) bool = {
 		if (!color(val, &c)) {
 			continue;
 		};
+		if (tiling) {
+			// Bao is white, gray and black only.
+			const g = (((c >> 16) & 0xFF) * 299 + ((c >> 8) & 0xFF) * 587 +
+				(c & 0xFF) * 114) / 1000;
+			c = ((g << 16) | (g << 8) | g): u32;
+		};
 		if (eqstr(key, "desktop")) {
 			desktop = c;
 		} else if (eqstr(key, "window_bg")) {

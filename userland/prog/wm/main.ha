@@ -1,5 +1,6 @@
 use fb;
 use rt;
+use wmkit;
 
 // WM user program. Kernel gives bytes/frames through /dev files.
 
@@ -68,7 +69,7 @@ fn terminal() bool = {
 		did = true;
 		let i = 0z;
 		for (i + 1 < n) {
-			feed(b[i]: size, b[i + 1]);
+			wmkit::feed(b[i]: size, b[i + 1]);
 			i += 2;
 		};
 	};
@@ -84,18 +85,18 @@ fn requests() bool = {
 	const name = b[1..1 + (b[0]: size)];
 	const id = b[1 + (b[0]: size)]: size;
 	const from = b[2 + (b[0]: size)]: size;
-	const wi = claim_gfx(name, id, from);
-	set_out_win(wi);
+	const wi = wmkit::claim_gfx(name, id, from);
+	wmkit::set_out_win(wi);
 	let w = 0z;
 	let h = 0z;
-	gfx_dims(&w, &h);
-	// Kernel no-session is ~0; kit NONE is a small slot marker.
-	const answer = if (wi == NONE) ~0z else wi;
+	wmkit::gfx_dims(&w, &h);
+	// Kernel no-session is ~0; kit wmkit::NONE is a small slot marker.
+	const answer = if (wi == wmkit::NONE) ~0z else wi;
 	let reply: [32]u8 = [0...];
 	put64(reply[..], 0, answer: u64);
 	put64(reply[..], 8, w: u64);
 	put64(reply[..], 16, h: u64);
-	put64(reply[..], 24, gfx_surface(): u64);
+	put64(reply[..], 24, wmkit::gfx_surface(): u64);
 	_ = rt::writefile("/dev/gfxreply", reply[..]);
 	return true;
 };
@@ -120,7 +121,7 @@ fn frames() bool = {
 	const wi = get64(hdr[..], 0): size;
 	const off = get64(hdr[..], 8);
 	const count = get64(hdr[..], 16): size;
-	if (wi == NONE || count == 0 || count > MAXFRAME) {
+	if (wi == wmkit::NONE || count == 0 || count > MAXFRAME) {
 		return false;
 	};
 	if (frame_scratch == 0) {
@@ -132,7 +133,7 @@ fn frames() bool = {
 	const got = rt::readat("/dev/gfxframe", 32,
 		bytes(frame_scratch, count));
 	if (got > 0) {
-		draw_frame(wi, bytes(frame_scratch, got), off);
+		wmkit::draw_frame(wi, bytes(frame_scratch, got), off);
 	};
 	return true;
 };
@@ -148,7 +149,7 @@ fn flips() bool = {
 		return false;
 	};
 	lastflip = seq;
-	return surface_show(get64(hdr[..], 0): size);
+	return wmkit::surface_show(get64(hdr[..], 0): size);
 };
 
 fn exits() bool = {
@@ -156,7 +157,7 @@ fn exits() bool = {
 	const n = rt::readfile("/dev/sessionexit", b[..]);
 	let i = 0z;
 	for (i + 1 < n) {
-		release_owner(b[i]: size);
+		wmkit::release_owner(b[i]: size);
 		i += 2;
 	};
 	return i > 0;
@@ -182,13 +183,13 @@ let lasth: size = ~0z;
 let lastfocus: size = ~0z;
 
 fn report_state() void = {
-	if (take_fresh()) {
+	if (wmkit::take_fresh()) {
 		const one: [1]u8 = [0];
 		_ = rt::writefile("/dev/sessionfresh", one[..]);
 	};
 	let w = 0z;
 	let h = 0z;
-	gfx_dims(&w, &h);
+	wmkit::gfx_dims(&w, &h);
 	if (w != lastw || h != lasth) {
 		lastw = w;
 		lasth = h;
@@ -197,7 +198,7 @@ fn report_state() void = {
 		put64(d[..], 8, h: u64);
 		_ = rt::writefile("/dev/gfxdims", d[..]);
 	};
-	const wi = focus_win();
+	const wi = wmkit::focus_win();
 	if (wi != lastfocus) {
 		lastfocus = wi;
 		const one: [1]u8 = [wi: u8];
@@ -205,7 +206,44 @@ fn report_state() void = {
 	};
 };
 
+fn arg_is(word: str) bool = {
+	const a = rt::arg();
+	const b = *(&a: *[]u8);
+	const w = *(&word: *[]u8);
+	let i = 0z;
+	for (i < len(b)) {
+		for (i < len(b) && b[i] == (' ': u8)) {
+			i += 1;
+		};
+		let j = i;
+		for (j < len(b) && b[j] != (' ': u8)) {
+			j += 1;
+		};
+		if (j > i && j - i == len(w)) {
+			let k = 0z;
+			for (k < len(w) && b[i + k] == w[k]) {
+				k += 1;
+			};
+			if (k == len(w)) {
+				return true;
+			};
+		};
+		i = j;
+	};
+	return false;
+};
+
 export @symbol("main") fn main() void = {
+	if (arg_is("bao")) {
+		rt::println("wm: starting bao");
+		const pid = rt::spawn_shared("/bin/bao");
+		if (pid != ~0u64) {
+			for (rt::alive(pid)) {
+				rt::cop();
+			};
+		};
+		return;
+	};
 	const init = has_flag("--init");
 	if (!init) {
 		rt::println("wm: starting terminal shell");
@@ -217,10 +255,10 @@ export @symbol("main") fn main() void = {
 		rt::println("wm: no framebuffer");
 		return;
 	};
-	load();
-	new_win_hook = &on_new_window;
-	close_hook = &on_close_window;
-	begin(init);
+	wmkit::load();
+	wmkit::new_win_hook = &on_new_window;
+	wmkit::close_hook = &on_close_window;
+	wmkit::begin(init);
 	let ev: [8]u8 = [0...];
 	for (true) {
 		let work = terminal();
@@ -242,13 +280,13 @@ export @symbol("main") fn main() void = {
 				break;
 			};
 			const e = *(&ev: *mouseev);
-			_ = mouse(e.dx: int, e.dy: int, e.btn);
+			_ = wmkit::mouse(e.dx: int, e.dy: int, e.btn);
 			work = true;
 		};
-		poll();
+		wmkit::poll();
 		report_state();
-		flush();
-		sync();
+		wmkit::flush();
+		wmkit::sync();
 		rt::cop();
 	};
 };

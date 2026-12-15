@@ -1,7 +1,8 @@
 use lib;
+use posix;
 use rt;
 
-def MAXEXTPROG: size = 64;
+def MAXEXTPROG: size = 128;
 def ARENASZ: size = 65536;
 def SCRATCHSZ: size = 1024;
 def MAXNAME: size = 32;
@@ -51,8 +52,43 @@ let dirstack: [MAXDIRS][512]u8 = [[0...], [0...], [0...], [0...], [0...],
 let dirlens: [MAXDIRS]size = [0...];
 let ndirs: size = 0;
 
-// A command line with an alias put in it.
+// a command line with an alias put in it.
 let expbuf: [EXPMAX]u8 = [0...];
+
+// $? and what the last command left behind
+let last_status: u64 = 0;
+
+// background jobs
+type job = struct {
+	pid: u64,
+	cmd: [48]u8,
+	cmdlen: size,
+	active: bool,
+};
+let jobs: [8]job = [job {
+	pid = 0, cmd = [0...], cmdlen = 0, active = false,
+}...];
+
+// $ expansion writes here, four slots so a sourced line cannot
+// overwrite one an outer line is still using
+let varbufs: [2048]u8 = [0...];
+let varflip: size = 0;
+
+// $((...)) arithmetic state, $(...) capture, and exec leaving the shell
+let ae_buf: [256]u8 = [0...];
+let ae_src: []u8 = ae_buf[..0];
+let ae_at: size = 0;
+let ae_bad: bool = false;
+let cmdsub_buf: [512]u8 = [0...];
+let cmdsub_depth: size = 0;
+let exec_exit: bool = false;
+
+// scratch for < and background lines
+let inbuf: [512]u8 = [0...];
+let bgbuf: [512]u8 = [0...];
+let srcline: [256]u8 = [0...];
+let source_depth: size = 0;
+let source_stop: bool = false;
 
 // A command line with the names that match a pattern put in it, and the
 // names themselves on the way.
@@ -74,7 +110,7 @@ type entry = struct {
 	paths: bool,
 };
 
-const MANUAL: [89]entry = [
+const MANUAL: [133]entry = [
 	entry { name = "cat", help = "print files", builtin = true , paths = true },
 	entry { name = "cd", help = "move to another directory", builtin = true , paths = false },
 	entry { name = "pwd", help = "say where this is", builtin = true , paths = false },
@@ -114,6 +150,7 @@ const MANUAL: [89]entry = [
 	entry { name = "help", help = "say what can be done", builtin = true , paths = false },
 	entry { name = "tutorial", help = "a walk through the system", builtin = true , paths = false },
 	entry { name = "exit", help = "leave the shell", builtin = true , paths = false },
+	entry { name = "exec", help = "run a command and leave the shell", builtin = true , paths = false },
 	entry { name = "halt", help = "stop the machine", builtin = true , paths = false },
 	entry { name = "poweroff", help = "stop the machine", builtin = true , paths = false },
 	entry { name = "shutdown", help = "stop the machine", builtin = true , paths = false },
@@ -155,6 +192,8 @@ const MANUAL: [89]entry = [
 	entry { name = "kill", help = "stop a process", builtin = false , paths = false },
 	entry { name = "top", help = "a live process view; q quits, k kills", builtin = false , paths = false },
 	entry { name = "theme", help = "show or set desktop colors", builtin = false , paths = false },
+	entry { name = "wm", help = "start the kit desktop: wm kit or wm:kit", builtin = false , paths = false },
+	entry { name = "bao", help = "the bao tiling desktop: wm bao or wm:bao", builtin = false , paths = false },
 	entry { name = "install", help = "put Bunix on a disk", builtin = false , paths = false },
 	entry { name = "fsck", help = "check the disk filesystem: --fix to repair", builtin = false , paths = false },
 	entry { name = "hello", help = "say hello from a program of its own", builtin = false , paths = false },
@@ -164,10 +203,51 @@ const MANUAL: [89]entry = [
 	entry { name = "type", help = "say what a command is", builtin = true , paths = false },
 	entry { name = "pushd", help = "remember a directory and move", builtin = true , paths = true },
 	entry { name = "popd", help = "go back to a remembered directory", builtin = true , paths = false },
+	entry { name = "source", help = "run the lines in a file", builtin = true , paths = true },
+	entry { name = "jobs", help = "list background jobs", builtin = true , paths = false },
+	entry { name = "fg", help = "bring a background job forward", builtin = true , paths = false },
+	entry { name = "bg", help = "start a job in the background", builtin = true , paths = false },
+	entry { name = "wait", help = "wait for a job or a pid", builtin = true , paths = false },
+	entry { name = "sed", help = "edit lines streamingly: sed script file", builtin = false , paths = true },
+	entry { name = "dd", help = "copy blocks: dd if=f of=g bs=n count=n", builtin = false , paths = true },
+	entry { name = "cmp", help = "say if two files differ", builtin = false , paths = true },
+	entry { name = "tee", help = "copy input to files and the screen", builtin = false , paths = true },
+	entry { name = "printf", help = "formatted output", builtin = false , paths = false },
+	entry { name = "time", help = "run a command and time it", builtin = false , paths = false },
+	entry { name = "pgrep", help = "find pids by command name", builtin = false , paths = false },
+	entry { name = "killall", help = "signal processes by name", builtin = false , paths = false },
+	entry { name = "watch", help = "run a command again and again", builtin = false , paths = false },
+	entry { name = "less", help = "read a file a page at a time", builtin = false , paths = true },
+	entry { name = "cal", help = "a calendar month", builtin = false , paths = false },
+	entry { name = "calc", help = "evaluate arithmetic", builtin = false , paths = false },
+	entry { name = "play", help = "play a wav file", builtin = false , paths = true },
+	entry { name = "view", help = "show a ppm or bmp picture", builtin = false , paths = true },
+	entry { name = "snap", help = "save the screen to a ppm file", builtin = false , paths = true },
+	entry { name = "pack", help = "put files into one archive", builtin = false , paths = true },
+	entry { name = "unpack", help = "take an archive apart", builtin = false , paths = true },
+	entry { name = "snake", help = "a small game; arrows or wasd, q quits", builtin = false , paths = false },
+	entry { name = "chmod", help = "set file mode bits", builtin = false , paths = true },
+	entry { name = "chown", help = "set file owner id", builtin = false , paths = true },
+	entry { name = "ln", help = "ln -s target link: make a symbolic link", builtin = false , paths = true },
+	entry { name = "yes", help = "print a line forever", builtin = false , paths = false },
+	entry { name = "tac", help = "print a file backwards, line by line", builtin = false , paths = true },
+	entry { name = "expand", help = "tabs to spaces: -t n the width", builtin = false , paths = true },
+	entry { name = "fold", help = "wrap long lines: -w n the width", builtin = false , paths = true },
+	entry { name = "base64", help = "base64 a file, -d to decode", builtin = false , paths = true },
+	entry { name = "sleep", help = "wait for seconds", builtin = false , paths = false },
+	entry { name = "true", help = "succeed, doing nothing", builtin = false , paths = false },
+	entry { name = "false", help = "fail, doing nothing", builtin = false , paths = false },
+	entry { name = "pwd", help = "say where this is", builtin = false , paths = false },
+	entry { name = "echo", help = "say a line back", builtin = false , paths = false },
+	entry { name = "hostname", help = "print this machine name", builtin = false , paths = false },
+	entry { name = "whoami", help = "print who is running things", builtin = false , paths = false },
+	entry { name = "mktemp", help = "make a fresh empty file in /tmp", builtin = false , paths = false },
+	entry { name = "truncate", help = "set a file size: -s n file", builtin = false , paths = true },
+	entry { name = "xargs", help = "run a command with words from the input", builtin = false , paths = true },
 ];
 
 fn load_bin() void = {
-	let buf: [512]u8 = [0...];
+	let buf: [2048]u8 = [0...];
 	const n = rt::readdir("/bin", buf[..]);
 	if (n == 0) {
 		return;
@@ -315,7 +395,14 @@ export @symbol("main") fn main() void = {
 };
 
 fn shell() void = {
+	// rc runs once at startup, if there is one
+	if (rt::exists("/usr/etc/rc")) {
+		run_source_file("/usr/etc/rc");
+	};
+	source_stop = false;
 	for (true) {
+		reap_jobs(true);
+		source_stop = false;
 		rt::print("ush> ");
 		let lb: [LINEMAX]u8 = [0...];
 		const n = read_line(lb[..]);
@@ -370,9 +457,1041 @@ fn strip_quotes(word: str) str = {
 };
 
 fn run_line(line: []u8) bool = {
-	hist_add(line);
+	if (source_depth == 0) {
+		hist_add(line);
+	};
 	const expanded = expand_alias(line);
-	return run_pipe(expanded, expanded[0..0], 0);
+	const withvars = expand_vars(expanded);
+	return run_chain(withvars, 0);
+};
+
+// ; runs the next bit anyway, && only after success, || only after failure
+fn run_chain(line: []u8, op: size) bool = {
+	let at = 0z;
+	let kind = 0z;
+	let oplen = 0z;
+	find_chain_op(line, &at, &kind, &oplen);
+	const seg = if (kind == 0) line else line[..at];
+	const go = op == 0 || (op == 1 && last_status == 0)
+		|| (op == 2 && last_status != 0);
+	if (go) {
+		const t = trim_slice(seg);
+		if (len(t) > 0 && !run_segment(t)) {
+			return false;
+		};
+		if (source_stop) {
+			return true;
+		};
+	};
+	if (kind == 0) {
+		return true;
+	};
+	const nextop = if (kind == 3) 0z else kind;
+	return run_chain(line[at + oplen..], nextop);
+};
+
+// first ; or && or || outside quotes. kind: 1 &&, 2 ||, 3 ;
+fn find_chain_op(line: []u8, at: *size, kind: *size, oplen: *size) void = {
+	*at = 0;
+	*kind = 0;
+	*oplen = 0;
+	let quote = 0u8;
+	for (let i = 0z; i < len(line); i += 1) {
+		const c = line[i];
+		if (quote != 0) {
+			if (c == quote) {
+				quote = 0;
+			};
+			continue;
+		};
+		if (c == ('"': u8) || c == ('\'': u8)) {
+			quote = c;
+			continue;
+		};
+		if (c == (';': u8)) {
+			*at = i;
+			*kind = 3;
+			*oplen = 1;
+			return;
+		};
+		if (i + 1 < len(line) && line[i + 1] == c
+				&& (c == ('&': u8) || c == ('|': u8))) {
+			*at = i;
+			*kind = if (c == ('&': u8)) 1 else 2;
+			*oplen = 2;
+			return;
+		};
+	};
+};
+
+// a lone & puts the left side in the background
+fn run_segment(seg: []u8) bool = {
+	const amp = find_single_amp(seg);
+	if (amp == NOBAR) {
+		return run_pipe(seg, seg[0..0], 0);
+	};
+	const left = trim_slice(seg[..amp]);
+	if (len(left) > 0) {
+		run_background(left);
+	};
+	const right = trim_slice(seg[amp + 1..]);
+	if (len(right) == 0) {
+		return true;
+	};
+	return run_segment(right);
+};
+
+fn find_single_amp(line: []u8) size = {
+	let quote = 0u8;
+	for (let i = 0z; i < len(line); i += 1) {
+		const c = line[i];
+		if (quote != 0) {
+			if (c == quote) {
+				quote = 0;
+			};
+			continue;
+		};
+		if (c == ('"': u8) || c == ('\'': u8)) {
+			quote = c;
+			continue;
+		};
+		if (c == ('&': u8)) {
+			if (i + 1 < len(line) && line[i + 1] == ('&': u8)) {
+				i += 1;
+				continue;
+			};
+			return i;
+		};
+	};
+	return NOBAR;
+};
+
+fn trim_slice(b: []u8) []u8 = {
+	let s = 0z;
+	let e = len(b);
+	for (s < e && (b[s] == (' ': u8) || b[s] == ('\t': u8))) {
+		s += 1;
+	};
+	for (e > s && (b[e - 1] == (' ': u8) || b[e - 1] == ('\t': u8))) {
+		e -= 1;
+	};
+	return b[s..e];
+};
+
+fn env_val(name: []u8) []u8 = {
+	for (let i = 0z; i < env_count; i += 1) {
+		if (eqname(env_names[i][..], name)) {
+			return env_vals[i][..namelen(env_vals[i][..])];
+		};
+	};
+	return name[0..0];
+};
+
+// $NAME from the env, $? last status. single quotes stop it.
+fn expand_vars(line: []u8) []u8 = {
+	const base = varflip * 512;
+	varflip += 1;
+	if (varflip >= 4) {
+		varflip = 0;
+	};
+	let n = 0z;
+	let quote = 0u8;
+	let i = 0z;
+	for (i < len(line)) {
+		const c = line[i];
+		if (quote == ('\'': u8)) {
+			if (n < 512) {
+				varbufs[base + n] = c;
+				n += 1;
+			};
+			if (c == ('\'': u8)) {
+				quote = 0;
+			};
+			i += 1;
+			continue;
+		};
+		if (c == ('\'': u8) && quote == 0) {
+			quote = ('\'': u8);
+			if (n < 512) {
+				varbufs[base + n] = c;
+				n += 1;
+			};
+			i += 1;
+			continue;
+		};
+		if (c == ('"': u8)) {
+			quote = if (quote == ('"': u8)) 0 else ('"': u8);
+			if (n < 512) {
+				varbufs[base + n] = c;
+				n += 1;
+			};
+			i += 1;
+			continue;
+		};
+		if (c == ('$': u8)) {
+			if (i + 1 < len(line) && line[i + 1] == ('(': u8)) {
+				if (i + 2 < len(line) && line[i + 2] == ('(': u8)) {
+					// $(( expr ))
+					let j = i + 3;
+					let depth = 0z;
+					let end = len(line);
+					let found = false;
+					for (j < len(line)) {
+						const d = line[j];
+						if (d == ('(': u8)) {
+							depth += 1;
+						} else if (d == (')': u8)) {
+							if (depth == 0) {
+								if (j + 1 < len(line)
+										&& line[j + 1] == (')': u8)) {
+									end = j;
+									found = true;
+								};
+								break;
+							};
+							depth -= 1;
+						};
+						j += 1;
+					};
+					if (found) {
+						const v = ae_eval(line[i + 3..end]);
+						n = put_signed_at(varbufs[base..], n, v);
+						i = end + 2;
+						continue;
+					};
+				} else {
+					// $( cmd )
+					let depth = 1z;
+					let j = i + 2;
+					let end = len(line);
+					let found = false;
+					let q = 0u8;
+					for (j < len(line)) {
+						const d = line[j];
+						if (q != 0) {
+							if (d == q) {
+								q = 0;
+							};
+						} else if (d == ('"': u8) || d == ('\'': u8)) {
+							q = d;
+						} else if (d == ('(': u8)) {
+							depth += 1;
+						} else if (d == (')': u8)) {
+							depth -= 1;
+							if (depth == 0) {
+								end = j;
+								found = true;
+								break;
+							};
+						};
+						j += 1;
+					};
+					if (found) {
+						const got = cmd_subst(line[i + 2..end]);
+						for (let k = 0z; k < len(got) && n < 512; k += 1) {
+							varbufs[base + n] = got[k];
+							n += 1;
+						};
+						i = end + 1;
+						continue;
+					};
+				};
+			};
+			if (i + 1 < len(line) && line[i + 1] == ('{': u8)) {
+				// ${NAME} and ${NAME:-word}
+				let j = i + 2;
+				for (j < len(line) && line[j] != ('}': u8)) {
+					j += 1;
+				};
+				if (j < len(line)) {
+					const inside = line[i + 2..j];
+					let cut = len(inside);
+					let defmode = false;
+					for (let k = 0z; k + 1 < len(inside); k += 1) {
+						if (inside[k] == (':': u8)
+								&& inside[k + 1] == ('-': u8)) {
+							cut = k;
+							defmode = true;
+							break;
+						};
+					};
+					const val = env_val(inside[..cut]);
+					let emit = val;
+					if (defmode && len(val) == 0) {
+						emit = inside[cut + 2..];
+					};
+					for (let k = 0z; k < len(emit) && n < 512; k += 1) {
+						varbufs[base + n] = emit[k];
+						n += 1;
+					};
+					i = j + 1;
+					continue;
+				};
+			};
+			if (i + 1 < len(line) && line[i + 1] == ('?': u8)) {
+				n = put_num_at(varbufs[base..], n, last_status);
+				i += 2;
+				continue;
+			};
+			let j = i + 1;
+			for (j < len(line) && is_name_char(line[j])) {
+				j += 1;
+			};
+			if (j > i + 1) {
+				const val = env_val(line[i + 1..j]);
+				for (let k = 0z; k < len(val) && n < 512; k += 1) {
+					varbufs[base + n] = val[k];
+					n += 1;
+				};
+				i = j;
+				continue;
+			};
+		};
+		if (quote == 0 && c == ('{': u8)) {
+			const bend = brace_expand(line, i, varbufs[base..], &n);
+			if (bend != ~0z) {
+				i = bend;
+				continue;
+			};
+		};
+		if (n < 512) {
+			varbufs[base + n] = c;
+			n += 1;
+		};
+		i += 1;
+	};
+	return varbufs[base..base + n];
+};
+
+fn is_name_char(c: u8) bool = {
+	return (c >= ('0': u8) && c <= ('9': u8))
+		|| (c >= ('a': u8) && c <= ('z': u8))
+		|| (c >= ('A': u8) && c <= ('Z': u8)) || c == ('_': u8);
+};
+
+fn put_num_at(buf: []u8, at: size, v: u64) size = {
+	let tmp: [20]u8 = [0...];
+	let i = len(tmp);
+	let n = v;
+	if (n == 0) {
+		i -= 1;
+		tmp[i] = '0': u8;
+	};
+	for (n > 0) {
+		i -= 1;
+		tmp[i] = ((n % 10): u8) + ('0': u8);
+		n /= 10;
+	};
+	let m = at;
+	for (let j = i; j < len(tmp) && m < len(buf); j += 1) {
+		buf[m] = tmp[j];
+		m += 1;
+	};
+	return m;
+};
+
+fn put_signed_at(buf: []u8, at: size, v: i64) size = {
+	let n = at;
+	if (v < 0 && n < len(buf)) {
+		buf[n] = ('-': u8);
+		n += 1;
+	};
+	const mag: u64 = if (v < 0) ((-v): u64) else (v: u64);
+	return put_num_at(buf, n, mag);
+};
+
+fn is_name_start(c: u8) bool = {
+	return (c >= ('a': u8) && c <= ('z': u8))
+		|| (c >= ('A': u8) && c <= ('Z': u8)) || c == ('_': u8);
+};
+
+fn parse_int_slice(s: []u8, ok: *bool) i64 = {
+	*ok = false;
+	if (len(s) == 0) {
+		return 0;
+	};
+	let i = 0z;
+	let neg = false;
+	if (s[0] == ('-': u8)) {
+		neg = true;
+		i = 1;
+		if (len(s) == 1) {
+			return 0;
+		};
+	};
+	let v: i64 = 0;
+	for (i < len(s)) {
+		const d = s[i];
+		if (d < ('0': u8) || d > ('9': u8)) {
+			return 0;
+		};
+		v = v * 10 + ((d - ('0': u8)): i64);
+		i += 1;
+	};
+	*ok = true;
+	if (neg) {
+		return -v;
+	};
+	return v;
+};
+
+// $((expr)): integers, + - * / %, comparisons, **, assignments, variables
+fn ae_eval(src: []u8) i64 = {
+	ae_src = src;
+	ae_at = 0;
+	ae_bad = false;
+	const v = ae_assign();
+	ae_skip();
+	if (ae_at != len(ae_src)) {
+		ae_bad = true;
+	};
+	if (ae_bad) {
+		return 0;
+	};
+	return v;
+};
+
+fn ae_skip() void = {
+	for (ae_at < len(ae_src)
+			&& (ae_src[ae_at] == (' ': u8) || ae_src[ae_at] == ('\t': u8))) {
+		ae_at += 1;
+	};
+};
+
+fn ae_assign() i64 = {
+	ae_skip();
+	const save = ae_at;
+	if (ae_at < len(ae_src) && is_name_start(ae_src[ae_at])) {
+		let j = ae_at;
+		for (j < len(ae_src) && is_name_char(ae_src[j])) {
+			j += 1;
+		};
+		let k = j;
+		for (k < len(ae_src)
+				&& (ae_src[k] == (' ': u8) || ae_src[k] == ('\t': u8))) {
+			k += 1;
+		};
+		let aop = 0u8;
+		let oplen = 0z;
+		if (k < len(ae_src)) {
+			const oc = ae_src[k];
+			if (oc == ('=': u8)
+					&& !(k + 1 < len(ae_src) && ae_src[k + 1] == ('=': u8))) {
+				aop = ('=': u8);
+				oplen = 1;
+			} else if ((oc == ('+': u8) || oc == ('-': u8)
+					|| oc == ('*': u8) || oc == ('/': u8)
+					|| oc == ('%': u8)) && k + 1 < len(ae_src)
+					&& ae_src[k + 1] == ('=': u8)) {
+				aop = oc;
+				oplen = 2;
+			};
+		};
+		if (aop != 0) {
+			const name = ae_src[ae_at..j];
+			const old = ae_val_int(env_val(name));
+			ae_at = k + oplen;
+			let v = ae_assign();
+			if (aop == ('+': u8)) {
+				v = old + v;
+			} else if (aop == ('-': u8)) {
+				v = old - v;
+			} else if (aop == ('*': u8)) {
+				v = old * v;
+			} else if (aop == ('/': u8)) {
+				if (v == 0) {
+					ae_bad = true;
+				};
+				v = if (v == 0) 0 else old / v;
+			} else if (aop == ('%': u8)) {
+				if (v == 0) {
+					ae_bad = true;
+				};
+				v = if (v == 0) 0 else old % v;
+			};
+			let nb: [24]u8 = [0...];
+			const m = put_signed_at(nb[..], 0, v);
+			env_set(name, nb[..m]);
+			return v;
+		};
+		ae_at = save;
+	};
+	return ae_cmp();
+};
+
+fn ae_cmp() i64 = {
+	let v = ae_add();
+	for (true) {
+		ae_skip();
+		if (ae_at >= len(ae_src)) {
+			break;
+		};
+		const c = ae_src[ae_at];
+		const c2 = if (ae_at + 1 < len(ae_src)) ae_src[ae_at + 1] else 0u8;
+		let op = 0;
+		if (c == ('=': u8) && c2 == ('=': u8)) {
+			op = 1;
+			ae_at += 2;
+		} else if (c == ('!': u8) && c2 == ('=': u8)) {
+			op = 2;
+			ae_at += 2;
+		} else if (c == ('<': u8) && c2 == ('=': u8)) {
+			op = 5;
+			ae_at += 2;
+		} else if (c == ('>': u8) && c2 == ('=': u8)) {
+			op = 6;
+			ae_at += 2;
+		} else if (c == ('<': u8)) {
+			op = 3;
+			ae_at += 1;
+		} else if (c == ('>': u8)) {
+			op = 4;
+			ae_at += 1;
+		} else {
+			break;
+		};
+		const r = ae_add();
+		if (op == 1) {
+			v = if (v == r) 1 else 0;
+		} else if (op == 2) {
+			v = if (v != r) 1 else 0;
+		} else if (op == 3) {
+			v = if (v < r) 1 else 0;
+		} else if (op == 4) {
+			v = if (v > r) 1 else 0;
+		} else if (op == 5) {
+			v = if (v <= r) 1 else 0;
+		} else {
+			v = if (v >= r) 1 else 0;
+		};
+	};
+	return v;
+};
+
+fn ae_add() i64 = {
+	let v = ae_mul();
+	for (true) {
+		ae_skip();
+		if (ae_at >= len(ae_src)) {
+			break;
+		};
+		const c = ae_src[ae_at];
+		if (c == ('+': u8)) {
+			ae_at += 1;
+			v += ae_mul();
+		} else if (c == ('-': u8)) {
+			ae_at += 1;
+			v -= ae_mul();
+		} else {
+			break;
+		};
+	};
+	return v;
+};
+
+fn ae_mul() i64 = {
+	let v = ae_pow();
+	for (true) {
+		ae_skip();
+		if (ae_at >= len(ae_src)) {
+			break;
+		};
+		const c = ae_src[ae_at];
+		if (c == ('*': u8)) {
+			if (ae_at + 1 < len(ae_src) && ae_src[ae_at + 1] == ('*': u8)) {
+				break;
+			};
+			ae_at += 1;
+			v *= ae_pow();
+		} else if (c == ('/': u8)) {
+			ae_at += 1;
+			const r = ae_pow();
+			if (r == 0) {
+				ae_bad = true;
+			} else {
+				v /= r;
+			};
+		} else if (c == ('%': u8)) {
+			ae_at += 1;
+			const r = ae_pow();
+			if (r == 0) {
+				ae_bad = true;
+			} else {
+				v %= r;
+			};
+		} else {
+			break;
+		};
+	};
+	return v;
+};
+
+fn ae_pow() i64 = {
+	let v = ae_unary();
+	ae_skip();
+	if (ae_at + 1 < len(ae_src) && ae_src[ae_at] == ('*': u8)
+			&& ae_src[ae_at + 1] == ('*': u8)) {
+		ae_at += 2;
+		const e = ae_pow();
+		if (e < 0) {
+			return 0;
+		};
+		let r: i64 = 1;
+		let k = 0u64;
+		for (k < (e: u64)) {
+			r *= v;
+			k += 1;
+		};
+		return r;
+	};
+	return v;
+};
+
+fn ae_unary() i64 = {
+	ae_skip();
+	if (ae_at < len(ae_src)) {
+		const c = ae_src[ae_at];
+		if (c == ('-': u8)) {
+			ae_at += 1;
+			return -ae_unary();
+		};
+		if (c == ('+': u8)) {
+			ae_at += 1;
+			return ae_unary();
+		};
+		if (c == ('!': u8)) {
+			ae_at += 1;
+			const v = ae_unary();
+			return if (v == 0) 1 else 0;
+		};
+	};
+	return ae_atom();
+};
+
+fn ae_val_int(s: []u8) i64 = {
+	let i = 0z;
+	let neg = false;
+	if (i < len(s) && s[i] == ('-': u8)) {
+		neg = true;
+		i += 1;
+	};
+	let v: i64 = 0;
+	let any = false;
+	for (i < len(s)) {
+		const d = s[i];
+		if (d >= ('0': u8) && d <= ('9': u8)) {
+			v = v * 10 + ((d - ('0': u8)): i64);
+			any = true;
+			i += 1;
+		} else {
+			break;
+		};
+	};
+	if (!any) {
+		return 0;
+	};
+	if (neg) {
+		return -v;
+	};
+	return v;
+};
+
+fn ae_atom() i64 = {
+	ae_skip();
+	if (ae_at >= len(ae_src)) {
+		ae_bad = true;
+		return 0;
+	};
+	const c = ae_src[ae_at];
+	if (c == ('(': u8)) {
+		ae_at += 1;
+		const v = ae_assign();
+		ae_skip();
+		if (ae_at < len(ae_src) && ae_src[ae_at] == (')': u8)) {
+			ae_at += 1;
+		} else {
+			ae_bad = true;
+		};
+		return v;
+	};
+	if (c == ('$': u8)) {
+		ae_at += 1;
+		if (ae_at < len(ae_src) && ae_src[ae_at] == ('?': u8)) {
+			ae_at += 1;
+			return (last_status: i64);
+		};
+		let j = ae_at;
+		for (j < len(ae_src) && is_name_char(ae_src[j])) {
+			j += 1;
+		};
+		if (j == ae_at) {
+			ae_bad = true;
+			return 0;
+		};
+		const val = env_val(ae_src[ae_at..j]);
+		ae_at = j;
+		return ae_val_int(val);
+	};
+	if (is_name_start(c)) {
+		let j = ae_at;
+		for (j < len(ae_src) && is_name_char(ae_src[j])) {
+			j += 1;
+		};
+		const val = env_val(ae_src[ae_at..j]);
+		ae_at = j;
+		return ae_val_int(val);
+	};
+	if (c >= ('0': u8) && c <= ('9': u8)) {
+		if (c == ('0': u8) && ae_at + 1 < len(ae_src)
+				&& (ae_src[ae_at + 1] == ('x': u8)
+					|| ae_src[ae_at + 1] == ('X': u8))) {
+			ae_at += 2;
+			let v: i64 = 0;
+			let any = false;
+			for (ae_at < len(ae_src)) {
+				const d = ae_src[ae_at];
+				let dig: i64 = -1;
+				if (d >= ('0': u8) && d <= ('9': u8)) {
+					dig = ((d - ('0': u8)): i64);
+				} else if (d >= ('a': u8) && d <= ('f': u8)) {
+					dig = ((d - ('a': u8)): i64) + 10;
+				} else if (d >= ('A': u8) && d <= ('F': u8)) {
+					dig = ((d - ('A': u8)): i64) + 10;
+				} else {
+					break;
+				};
+				v = v * 16 + dig;
+				any = true;
+				ae_at += 1;
+			};
+			if (!any) {
+				ae_bad = true;
+			};
+			return v;
+		};
+		let v: i64 = 0;
+		for (ae_at < len(ae_src) && ae_src[ae_at] >= ('0': u8)
+				&& ae_src[ae_at] <= ('9': u8)) {
+			v = v * 10 + ((ae_src[ae_at] - ('0': u8)): i64);
+			ae_at += 1;
+		};
+		return v;
+	};
+	ae_bad = true;
+	ae_at += 1;
+	return 0;
+};
+
+// $(cmd): run cmd with output to a temp file, read it back without the
+// trailing newlines, inner newlines become spaces
+fn cmd_subst(inner: []u8) []u8 = {
+	if (cmdsub_depth >= 2) {
+		return cmdsub_buf[..0];
+	};
+	cmdsub_depth += 1;
+	let got: []u8 = cmdsub_buf[..0];
+	if (rt::redirect("/tmp/.cmdsub", false)) {
+		source_depth += 1;
+		_ = run_line(inner);
+		source_depth -= 1;
+		rt::redirect("", false);
+		const k = rt::readfile("/tmp/.cmdsub", cmdsub_buf[..]);
+		let e = k;
+		for (e > 0 && cmdsub_buf[e - 1] == ('\n': u8)) {
+			e -= 1;
+		};
+		for (let i = 0z; i < e; i += 1) {
+			if (cmdsub_buf[i] == ('\n': u8)
+					|| cmdsub_buf[i] == ('\r': u8)) {
+				cmdsub_buf[i] = (' ': u8);
+			};
+		};
+		got = cmdsub_buf[..e];
+	};
+	cmdsub_depth -= 1;
+	return got;
+};
+
+// {a,b} and {1..9}/{a..z} in one word: rewrites the word already in out
+// as the choices separated by spaces. ~0z when this is not a brace.
+fn brace_expand(line: []u8, at: size, out: []u8, pn: *size) size = {
+	let close = at + 1;
+	for (close < len(line)) {
+		const d = line[close];
+		if (d == ('{': u8) || d == (' ': u8) || d == ('\t': u8)) {
+			return ~0z;
+		};
+		if (d == ('}': u8)) {
+			break;
+		};
+		close += 1;
+	};
+	if (close >= len(line) || close == at + 1) {
+		return ~0z;
+	};
+	const inside = line[at + 1..close];
+	let alts: [64][]u8 = [[]...];
+	let gen: [64][24]u8 = [[0...]...];
+	let ngen = 0z;
+	let nalt = 0z;
+	let has_comma = false;
+	for (let i = 0z; i < len(inside); i += 1) {
+		if (inside[i] == (',': u8)) {
+			has_comma = true;
+			break;
+		};
+	};
+	if (has_comma) {
+		let start = 0z;
+		for (let i = 0z; i <= len(inside); i += 1) {
+			if (i == len(inside) || inside[i] == (',': u8)) {
+				if (nalt < len(alts)) {
+					alts[nalt] = inside[start..i];
+					nalt += 1;
+				};
+				start = i + 1;
+			};
+		};
+	} else {
+		let dots = ~0z;
+		for (let i = 0z; i + 1 < len(inside); i += 1) {
+			if (inside[i] == ('.': u8) && inside[i + 1] == ('.': u8)) {
+				dots = i;
+				break;
+			};
+		};
+		if (dots == ~0z) {
+			return ~0z;
+		};
+		const lo_s = inside[..dots];
+		const hi_s = inside[dots + 2..];
+		let lo_ok = false;
+		let hi_ok = false;
+		const lo = parse_int_slice(lo_s, &lo_ok);
+		const hi = parse_int_slice(hi_s, &hi_ok);
+		if (lo_ok && hi_ok) {
+			let width = 0z;
+			if (len(lo_s) > width) {
+				width = len(lo_s);
+			};
+			if (len(hi_s) > width) {
+				width = len(hi_s);
+			};
+			let padded = false;
+			if ((len(lo_s) > 1 && lo_s[0] == ('0': u8))
+					|| (len(hi_s) > 1 && hi_s[0] == ('0': u8))) {
+				padded = true;
+			};
+			let v = lo;
+			for (true) {
+				if (ngen >= 64) {
+					break;
+				};
+				let m = 0z;
+				let neg = false;
+				let mag = v;
+				if (v < 0) {
+					neg = true;
+					mag = -v;
+				};
+				let tmp: [20]u8 = [0...];
+				let ti = len(tmp);
+				let x = mag;
+				if (x == 0) {
+					ti -= 1;
+					tmp[ti] = ('0': u8);
+				};
+				for (x > 0) {
+					ti -= 1;
+					tmp[ti] = ((x % 10): u8) + ('0': u8);
+					x /= 10;
+				};
+				const digits = len(tmp) - ti;
+				if (neg && m < len(gen[ngen])) {
+					gen[ngen][m] = ('-': u8);
+					m += 1;
+				};
+				let want = digits;
+				if (padded && width > want) {
+					want = width;
+				};
+				for (let z = digits; z < want && m < len(gen[ngen]); z += 1) {
+					gen[ngen][m] = ('0': u8);
+					m += 1;
+				};
+				for (let z = ti; z < len(tmp) && m < len(gen[ngen]); z += 1) {
+					gen[ngen][m] = tmp[z];
+					m += 1;
+				};
+				alts[nalt] = gen[ngen][..m];
+				nalt += 1;
+				ngen += 1;
+				if (v == hi) {
+					break;
+				};
+				if (lo <= hi) {
+					v += 1;
+				} else {
+					v -= 1;
+				};
+			};
+		} else if (len(lo_s) == 1 && len(hi_s) == 1) {
+			let v = lo_s[0];
+			const hi_c = hi_s[0];
+			for (true) {
+				if (ngen >= 64) {
+					break;
+				};
+				gen[ngen][0] = v;
+				alts[nalt] = gen[ngen][..1];
+				nalt += 1;
+				ngen += 1;
+				if (v == hi_c) {
+					break;
+				};
+				if (lo_s[0] <= hi_c) {
+					v += 1;
+				} else {
+					v -= 1;
+				};
+			};
+		} else {
+			return ~0z;
+		};
+	};
+	if (nalt == 0) {
+		return ~0z;
+	};
+	let wend = close + 1;
+	let q = 0u8;
+	for (wend < len(line)) {
+		const d = line[wend];
+		if (q != 0) {
+			if (d == q) {
+				q = 0;
+			};
+		} else if (d == ('"': u8) || d == ('\'': u8)) {
+			q = d;
+		} else if (d == (' ': u8) || d == ('\t': u8) || d == (';': u8)
+				|| d == ('|': u8) || d == ('&': u8) || d == ('>': u8)
+				|| d == ('<': u8)) {
+			break;
+		};
+		wend += 1;
+	};
+	const suffix = line[close + 1..wend];
+	let wstart = *pn;
+	for (wstart > 0) {
+		const d = out[wstart - 1];
+		if (d == (' ': u8) || d == ('\t': u8) || d == (';': u8)
+				|| d == ('|': u8) || d == ('&': u8) || d == ('>': u8)
+				|| d == ('<': u8)) {
+			break;
+		};
+		wstart -= 1;
+	};
+	let pre: [256]u8 = [0...];
+	let plen = 0z;
+	for (let i = wstart; i < *pn && plen < len(pre); i += 1) {
+		pre[plen] = out[i];
+		plen += 1;
+	};
+	let n = wstart;
+	for (let a = 0z; a < nalt; a += 1) {
+		if (a > 0 && n < len(out)) {
+			out[n] = (' ': u8);
+			n += 1;
+		};
+		for (let i = 0z; i < plen && n < len(out); i += 1) {
+			out[n] = pre[i];
+			n += 1;
+		};
+		for (let i = 0z; i < len(alts[a]) && n < len(out); i += 1) {
+			out[n] = alts[a][i];
+			n += 1;
+		};
+		for (let i = 0z; i < len(suffix) && n < len(out); i += 1) {
+			out[n] = suffix[i];
+			n += 1;
+		};
+	};
+	*pn = n;
+	return wend;
+};
+
+// moves "< file" to a plain extra argument, since input here is a file
+// argument. ~0z on misuse.
+fn extract_input(line: []u8, out: []u8) size = {
+	let quote = 0u8;
+	let mark = NOBAR;
+	for (let i = 0z; i < len(line); i += 1) {
+		const c = line[i];
+		if (quote != 0) {
+			if (c == quote) {
+				quote = 0;
+			};
+			continue;
+		};
+		if (c == ('"': u8) || c == ('\'': u8)) {
+			quote = c;
+			continue;
+		};
+		if (c == ('<': u8)) {
+			mark = i;
+			break;
+		};
+	};
+	if (mark == NOBAR) {
+		let n = 0z;
+		for (let i = 0z; i < len(line) && n < len(out); i += 1) {
+			out[n] = line[i];
+			n += 1;
+		};
+		return n;
+	};
+	if (mark + 1 < len(line) && line[mark + 1] == ('<': u8)) {
+		rt::println("here-doc not supported");
+		return ~0z;
+	};
+	let s = mark + 1;
+	for (s < len(line) && (line[s] == (' ': u8) || line[s] == ('\t': u8))) {
+		s += 1;
+	};
+	let e = s;
+	for (e < len(line) && line[e] != (' ': u8) && line[e] != ('\t': u8)
+			&& line[e] != ('>': u8) && line[e] != ('|': u8)
+			&& line[e] != (';': u8)) {
+		e += 1;
+	};
+	if (e == s) {
+		rt::println("usage: command < file");
+		return ~0z;
+	};
+	const before = trim_slice(line[..mark]);
+	const csp = lib::first_space(before);
+	const ci = manual_find(before[..csp]);
+	if (ci != NOFOUND && !MANUAL[ci].paths) {
+		rt::println("< needs a command that takes a file");
+		return ~0z;
+	};
+	let n = 0z;
+	for (let i = 0z; i < mark && n < len(out); i += 1) {
+		out[n] = line[i];
+		n += 1;
+	};
+	if (n < len(out)) {
+		out[n] = (' ': u8);
+		n += 1;
+	};
+	for (let i = s; i < e && n < len(out); i += 1) {
+		out[n] = line[i];
+		n += 1;
+	};
+	for (let i = e; i < len(line) && n < len(out); i += 1) {
+		out[n] = line[i];
+		n += 1;
+	};
+	return n;
 };
 
 def MAXPIPE: size = 8;
@@ -478,12 +1597,18 @@ fn put_input(buf: []u8, line: []u8, input: []u8) size = {
 };
 
 fn run_one(line: []u8) bool = {
+	const n = extract_input(line, inbuf[..]);
+	if (n == ~0z) {
+		last_status = 1;
+		return true;
+	};
+	const work = inbuf[..n];
 	let r = redirect { mark = 0, add = false };
-	if (!find_redirect(line, &r) || r.mark == 0) {
-		return run_command(line);
+	if (!find_redirect(work, &r) || r.mark == 0) {
+		return run_command(work);
 	};
 	const skip: size = if (r.add) 2 else 1;
-	let name = line[r.mark + skip..];
+	let name = work[r.mark + skip..];
 	let start = 0z;
 	for (let i = 0z; i < len(name); i += 1) {
 		if (name[i] != (' ': u8) && name[i] != ('\t': u8)) {
@@ -506,12 +1631,278 @@ fn run_one(line: []u8) bool = {
 	if (!rt::redirect(path, r.add)) {
 		rt::print("cannot write to ");
 		rt::println(path);
+		last_status = 1;
 		return true;
 	};
-	const ok = run_command(line[..r.mark]);
+	const ok = run_command(work[..r.mark]);
 	// The output goes back to the screen.
 	rt::redirect("", false);
 	return ok;
+};
+
+// like run_one but does not wait. registers a job.
+fn run_background(line: []u8) void = {
+	reap_jobs(false);
+	let slot = 8z;
+	for (let i = 0z; i < len(jobs); i += 1) {
+		if (!jobs[i].active && slot == 8z) {
+			slot = i;
+		};
+	};
+	if (slot == 8z) {
+		rt::println("too many background jobs");
+		last_status = 1;
+		return;
+	};
+	const n = extract_input(line, bgbuf[..]);
+	if (n == ~0z) {
+		last_status = 1;
+		return;
+	};
+	let r = redirect { mark = 0, add = false };
+	let cmdend = n;
+	let have_redir = false;
+	if (find_redirect(bgbuf[..n], &r) && r.mark != 0) {
+		const skip: size = if (r.add) 2 else 1;
+		let name = bgbuf[r.mark + skip..n];
+		let start = 0z;
+		for (let i = 0z; i < len(name); i += 1) {
+			if (name[i] != (' ': u8) && name[i] != ('\t': u8)) {
+				start = i;
+				break;
+			};
+		};
+		let end = 0z;
+		for (let i = 0z; i < len(name); i += 1) {
+			if (name[i] != (' ': u8) && name[i] != ('\t': u8)) {
+				end = i + 1;
+			};
+		};
+		name = name[start..end];
+		if (len(name) > 0) {
+			const path = strip_quotes(*(&name: *str));
+			if (!rt::redirect(path, r.add)) {
+				rt::print("cannot write to ");
+				rt::println(path);
+				last_status = 1;
+				return;
+			};
+			have_redir = true;
+			cmdend = r.mark;
+		};
+	};
+	const wp = wm_prog(bgbuf[..cmdend]);
+	const pid = if (len(*(&wp: *[]u8)) > 0) rt::spawn_shared(wp) else rt::spawn_shared(*(&bgbuf[..cmdend]: *str));
+	_ = rt::setfg(~0u64);
+	if (have_redir) {
+		rt::redirect("", false);
+	};
+	if (pid == ~0u64) {
+		rt::println("cannot run");
+		last_status = 127;
+		return;
+	};
+	jobs[slot].pid = pid;
+	jobs[slot].active = true;
+	const shown = trim_slice(bgbuf[..cmdend]);
+	let cn = 0z;
+	for (let i = 0z; i < len(shown) && cn < len(jobs[slot].cmd); i += 1) {
+		jobs[slot].cmd[cn] = shown[i];
+		cn += 1;
+	};
+	jobs[slot].cmdlen = cn;
+	rt::print("[");
+	rt::printnum((slot + 1): u64);
+	rt::print("] ");
+	rt::printnum(pid);
+	rt::println("");
+	last_status = 0;
+};
+
+fn reap_jobs(notify: bool) void = {
+	for (let i = 0z; i < len(jobs); i += 1) {
+		if (!jobs[i].active || rt::alive(jobs[i].pid)) {
+			continue;
+		};
+		const st = rt::status(jobs[i].pid);
+		if (notify) {
+			rt::print("[");
+			rt::printnum((i + 1): u64);
+			rt::print("] done ");
+			rt::write(jobs[i].cmd[..jobs[i].cmdlen]);
+			rt::print(" status ");
+			rt::printnum(if (st == ~0u64) 0 else st);
+			rt::println("");
+		};
+		jobs[i].active = false;
+	};
+};
+
+fn run_jobs() void = {
+	reap_jobs(false);
+	let any = false;
+	for (let i = 0z; i < len(jobs); i += 1) {
+		if (!jobs[i].active) {
+			continue;
+		};
+		any = true;
+		rt::print("[");
+		rt::printnum((i + 1): u64);
+		rt::print("] ");
+		rt::printnum(jobs[i].pid);
+		rt::print(" ");
+		rt::println(*(&jobs[i].cmd[..jobs[i].cmdlen]: *str));
+	};
+	if (!any) {
+		rt::println("no background jobs");
+	};
+};
+
+fn parse_slot(rest: []u8) size = {
+	let v: u64 = 0;
+	if (len(rest) == 0) {
+		return 0;
+	};
+	if (lib::number(trim_slice(rest), &v) == 0 || v < 1 || v > 8) {
+		return 8z;
+	};
+	return (v - 1): size;
+};
+
+fn run_fg(rest: []u8) void = {
+	reap_jobs(false);
+	let slot = parse_slot(rest);
+	if (slot == 8z) {
+		// no number: the first active job
+		for (let i = 0z; i < len(jobs); i += 1) {
+			if (jobs[i].active && slot == 8z) {
+				slot = i;
+			};
+		};
+	};
+	if (slot == 8z || !jobs[slot].active) {
+		rt::println("fg: no such job");
+		last_status = 1;
+		return;
+	};
+	const pid = jobs[slot].pid;
+	jobs[slot].active = false;
+	_ = rt::setfg(pid);
+	_ = wait_pid(pid);
+};
+
+fn run_wait_cmd(rest: []u8) void = {
+	const t = trim_slice(rest);
+	if (len(t) > 0) {
+		let v: u64 = 0;
+		if (lib::number(t, &v) != 0 && v >= 1 && v <= 8
+				&& jobs[(v - 1): size].active) {
+			const pid = jobs[(v - 1): size].pid;
+			jobs[(v - 1): size].active = false;
+			_ = wait_pid(pid);
+			return;
+		};
+		if (lib::number(t, &v) != 0) {
+			_ = wait_pid(v);
+			return;
+		};
+		rt::println("usage: wait [job | pid]");
+		last_status = 1;
+		return;
+	};
+	for (true) {
+		reap_jobs(false);
+		let any = false;
+		for (let i = 0z; i < len(jobs); i += 1) {
+			if (jobs[i].active) {
+				any = true;
+			};
+		};
+		if (!any) {
+			break;
+		};
+		rt::cop();
+	};
+	last_status = 0;
+};
+
+fn run_source_cmd(rest: []u8) void = {
+	const t = trim_slice(rest);
+	if (len(t) == 0) {
+		rt::println("usage: source <file>");
+		last_status = 1;
+		return;
+	};
+	run_source_file(strip_quotes(*(&t: *str)));
+};
+
+fn run_source_file(path: str) void = {
+	if (source_depth >= 4) {
+		rt::println("source: nested too deep");
+		last_status = 1;
+		return;
+	};
+	const fd = posix::open(path, posix::O_RDONLY);
+	if (fd < 0) {
+		rt::print("source: cannot open ");
+		rt::println(path);
+		last_status = 1;
+		return;
+	};
+	source_depth += 1;
+	let plen = 0z;
+	let skipping = false;
+	let chunk: [64]u8 = [0...];
+	for (true) {
+		const k = posix::read(fd, chunk[..]);
+		if (k == 0) {
+			break;
+		};
+		for (let i = 0z; i < k; i += 1) {
+			const c = chunk[i];
+			if (c == ('\n': u8)) {
+				if (!skipping && plen > 0) {
+					_ = run_line(srcline[..plen]);
+				};
+				plen = 0;
+				skipping = false;
+			} else if (c != ('\r': u8)) {
+				if (plen < len(srcline)) {
+					srcline[plen] = c;
+					plen += 1;
+				} else {
+					skipping = true;
+				};
+			};
+			if (source_stop) {
+				break;
+			};
+		};
+		if (source_stop) {
+			break;
+		};
+	};
+	if (!source_stop && !skipping && plen > 0) {
+		_ = run_line(srcline[..plen]);
+	};
+	_ = posix::close(fd);
+	source_depth -= 1;
+};
+
+// exec cmd: run cmd, then leave the shell with its status
+fn run_exec(rest: []u8) bool = {
+	let cmdline = trim_slice(rest);
+	for (len(cmdline) > 4 && str_eq(cmdline[..4], "exec")
+			&& (cmdline[4] == (' ': u8) || cmdline[4] == ('\t': u8))) {
+		cmdline = trim_slice(cmdline[4..]);
+	};
+	if (len(cmdline) == 0) {
+		return true;
+	};
+	_ = run_pipe(cmdline, cmdline[0..0], 0);
+	exec_exit = true;
+	source_stop = true;
+	return false;
 };
 
 // Runs a command. The line has its alias put in already.
@@ -522,9 +1913,16 @@ fn run_command(line: []u8) bool = {
 	if (len(cmd) == 0) {
 		return true;
 	};
+	last_status = 0;
 	if (str_eq(cmd, "exit")) {
+		if (source_depth > 0) {
+			source_stop = true;
+			return true;
+		};
 		rt::println("bye");
 		return false;
+	} else if (str_eq(cmd, "exec")) {
+		return run_exec(rest);
 	} else if (str_eq(cmd, "help")) {
 		run_help();
 	} else if (str_eq(cmd, "tutorial")) {
@@ -588,8 +1986,17 @@ fn run_command(line: []u8) bool = {
 		// Nothing to do, and nothing went wrong.
 		void;
 	} else if (str_eq(cmd, "false")) {
-		// Nothing to do, and something did go wrong.
-		void;
+		last_status = 1;
+	} else if (str_eq(cmd, "source") || str_eq(cmd, ".")) {
+		run_source_cmd(rest);
+	} else if (str_eq(cmd, "jobs")) {
+		run_jobs();
+	} else if (str_eq(cmd, "fg")) {
+		run_fg(rest);
+	} else if (str_eq(cmd, "bg")) {
+		run_background(rest);
+	} else if (str_eq(cmd, "wait")) {
+		run_wait_cmd(rest);
 	} else if (str_eq(cmd, "write")) {
 		run_write(rest);
 	} else if (str_eq(cmd, "hd")) {
@@ -610,21 +2017,22 @@ fn run_command(line: []u8) bool = {
 		report(rt::create(*(&rest: *str)), "created", "cannot create");
 	} else if (str_eq(cmd, "rm")) {
 		run_rm(rest);
+	} else if (len(*(&wm_prog(line): *[]u8)) > 0) {
+		_ = run(glob_for(cmd, line));
 	} else if (is_extprog(cmd)) {
 		// external program with an image of its own
-		run(glob_for(cmd, line));
+		_ = run(glob_for(cmd, line));
 	} else if (is_path(cmd)) {
 		// a path into the filesystem: the loader decides whether it
 		// is an executable to run or a file to read
-		run(glob_for(cmd, line));
+		_ = run(glob_for(cmd, line));
 	} else if (str_eq(cmd, "user")) {
 		const pid = rt::spawn(*(&rest: *str));
 		if (pid == ~0u64) {
 			rt::println("cannot spawn");
+			last_status = 127;
 		} else {
-			for (rt::alive(pid)) {
-				rt::cop();
-			};
+			_ = wait_pid(pid);
 			rt::println("user process exited");
 		};
 	} else if (str_eq(cmd, "multi")) {
@@ -644,6 +2052,10 @@ fn run_command(line: []u8) bool = {
 	} else {
 		rt::print("unknown command: ");
 		rt::println(*(&cmd: *str));
+		last_status = 127;
+	};
+	if (exec_exit) {
+		return false;
 	};
 	return true;
 };
@@ -662,15 +2074,72 @@ fn starts(s: str, p: str) bool = {
 	return true;
 };
 
-fn run(line: []u8) void = {
-	const pid = rt::spawn_shared(*(&line: *str));
-	if (pid == ~0u64) {
-		rt::println("cannot run");
-		return;
-	};
+// waits for pid, SIGINT on ctrl-c, SIGKILL if that is ignored for 2s
+fn wait_pid(pid: u64) u64 = {
+	_ = rt::peekchr();
+	let sent_at = 0u64;
+	let sent = false;
 	for (rt::alive(pid)) {
+		if (rt::peekchr() == 3) {
+			if (!sent) {
+				_ = rt::sigsend(pid, 2);
+				sent = true;
+				sent_at = rt::millis();
+				rt::println("^C");
+			} else if (rt::millis() - sent_at > 2000) {
+				_ = rt::kill(pid);
+			};
+		};
 		rt::cop();
 	};
+	const st = rt::status(pid);
+	const code = if (st == ~0u64) 0u64 else st;
+	last_status = code;
+	return code;
+};
+
+// wm, wm kit and wm:kit start the floating desktop; bao names pick Bao.
+fn wm_prog(line: []u8) str = {
+	let at = 0z;
+	const w0 = shell_word(line, &at);
+	if (str_eq(w0, "wm:bao") || str_eq(w0, "bao")) {
+		return "/bin/bao";
+	};
+	if (str_eq(w0, "wm:kit")) {
+		return "/bin/wm";
+	};
+	if (str_eq(w0, "wm")) {
+		const w1 = shell_word(line, &at);
+		if (str_eq(w1, "bao")) {
+			return "/bin/bao";
+		};
+		if (str_eq(w1, "kit")) {
+			return "/bin/wm";
+		};
+	};
+	return "";
+};
+
+fn run(line: []u8) u64 = {
+	const wp = wm_prog(line);
+	if (len(*(&wp: *[]u8)) > 0) {
+		let at = 0z;
+		const w0 = shell_word(line, &at);
+		if (!str_eq(w0, "bao")) {
+			if (str_eq(*(&wp: *[]u8), "/bin/bao")) {
+				rt::println("wm: starting bao");
+			} else {
+				rt::println("wm: starting kit");
+			};
+		};
+	};
+	const pid = if (len(*(&wp: *[]u8)) > 0) rt::spawn_shared(wp) else rt::spawn_shared(*(&line: *str));
+	if (pid == ~0u64) {
+		rt::println("cannot run");
+		last_status = 127;
+		return 127;
+	};
+	return wait_pid(pid);
 };
 
 fn report(ok: bool, yes: str, no: str) void = {
@@ -1027,8 +2496,12 @@ fn run_help() void = {
 	rt::println("The up and down arrows walk what has been run, the left and");
 	rt::println("right ones move along the line.");
 	rt::println("A > at the end of a line sends the output to a file, a >>");
-	rt::println("adds to what is already in it, and a | hands it to the next");
-	rt::println("command, as in cat /tmp/x | wc -l.");
+	rt::println("adds to what is already in it, a < reads from a file, and");
+	rt::println("a | hands it to the next command, as in cat /tmp/x | wc -l.");
+	rt::println("Commands join with ; && and ||, $NAME and $? expand, a tab");
+	rt::println("completes names, and a trailing & runs in the background");
+	rt::println("(jobs, fg, wait). source runs a file of commands; the file");
+	rt::println("/usr/etc/rc runs at startup. Ctrl-C interrupts a program.");
 	rt::println("Type tutorial for a walk through the system.");
 };
 
@@ -1143,6 +2616,13 @@ fn tut_files() void = {
 	rt::println("");
 	rt::println("  ush> write \"/tmp/two words.txt\" \"hi\\n\"");
 	rt::println("  ush> cat \"/tmp/two words.txt\"");
+	rt::println("");
+	rt::println("Words can grow before the command runs. $NAME is a variable, $? ");
+	rt::println("the last exit status, $((...)) arithmetic, $(...) the output of");
+	rt::println("a command, and {a,b} or {1..9} pick a few words at once.");
+	rt::println("");
+	rt::println("  ush> echo $((2 + 3)) $(echo hi) x{1..3}y");
+	rt::println("  5 hi x1y x2y x3y");
 };
 
 fn tut_find() void = {
@@ -1290,13 +2770,7 @@ fn run_sleep(rest: []u8) void = {
 		rt::println("usage: sleep <seconds>");
 		return;
 	};
-	const target = uptime_secs() + secs;
-	for (true) {
-		if (uptime_secs() >= target) {
-			break;
-		};
-		rt::cop();
-	};
+	_ = rt::sleep_ms(secs * 1000);
 };
 
 // The seconds since the machine started.
@@ -2036,6 +3510,10 @@ fn read_line(buf: []u8) size = {
 			};
 			continue;
 		};
+		if (c == ('\t': u8)) {
+			complete(buf, &n, &lpos);
+			continue;
+		};
 		if (c >= (' ': u8) && c < 0x7F) {
 			if (n + 1 < len(buf)) {
 				const old = lpos;
@@ -2058,6 +3536,144 @@ fn read_line(buf: []u8) size = {
 
 // Waits for the next byte of an escape sequence. A lone escape is left
 // behind, so the wait does not go on forever.
+// tab completion: commands at line start, paths elsewhere
+let compbuf: [1024]u8 = [0...];
+let compnames: [24][96]u8 = [[0...]...];
+let complens: [24]size = [0...];
+let compn: size = 0;
+
+fn comp_add(b: []u8) void = {
+	if (compn >= 24) {
+		return;
+	};
+	let n = 0z;
+	for (let i = 0z; i < len(b) && n < 96; i += 1) {
+		compnames[compn][n] = b[i];
+		n += 1;
+	};
+	complens[compn] = n;
+	compn += 1;
+};
+
+fn has_prefix_b(b: []u8, prefix: []u8) bool = {
+	if (len(b) < len(prefix)) {
+		return false;
+	};
+	for (let i = 0z; i < len(prefix); i += 1) {
+		if (b[i] != prefix[i]) {
+			return false;
+		};
+	};
+	return true;
+};
+
+fn complete(buf: []u8, at: *size, pos: *size) void = {
+	let start = *pos;
+	for (start > 0 && buf[start - 1] != (' ': u8)
+			&& buf[start - 1] != ('\t': u8)) {
+		start -= 1;
+	};
+	const word = buf[start..*pos];
+	compn = 0;
+	if (start == 0) {
+		for (let i = 0z; i < len(MANUAL); i += 1) {
+			const nm = *(&MANUAL[i].name: *[]u8);
+			if (has_prefix_b(nm, word)) {
+				comp_add(nm);
+			};
+		};
+		for (let i = 0z; i < extprog_count; i += 1) {
+			const nm = namestr(extprog_names[i][..]);
+			const nb = *(&nm: *[]u8);
+			if (has_prefix_b(nb, word)) {
+				comp_add(nb);
+			};
+		};
+	} else {
+		let slash = NOBAR;
+		for (let i = 0z; i < len(word); i += 1) {
+			if (word[i] == ('/': u8)) {
+				slash = i;
+			};
+		};
+		let dir: []u8 = *(&".": *[]u8);
+		let base = word;
+		let prefix: []u8 = word[0..0];
+		if (slash != NOBAR) {
+			dir = if (slash == 0) *(&"/": *[]u8) else word[..slash];
+			base = word[slash + 1..];
+			prefix = word[..slash + 1];
+		};
+		const dn = rt::readdir(*(&dir: *str), compbuf[..]);
+		let from = 0z;
+		for (let i = 0z; i <= dn; i += 1) {
+			if (i == dn || compbuf[i] == ('\n': u8)) {
+				if (i > from) {
+					const nm = compbuf[from..i];
+					if (has_prefix_b(nm, base)) {
+						let cand: [96]u8 = [0...];
+						let cn = 0z;
+						for (let j = 0z; j < len(prefix) && cn < 96; j += 1) {
+							cand[cn] = prefix[j];
+							cn += 1;
+						};
+						for (let j = 0z; j < len(nm) && cn < 96; j += 1) {
+							cand[cn] = nm[j];
+							cn += 1;
+						};
+						comp_add(cand[..cn]);
+					};
+				};
+				from = i + 1;
+			};
+		};
+	};
+	if (compn == 0) {
+		return;
+	};
+	// longest common prefix
+	let common = complens[0];
+	for (let k = 1z; k < compn; k += 1) {
+		let m = 0z;
+		for (m < common && m < complens[k]
+				&& compnames[0][m] == compnames[k][m]) {
+			m += 1;
+		};
+		common = m;
+	};
+	if (common > len(word)) {
+		const add = common - len(word);
+		if (*at + add >= len(buf)) {
+			return;
+		};
+		for (let i = *at; i > *pos; i -= 1) {
+			buf[i + add - 1] = buf[i - 1];
+		};
+		for (let i = 0z; i < add; i += 1) {
+			buf[*pos + i] = compnames[0][len(word) + i];
+		};
+		*at += add;
+		*pos += add;
+		repaint(buf, *at, *pos, *pos - add);
+		return;
+	};
+	if (compn == 1 && complens[0] == len(word)) {
+		return;
+	};
+	// list choices, then redraw the line
+	rt::println("");
+	for (let k = 0z; k < compn; k += 1) {
+		rt::write(compnames[k][..complens[k]]);
+		rt::print("  ");
+	};
+	rt::println("");
+	rt::print("ush> ");
+	rt::write(buf[..*at]);
+	for (let i = *pos; i < *at; i += 1) {
+		out("\x1b[D");
+	};
+};
+
 fn wait_byte() u8 = {
 	for (let i = 0; i < 100; i += 1) {
 		const c = rt::readchr();

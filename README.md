@@ -193,6 +193,21 @@ stdarg.h
 stdbool.h
 ```
 
+Words grow before the command runs: `$NAME` is a variable, `$?` the last exit
+status, `$((...))` arithmetic, `$(...)` the output of a command, and `{a,b}`
+or `{1..9}` pick a few words at once.
+
+```text
+ush> echo $((2 + 3)) $(echo hi) x{1..3}y
+5 hi x1y x2y x3y
+```
+
+`exec cmd` runs `cmd` and then leaves the shell, which is how a boot script
+hands the machine over. Programs sleep in the kernel (`sleep`, `nanosleep`,
+`pause`, `alarm`), and a parent hears `SIGCHLD` when a child exits.
+Directories on disk hold up to 128 entries, chained over as many blocks as
+they need.
+
 Quotes keep a name with a space together:
 
 ```text

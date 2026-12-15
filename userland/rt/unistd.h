@@ -28,8 +28,11 @@ char *getcwd(char *buf, size_t n);
 int chdir(const char *path);
 void _exit(int code) __attribute__((noreturn));
 pid_t getpid(void);
-int sleep(unsigned secs);
+pid_t waitpid(pid_t pid, int *status, int options);
+unsigned int sleep(unsigned secs);
 int usleep(unsigned usecs);
+int pause(void);
+unsigned int alarm(unsigned int secs);
 void *sbrk(intptr_t inc);
 
 #endif

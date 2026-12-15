@@ -15,7 +15,7 @@ use user;
 // Sized for the /usr/include tree.
 def MAXNODE: size = 512;
 def MAXHANDLE: size = 16;
-def MAXCHILD: size = 64;
+def MAXCHILD: size = 128;
 def MAXNS: size = 16;
 // Grafts are aliases; the namespace does not own the trees.
 def MAXMOUNT: size = 8;
@@ -43,9 +43,23 @@ export type node = struct {
 	dblock: u32,
 	dlen: u32,
 	dgen: u32,
+	// Directory blocks on disk: the first at dblock, the rest chained
+	// by the DNEXT word in each block.
+	dchain: [16]u32,
+	nchain: size,
 	// Alias: the posted name stays, walking continues in the target.
 	alias: size,
 	fsize: u64,
+	// When the node last changed, seconds since the epoch. Zero when the
+	// clock says nothing sensible.
+	mtime: u32,
+	// Low twelve bits are the permission bits; the owner id rides in
+	// bits 12-15 on disk and in the owner field here.
+	mode: u16,
+	owner: u8,
+	// A symbolic link: walking a path through it continues at its target,
+	// which the node's writable buffer holds as its content.
+	islink: bool,
 };
 
 export type ns = struct {
@@ -113,7 +127,8 @@ let nodes: [MAXNODE]node = [node {
 	nam = [0...], nlen = 0, isdir = false, nchild = 0, children = [0...],
 	content = [], gen = null, gdsk = null, writable = false, wdev = null,
 	wdsk = null, wlen = 0, wbuf = 0, wcap = 0, disk = false, dblock = 0, dlen = 0,
-	dgen = 0, alias = 0, fsize = 0,
+	dgen = 0, dchain = [0...], nchain = 0, alias = 0, fsize = 0, mtime = 0, mode = 0, owner = 0,
+	islink = false,
 }...];
 let nnodes: size = 0;
 let root: size = 0;
@@ -151,9 +166,16 @@ let mntroot: size = 0;
 def SBBACK: size = 32;
 def SBLOG: size = 128;
 def SBLOGEND: size = 240;
-def DENTS: size = 11;
-def DGEN: size = 464;
-def DCRC: size = 468;
+def DENTS: size = 10;
+def DGEN: size = 482;
+def DCRC: size = 486;
+// Next directory block in the chain, zero at the last block. It sits in
+// bytes the checksum never covered, so older disks read as one block.
+def DNEXT: size = 490;
+def DMAXCHAIN: size = 16;
+// One directory entry: type, name length, 32 name bytes, data block,
+// length, modification time and mode (with the owner in its top nibble).
+def DENTSZ: size = 48;
 def LOGGEN: size = 0;
 def LOGOP: size = 4;
 def LOGPARENT: size = 8;
@@ -161,13 +183,13 @@ def LOGIDX: size = 12;
 def LOGOLDC: size = 16;
 def LOGNEWC: size = 20;
 def LOGOLD: size = 24;
-def LOGNEW: size = 66;
-def LOGCRC: size = 108;
-def LOGLEN: size = 112;
+def LOGNEW: size = 72;
+def LOGCRC: size = 120;
+def LOGLEN: size = 124;
 let sbgen: u32 = 1;
 let sblog: [LOGLEN]u8 = [0...];
 // Stop cycles in a corrupt directory.
-def DSEEN: size = 32;
+def DSEEN: size = 512;
 let dseen: [DSEEN]u32 = [0...];
 let dseenn: size = 0;
 
@@ -219,8 +241,15 @@ fn mknode(name: str, isdir: bool) size = {
 	nd.dblock = 0;
 	nd.dlen = 0;
 	nd.dgen = 0;
+	nd.dchain = [0...];
+	nd.nchain = 0;
 	nd.alias = 0;
 	nd.fsize = 0;
+	nd.mtime = now_unix();
+	nd.mode = if (isdir) 493 else 420;
+	nd.owner = 0;
+	nd.islink = false;
+	nd.content = [];
 	nused += 1;
 	return id;
 };
@@ -452,6 +481,31 @@ fn put_num2(buf: []u8, n: u64) size = {
 		return 2;
 	};
 	return put_num(buf, n);
+};
+
+// The real-time clock as seconds since the epoch, for file times. Zero
+// when the clock says nothing sensible, which reads as 1970 in listings.
+fn now_unix() u32 = {
+	const c = architecture::read_clock();
+	if (c.year < 1970 || c.month < 1 || c.month > 12 || c.day < 1) {
+		return 0;
+	};
+	let y = c.year: i64 - 1;
+	if (c.month <= 2) {
+		y -= 1;
+	};
+	const era = y / 400;
+	const yoe = y - era * 400;
+	const mp: i64 = if (c.month > 2) c.month: i64 - 3 else c.month: i64 + 9;
+	const doy = (153 * mp + 2) / 5 + c.day: i64 - 1;
+	const doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	const days = era * 146097 + doe - 719468;
+	const secs = days * 86400 + c.hour: i64 * 3600
+		+ c.min: i64 * 60 + c.sec: i64;
+	if (secs < 0) {
+		return 0;
+	};
+	return secs: u32;
 };
 
 fn gen_uptime(buf: []u8) size = {
@@ -1190,7 +1244,8 @@ fn spk_ws(c: u8) bool = {
 };
 
 // On-disk format: two checked superblock headers and one directory log.
-// BUNX3 is distinct from the unchecked BUNX2 disks.
+// BUNX4 carries times and modes in each entry and chains full
+// directories over several blocks; BUNX3 disks are not read.
 fn wle(b: []u8, off: size, v: u32) void = {
 	b[off] = v: u8;
 	b[off + 1] = (v >> 8): u8;
@@ -1223,7 +1278,7 @@ fn sb_copy(b: []u8, base: size, gen: u32) void = {
 	b[base + 1] = 'U': u8;
 	b[base + 2] = 'N': u8;
 	b[base + 3] = 'X': u8;
-	b[base + 4] = '3': u8;
+	b[base + 4] = '4': u8;
 	wle(b, base + 8, DROOT);
 	wle(b, base + 12, dnext);
 	wle(b, base + 16, gen);
@@ -1232,7 +1287,7 @@ fn sb_copy(b: []u8, base: size, gen: u32) void = {
 
 fn sb_copy_gen(b: []u8, base: size, next: *u32) u32 = {
 	if (b[base] != 'B' || b[base + 1] != 'U' || b[base + 2] != 'N'
-			|| b[base + 3] != 'X' || b[base + 4] != '3') {
+			|| b[base + 3] != 'X' || b[base + 4] != '4') {
 		return 0;
 	};
 	if (rle(b, base + 20) != dcrc(b[base..base + 20])) {
@@ -1299,7 +1354,7 @@ fn log_set(gen: u32, parent: u32, idx: size, old: []u8, new: []u8,
 	wle(sblog, LOGIDX, idx: u32);
 	wle(sblog, LOGOLDC, oldcnt: u32);
 	wle(sblog, LOGNEWC, newcnt: u32);
-	for (let i = 0z; i < 42; i += 1) {
+	for (let i = 0z; i < DENTSZ; i += 1) {
 		sblog[LOGOLD + i] = old[i];
 		sblog[LOGNEW + i] = new[i];
 	};
@@ -1315,8 +1370,8 @@ fn log_done(gen: u32) void = {
 };
 
 fn entry_put(b: []u8, off: size, typ: u8, name: []u8,
-		dblock: u32, dlen: u32) void = {
-	for (let i = 0z; i < 42; i += 1) {
+		dblock: u32, dlen: u32, mtime: u32, mode: u16) void = {
+	for (let i = 0z; i < DENTSZ; i += 1) {
 		b[off + i] = 0;
 	};
 	b[off] = typ;
@@ -1327,12 +1382,17 @@ fn entry_put(b: []u8, off: size, typ: u8, name: []u8,
 	};
 	wle(b, off + 34, dblock);
 	wle(b, off + 38, dlen);
+	wle(b, off + 42, mtime);
+	b[off + 46] = mode: u8;
+	b[off + 47] = (mode >> 8): u8;
 };
 
 fn entry_from_node(b: []u8, off: size, id: size) void = {
 	const cn = &nodes[id];
-	entry_put(b, off, if (cn.isdir) 2 else 1, cn.nam[..cn.nlen],
-		cn.dblock, cn.dlen);
+	const typ: u8 = if (cn.islink) 3 else if (cn.isdir) 2 else 1;
+	const packed = cn.mode | ((cn.owner: u16) << 12);
+	entry_put(b, off, typ, cn.nam[..cn.nlen],
+		cn.dblock, cn.dlen, cn.mtime, packed);
 };
 
 // Clear the log in both copies before finishing recovery: replay must happen once.
@@ -1350,20 +1410,42 @@ fn recover_log() void = {
 	if (!block::read(dsect(parent), b[..])) {
 		return;
 	};
-	const applied = rle(b, DCRC) == dcrc(b[..DCRC]) && rle(b, DGEN) == gen;
-	if (!applied) {
-		const idx = rle(sblog, LOGIDX): size;
-		if (idx >= DENTS) {
+	const idx = rle(sblog, LOGIDX): size;
+	if (idx >= MAXCHILD) {
+		return;
+	};
+	let blk = parent;
+	let steps = idx / DENTS;
+	for (steps > 0) {
+		const nxt = rle(b, DNEXT);
+		if (nxt == 0) {
 			return;
 		};
-		b[0] = (rle(sblog, LOGOLDC)): u8;
-		const off = 1 + idx * 42;
-		for (let i = 0z; i < 42; i += 1) {
+		blk = nxt;
+		steps -= 1;
+		if (!block::read(dsect(blk), b[..])) {
+			return;
+		};
+	};
+	const applied = rle(b, DCRC) == dcrc(b[..DCRC]) && rle(b, DGEN) == gen;
+	if (!applied) {
+		const blkidx = idx / DENTS;
+		const oldtotal = rle(sblog, LOGOLDC): size;
+		let bcnt = 0z;
+		if (oldtotal > blkidx * DENTS) {
+			bcnt = oldtotal - blkidx * DENTS;
+			if (bcnt > DENTS) {
+				bcnt = DENTS;
+			};
+		};
+		b[0] = bcnt: u8;
+		const off = 1 + (idx % DENTS) * DENTSZ;
+		for (let i = 0z; i < DENTSZ; i += 1) {
 			b[off + i] = sblog[LOGOLD + i];
 		};
 		wle(b, DGEN, gen + 1);
 		wle(b, DCRC, dcrc(b[..DCRC]));
-		if (!block::write(dsect(parent), b[..])) {
+		if (!block::write(dsect(blk), b[..])) {
 			return;
 		};
 	};
@@ -1403,30 +1485,60 @@ fn dfind_index(parent: size, id: size) size = {
 	return NOCHILD;
 };
 
-fn dir_build(id: size, b: []u8, gen: u32) bool = {
+fn dir_build_block(id: size, b: []u8, gen: u32, start: size, cnt: size,
+		nextblk: u32) void = {
 	const nd = &nodes[id];
-	if (nd.nchild > DENTS) {
-		return false;
-	};
 	for (let i = 0z; i < 512; i += 1) {
 		b[i] = 0;
 	};
-	b[0] = nd.nchild: u8;
-	for (let i = 0z; i < nd.nchild; i += 1) {
-		entry_from_node(b[..], 1 + i * 42, nd.children[i]);
+	b[0] = cnt: u8;
+	for (let i = 0z; i < cnt; i += 1) {
+		entry_from_node(b[..], 1 + i * DENTSZ, nd.children[start + i]);
 	};
 	wle(b, DGEN, gen);
 	wle(b, DCRC, dcrc(b[..DCRC]));
-	return true;
+	wle(b, DNEXT, nextblk);
 };
 
+// Writes every block in the directory chain, growing it with fresh
+// blocks when the entries no longer fit. Extra blocks from a shrink
+// stay allocated (the allocator only ever moves forward) but leave
+// the chain.
 fn dsave_dir_gen(id: size, gen: u32) bool = {
-	let b: [512]u8 = [0...];
-	if (!dir_build(id, b[..], gen)) {
+	const nd = &nodes[id];
+	let need = (nd.nchild + DENTS - 1) / DENTS;
+	if (need == 0) {
+		need = 1;
+	};
+	if (need > DMAXCHAIN) {
 		return false;
 	};
-	if (!block::write(dsect(nodes[id].dblock), b[..])) {
-		return false;
+	if (nd.dblock == 0) {
+		nd.dblock = dalloc();
+	};
+	if (nd.nchain == 0) {
+		nd.dchain[0] = nd.dblock;
+		nd.nchain = 1;
+	};
+	for (nd.nchain < need) {
+		nd.dchain[nd.nchain] = dalloc();
+		nd.nchain += 1;
+	};
+	let b: [512]u8 = [0...];
+	for (let bi = 0z; bi < need; bi += 1) {
+		const start = bi * DENTS;
+		let cnt = 0z;
+		if (nd.nchild > start) {
+			cnt = nd.nchild - start;
+			if (cnt > DENTS) {
+				cnt = DENTS;
+			};
+		};
+		const nextblk: u32 = if (bi + 1 < need) nd.dchain[bi + 1] else 0;
+		dir_build_block(id, b[..], gen, start, cnt, nextblk);
+		if (!block::write(dsect(nd.dchain[bi]), b[..])) {
+			return false;
+		};
 	};
 	nodes[id].dgen = gen;
 	return true;
@@ -1464,51 +1576,73 @@ fn dpull(id: size) void = {
 };
 
 fn dload_dir(id: size, blk: u32) void = {
-	if (dseenn >= DSEEN || nnodes >= MAXNODE - 8) {
-		return;
-	};
-	for (let i = 0z; i < dseenn; i += 1) {
-		if (dseen[i] == blk) {
+	let cur = blk;
+	let first = true;
+	for (cur != 0) {
+		if (dseenn >= DSEEN || nnodes >= MAXNODE - 8) {
+			return;
+		};
+		let seen = false;
+		for (let i = 0z; i < dseenn; i += 1) {
+			if (dseen[i] == cur) {
+				seen = true;
+			};
+		};
+		if (seen) {
 			console::print("fs: directory loop at block ");
-			console::printnum(blk: u64);
+			console::printnum(cur: u64);
 			console::println("");
 			return;
 		};
-	};
-	dseen[dseenn] = blk;
-	dseenn += 1;
-	let b: [512]u8 = [0...];
-	if (!block::read(dsect(blk), b[..])) {
-		return;
-	};
-	const cnt = b[0]: size;
-	if (cnt > DENTS || rle(b, DCRC) != dcrc(b[..DCRC])) {
-		console::print("fs: bad directory block ");
-		console::printnum(blk: u64);
-		console::println("");
-		return;
-	};
-	nodes[id].dgen = rle(b, DGEN);
-	for (let i = 0z; i < cnt; i += 1) {
-		const off = 1 + i * 42;
-		const isdir = b[off] == 2;
-		const nlen = b[off + 1]: size;
-		if (nlen == 0 || nlen > 31) {
-			continue;
+		dseen[dseenn] = cur;
+		dseenn += 1;
+		let b: [512]u8 = [0...];
+		if (!block::read(dsect(cur), b[..])) {
+			return;
 		};
-		const nm = b[off + 2..off + 2 + nlen];
-		const child = mknode(*(&nm: *str), isdir);
-		nodes[child].disk = true;
-		nodes[child].dblock = rle(b, off + 34);
-		nodes[child].dlen = rle(b, off + 38);
-		if (isdir) {
-			link(id, child);
-			dload_dir(child, nodes[child].dblock);
-		} else {
-			nodes[child].writable = true;
-			dpull(child);
-			link(id, child);
+		const cnt = b[0]: size;
+		if (cnt > DENTS || rle(b, DCRC) != dcrc(b[..DCRC])) {
+			console::print("fs: bad directory block ");
+			console::printnum(cur: u64);
+			console::println("");
+			return;
 		};
+		if (first) {
+			nodes[id].dgen = rle(b, DGEN);
+			first = false;
+		};
+		if (nodes[id].nchain < DMAXCHAIN) {
+			nodes[id].dchain[nodes[id].nchain] = cur;
+			nodes[id].nchain += 1;
+		};
+		const next = rle(b, DNEXT);
+		for (let i = 0z; i < cnt; i += 1) {
+			const off = 1 + i * DENTSZ;
+			const isdir = b[off] == 2;
+			const nlen = b[off + 1]: size;
+			if (nlen == 0 || nlen > 31) {
+				continue;
+			};
+			const nm = b[off + 2..off + 2 + nlen];
+			const child = mknode(*(&nm: *str), isdir);
+			nodes[child].disk = true;
+			nodes[child].dblock = rle(b, off + 34);
+			nodes[child].dlen = rle(b, off + 38);
+			nodes[child].mtime = rle(b, off + 42);
+			const packed = (b[off + 46]: u16) | ((b[off + 47]: u16) << 8);
+			nodes[child].mode = packed & 0xFFF;
+			nodes[child].owner = ((packed >> 12) & 0xF): u8;
+			nodes[child].islink = b[off] == 3;
+			if (isdir) {
+				link(id, child);
+				dload_dir(child, nodes[child].dblock);
+			} else {
+				nodes[child].writable = true;
+				dpull(child);
+				link(id, child);
+			};
+		};
+		cur = next;
 	};
 };
 
@@ -1519,21 +1653,30 @@ fn dstore(id: size) bool = {
 		return false;
 	};
 	const idx = dfind_index(parent, id);
-	if (idx == NOCHILD || idx >= DENTS) {
+	if (idx == NOCHILD || idx >= MAXCHILD) {
 		return false;
 	};
-	let oldent: [42]u8 = [0...];
+	let oldent: [DENTSZ]u8 = [0...];
 	entry_from_node(oldent[..], 0, id);
-	let newent: [42]u8 = [0...];
-	// Zero length truncates. Fresh runs leave old data for fsck if interrupted.
+	let newent: [DENTSZ]u8 = [0...];
+	// Zero length truncates. A rewrite that fits the blocks the file
+	// already owns goes back into them instead of leaking a fresh run;
+	// the logged directory entry still guards the name and length, so a
+	// torn rewrite can only show fewer bytes through the old entry.
 	const need = ((nd.wlen + 511) / 512): u32;
 	let first = 0u32;
 	if (need == 0) {
 		nd.dblock = 0;
+		nd.dlen = 0;
 	};
 	if (need > 0) {
-		first = dnext;
-		dnext += need;
+		const have = ((nd.dlen + 511) / 512): u32;
+		if (nd.dblock != 0 && nd.dlen != 0 && need <= have) {
+			first = nd.dblock;
+		} else {
+			first = dnext;
+			dnext += need;
+		};
 		_ = sb_write();
 		nd.dblock = first;
 	};
@@ -2036,6 +2179,10 @@ def MAXSEG: size = 32;
 let pathbuf: [PATHMAX]u8 = [0...];
 let joinbuf: [PATHMAX]u8 = [0...];
 let normbuf: [PATHMAX]u8 = [0...];
+// Scratch for following a link: two path buffers so a following pass never
+// overwrites the path it is still reading, and one for the target words.
+let linkpath: [1024]u8 = [0...];
+let linktgt: [256]u8 = [0...];
 
 // Parent lookup scans the tree; paths are asked for rarely.
 fn path_of(id: size) str = {
@@ -2162,21 +2309,52 @@ fn lookup(path: []u8) size = {
 };
 
 // Absolute variant: never resolve a path that points into the scratch buffer.
+// A link component restarts the walk at its target, relative to the
+// directory the link sits in, with the rest of the path behind it.
 fn lookup_abs(path: []u8) size = {
-	let id = cur().root;
-	let start = 0z;
-	for (let i = 0z; i <= len(path); i += 1) {
-		if (i == len(path) || path[i] == ('/': u8)) {
-			if (i > start) {
-				id = find(id, path[start..i]);
-				if (id == NOCHILD) {
-					return NOCHILD;
+	let pth = path;
+	for (let depth = 0z; depth < 9; depth += 1) {
+		let id = cur().root;
+		let start = 0z;
+		let followed = false;
+		for (let i = 0z; i <= len(pth); i += 1) {
+			if (i == len(pth) || pth[i] == ('/': u8)) {
+				if (i > start) {
+					id = find(id, pth[start..i]);
+					if (id == NOCHILD) {
+						return NOCHILD;
+					};
+					if (nodes[id].islink) {
+						const base = (depth % 2) * 512;
+						const tn = read_node(id, linktgt[..]);
+						let n = 0z;
+						if (tn == 0 || linktgt[0] != ('/': u8)) {
+							for (let j = 0z; j < start && n < 512; j += 1) {
+								linkpath[base + n] = pth[j];
+								n += 1;
+							};
+						};
+						for (let j = 0z; j < tn && n < 512; j += 1) {
+							linkpath[base + n] = linktgt[j];
+							n += 1;
+						};
+						for (let j = i; j < len(pth) && n < 512; j += 1) {
+							linkpath[base + n] = pth[j];
+							n += 1;
+						};
+						pth = linkpath[base..base + n];
+						followed = true;
+						break;
+					};
 				};
+				start = i + 1;
 			};
-			start = i + 1;
+		};
+		if (!followed) {
+			return id;
 		};
 	};
-	return id;
+	return NOCHILD;
 };
 
 export fn samefile(a: str, b: str) bool = {
@@ -2312,6 +2490,8 @@ export fn read_at(path: str, off: u64, dest: []u8) size = {
 export type filestat = struct {
 	length: u64,
 	isdir: bool,
+	mtime: u64,
+	mode: u32,
 };
 
 export fn stat(path: str, out: *filestat) bool = {
@@ -2321,6 +2501,8 @@ export fn stat(path: str, out: *filestat) bool = {
 	};
 	const nd = &nodes[id];
 	out.isdir = nd.isdir;
+	out.mtime = nd.mtime: u64;
+	out.mode = (nd.mode: u32) | ((nd.owner: u32) << 12);
 	out.length = 0;
 	if (!nd.isdir) {
 		if (nd.writable) {
@@ -2382,6 +2564,7 @@ export fn write_file(path: str, data: []u8) size = {
 	copy_in(nd.wbuf, data, len(data));
 	// Truncate any longer previous version.
 	nd.wlen = len(data);
+	nd.mtime = now_unix();
 	if (nd.disk) {
 		_ = dstore(id);
 	};
@@ -2402,22 +2585,21 @@ export fn write_at(path: str, data: []u8, off: u64) size = {
 	if (!nd.writable) {
 		return 0;
 	};
-	// Reject offsets past the end; underflow would make a huge copy.
-	const whole = nd.wlen;
-	if (off > (whole: u64)) {
+	let n = len(data);
+	if (n == 0) {
 		return 0;
 	};
-	let n = len(data);
-	const room = (whole: u64) - off;
-	if ((n: u64) > room) {
-		n = room: size;
-	};
 	const end = off + (n: u64);
-	if (n == 0) {
+	if (end > 0x7FFFFFFFu64) {
 		return 0;
 	};
 	if (!wreserve(nd, end: size)) {
 		return 0;
+	};
+	if (off > (nd.wlen: u64)) {
+		for (let i = nd.wlen: u64; i < off; i += 1) {
+			*((nd.wbuf + (i: uintptr)): *u8) = 0;
+		};
 	};
 	for (let i = 0z; i < n; i += 1) {
 		*((nd.wbuf + (off + (i: u64)): uintptr): *u8) = data[i];
@@ -2425,6 +2607,7 @@ export fn write_at(path: str, data: []u8, off: u64) size = {
 	if (end > (nd.wlen: u64)) {
 		nd.wlen = end: size;
 	};
+	nd.mtime = now_unix();
 	if (nd.disk) {
 		_ = dstore(id);
 	};
@@ -2454,6 +2637,7 @@ export fn append_at(path: str, data: []u8, off: u64) size = {
 	};
 	if (end > (nd.wlen: u64)) {
 		nd.wlen = end: size;
+	nd.mtime = now_unix();
 	};
 	if (nd.disk) {
 		_ = dstore(id);
@@ -2499,15 +2683,13 @@ export fn create(path: str, isdir: bool) bool = {
 	if (nodes[pid].nchild >= MAXCHILD || nnodes >= MAXNODE) {
 		return false;
 	};
-	if (nodes[pid].disk && nodes[pid].nchild >= DENTS) {
-		return false;
-	};
 	if (find(pid, base) != NOCHILD) {
 		return false;
 	};
 	const child = mknode(*(&base: *str), isdir);
 	nodes[child].writable = !isdir;
 	link(pid, child);
+	nodes[pid].mtime = now_unix();
 	if (nodes[pid].disk) {
 		nodes[child].disk = true;
 		if (isdir) {
@@ -2515,8 +2697,8 @@ export fn create(path: str, isdir: bool) bool = {
 			_ = dsave_dir(child);
 		};
 		// Log the empty old entry; recovery works either way.
-		let oldent: [42]u8 = [0...];
-		let newent: [42]u8 = [0...];
+		let oldent: [DENTSZ]u8 = [0...];
+		let newent: [DENTSZ]u8 = [0...];
 		entry_from_node(newent[..], 0, child);
 		const idx = nodes[pid].nchild - 1;
 		const gen = nodes[pid].dgen + 1;
@@ -2526,6 +2708,91 @@ export fn create(path: str, isdir: bool) bool = {
 		};
 		log_done(gen + 1);
 	};
+	return true;
+};
+
+// A link stores its target words in the node's buffer, like a small file,
+// and the walk in lookup_abs follows it. On disk it is just another node
+// whose entry type says so.
+export fn symlink(target: str, path: str) bool = {
+	const tb = *(&target: *[]u8);
+	if (len(tb) == 0 || len(tb) > 255) {
+		return false;
+	};
+	const p = resolve(*(&path: *[]u8));
+	const pb = *(&p: *[]u8);
+	let end = len(pb);
+	if (end > 0 && pb[end - 1] == ('/': u8)) {
+		end -= 1;
+	};
+	let slash = NOCHILD;
+	for (let i = 0z; i < end; i += 1) {
+		if (pb[i] == ('/': u8)) {
+			slash = i;
+		};
+	};
+	if (slash == NOCHILD || slash + 1 >= end) {
+		return false;
+	};
+	const base = pb[slash + 1..end];
+	if (len(base) > 31) {
+		return false;
+	};
+	const pid = lookup_abs(pb[..slash]);
+	if (pid == NOCHILD || !nodes[pid].isdir) {
+		return false;
+	};
+	if (nodes[pid].nchild >= MAXCHILD || nnodes >= MAXNODE) {
+		return false;
+	};
+	if (find(pid, base) != NOCHILD) {
+		return false;
+	};
+	const child = mknode(*(&base: *str), false);
+	nodes[child].islink = true;
+	nodes[child].writable = true;
+	if (!wreserve(&nodes[child], len(tb))) {
+		return false;
+	};
+	copy_in(nodes[child].wbuf, tb, len(tb));
+	nodes[child].wlen = len(tb);
+	link(pid, child);
+	nodes[pid].mtime = now_unix();
+	if (nodes[pid].disk) {
+		nodes[child].disk = true;
+		if (!dstore(child)) {
+			return false;
+		};
+	};
+	return true;
+};
+
+// Rewrites the parent directory block so a mode or owner change reaches
+// the disk. In-memory trees simply keep the new values.
+fn save_meta(id: size) void = {
+	const parent = dfind_parent(id);
+	if (parent != NOCHILD && nodes[parent].disk) {
+		_ = dsave_dir(parent);
+	};
+};
+
+export fn chmod(path: str, mode: u32) bool = {
+	const id = lookup(*(&path: *[]u8));
+	if (id == NOCHILD) {
+		return false;
+	};
+	nodes[id].mode = ((nodes[id].mode & 0xF000) | (mode & 0xFFF)): u16;
+	save_meta(id);
+	return true;
+};
+
+export fn chown(path: str, uid: u8) bool = {
+	const id = lookup(*(&path: *[]u8));
+	if (id == NOCHILD) {
+		return false;
+	};
+	nodes[id].owner = uid & 15;
+	save_meta(id);
 	return true;
 };
 
@@ -2543,7 +2810,7 @@ export fn remove(path: str) bool = {
 	};
 	const parent = dfind_parent(id);
 	const wasdisk = nodes[id].disk;
-	let oldent: [42]u8 = [0...];
+	let oldent: [DENTSZ]u8 = [0...];
 	let idx = NOCHILD;
 	let oldcnt = 0z;
 	if (wasdisk && parent != NOCHILD) {
@@ -2553,10 +2820,13 @@ export fn remove(path: str) bool = {
 			entry_from_node(oldent[..], 0, id);
 		};
 	};
+	if (parent != NOCHILD) {
+		nodes[parent].mtime = now_unix();
+	};
 	unlink(id);
 	free_node(id);
 	if (wasdisk && parent != NOCHILD && idx != NOCHILD) {
-		let newent: [42]u8 = [0...];
+		let newent: [DENTSZ]u8 = [0...];
 		const gen = nodes[parent].dgen + 1;
 		log_set(gen, nodes[parent].dblock, idx, oldent[..], newent[..],
 			oldcnt, oldcnt - 1);

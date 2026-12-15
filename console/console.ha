@@ -151,6 +151,7 @@ export fn poll_mouse() void = {
 	if (serial_only) {
 		return;
 	};
+	mouse_enable();
 	const irq = architecture::irq_save();
 	if (in_poll) {
 		architecture::irq_restore(irq);

@@ -2217,6 +2217,11 @@ static int elf_output_file(TCCState *s1, const char *filename)
         ret = final_sections_reloc(s1);
         if (ret)
             goto the_end;
+        /* Fill GOT entries while the reloc sections are still around:
+           tidy_section_headers drops them, and a static executable has
+           no loader to fill its GOT later. */
+        if (file_type == TCC_OUTPUT_EXE && s1->static_link)
+            fill_got(s1);
 	tidy_section_headers(s1, sec_order);
 
         /* Perform relocation to GOT or PLT entries */
@@ -2227,7 +2232,6 @@ static int elf_output_file(TCCState *s1, const char *filename)
                keep raw offsets within the GOT and jump into the middle of the
                PLT table instead of reaching their target. */
             relocate_plt(s1);
-            fill_got(s1);
         } else if (s1->got)
             fill_local_got_entries(s1);
     }

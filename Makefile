@@ -13,7 +13,10 @@ PROGS = hello wc grep cp cc test_c fbtest tone wm tcc mei doom \
 	ls sort uniq head tail tr rev seq expr basename dirname \
 	stat du df test find tree \
 	mv nl cut paste comm diff od strings cksum file uname id split \
-	ps kill top theme install fsck reg
+	ps kill top theme install fsck reg \
+	sed dd cmp tee printf time pgrep killall watch less cal calc \
+	play view snap pack unpack snake chmod chown ln bao \
+	yes tac expand fold base64 sleep true false pwd echo hostname whoami mktemp truncate xargs
 
 HARE_PROGS = $(filter-out $(C_PROGS),$(PROGS))
 C_PROGS = test_c fbtest tone

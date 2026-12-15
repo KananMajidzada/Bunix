@@ -165,13 +165,15 @@ int creat(const char *p, int mode) {
 }
 
 ssize_t read(int fd, void *buf, size_t count) {
+    bunix_dispatch_signals();
     if (fd == STDIN_FILENO) {
         // Line at a time, the way the console hands characters over.
         char *p = (char *)buf;
         size_t n = 0;
         while (n < count) {
             int c = bunix_readchr();
-            if (c <= 0) { bunix_yield(); continue; }
+            if (c <= 0) { bunix_dispatch_signals(); bunix_yield(); continue; }
+            if (c == 3) { bunix_dispatch_signals(); continue; }
             p[n++] = (char)c;
             if (c == '\n') break;
         }
@@ -187,6 +189,7 @@ ssize_t read(int fd, void *buf, size_t count) {
 }
 
 ssize_t write(int fd, const void *buf, size_t count) {
+    bunix_dispatch_signals();
     if (fd == STDOUT_FILENO || fd == STDERR_FILENO) {
         return (ssize_t)bunix_write(buf, count);
     }
@@ -327,15 +330,51 @@ int chdir(const char *path) { return bunix_chdir(path) ? 0 : -1; }
 
 pid_t getpid(void) { return 1; }
 
-int sleep(unsigned secs) {
-    unsigned i;
-    for (i = 0; i < secs; i++) bunix_yield();
-    return 0;
+unsigned sleep(unsigned secs) {
+    uint64_t ms = (uint64_t)secs * 1000;
+    uint64_t rem = 0;
+    if (bunix_sleep_ms(ms, &rem) == 0) return 0;
+    bunix_dispatch_signals();
+    return (unsigned)((rem + 999) / 1000);
 }
 
 int usleep(unsigned usecs) {
-    bunix_yield();
-    return 0;
+    uint64_t ms = ((uint64_t)usecs + 999) / 1000;
+    if (ms == 0) {
+        bunix_yield();
+        return 0;
+    }
+    uint64_t rem = 0;
+    if (bunix_sleep_ms(ms, &rem) == 0) return 0;
+    bunix_dispatch_signals();
+    return -1;
+}
+
+int nanosleep(const struct timespec *req, struct timespec *rem) {
+    if (!req || req->tv_sec < 0 || req->tv_nsec < 0 || req->tv_nsec > 999999999L)
+        return -1;
+    uint64_t ms = (uint64_t)req->tv_sec * 1000
+        + (uint64_t)(req->tv_nsec / 1000000L);
+    if (req->tv_nsec % 1000000L) ms += 1;
+    if (ms == 0) return 0;
+    uint64_t left = 0;
+    if (bunix_sleep_ms(ms, rem ? &left : NULL) == 0) return 0;
+    bunix_dispatch_signals();
+    if (rem) {
+        rem->tv_sec = (time_t)(left / 1000);
+        rem->tv_nsec = (long)((left % 1000) * 1000000UL);
+    }
+    return -1;
+}
+
+int pause(void) {
+    bunix_pause();
+    bunix_dispatch_signals();
+    return -1;
+}
+
+unsigned int alarm(unsigned int secs) {
+    return (unsigned int)bunix_alarm(secs);
 }
 
 // Directories. The kernel lists names one per line, so readdir walks the
@@ -504,7 +543,14 @@ size_t strftime(char *buf, size_t n, const char *fmt, const struct tm *tm) {
     return w;
 }
 
-int system(const char *cmd) { return -1; }
+int system(const char *cmd) {
+    if (!cmd || !*cmd) return 0;
+    uint64_t pid = bunix_spawn_shared(cmd);
+    if (pid == ~(uint64_t)0) return -1;
+    int st = 0;
+    if (waitpid((pid_t)pid, &st, 0) < 0) return -1;
+    return st >> 8;
+}
 
 // Mapping. The kernel hands out whole pages for a process, so a mapping is a
 // request for them; the protection bits are not enforced because there is

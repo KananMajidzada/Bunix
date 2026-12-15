@@ -36,11 +36,19 @@ export def F_WRLCK: int = 1;
 export def F_UNLCK: int = 2;
 
 export def SIGFPE: int = 8;
+export def SIGHUP: int = 1;
+export def SIGINT: int = 2;
+export def SIGQUIT: int = 3;
 export def SIGILL: int = 4;
-export def SIGSEGV: int = 11;
-export def SIGBUS: int = 7;
+export def SIGTRAP: int = 5;
 export def SIGABRT: int = 6;
+export def SIGBUS: int = 7;
+export def SIGKILL: int = 9;
 export def SIGUSR1: int = 10;
+export def SIGSEGV: int = 11;
+export def SIGUSR2: int = 12;
+export def SIGPIPE: int = 13;
+export def SIGTERM: int = 15;
 export def SIGCHLD: int = 17;
 
 export def SA_SIGINFO: int = 4;
@@ -121,10 +129,20 @@ export fn open(p: str, flags: int) int = {
 };
 
 export fn read(fd: int, buf: []u8) size = {
+	dispatch_signals();
 	if (fd == STDIN) {
 		let n = 0z;
 		for (n < len(buf)) {
-			const c = rt::getchar();
+			const c = rt::readchr();
+			if (c == 0) {
+				dispatch_signals();
+				rt::cop();
+				continue;
+			};
+			if (c == 3) {
+				dispatch_signals();
+				continue;
+			};
 			buf[n] = c;
 			n += 1;
 			if (c == ('\n': u8)) {
@@ -150,6 +168,7 @@ export fn read(fd: int, buf: []u8) size = {
 };
 
 export fn write(fd: int, buf: []u8) size = {
+	dispatch_signals();
 	if (fd == STDOUT || fd == STDERR) {
 		rt::write(buf);
 		return len(buf);
@@ -310,24 +329,339 @@ export fn gettimeofday(tv: nullable *u64, tz: *opaque) int = {
 	return 0;
 };
 
+// --- signals ---
+//
+// The kernel only queues signals (the SIGPEND mask); this layer owns the
+// handlers. dispatch_signals runs at read/write boundaries and in poll and
+// waitpid loops, which is as prompt as a whole-file system can be. A signal
+// with no handler takes its default action: the terminating ones end the
+// process with the usual 128+signum status, the rest are ignored.
+
+let sighandlers: [32]uintptr = [0...];
+let sigblocked: u64 = 0;
+let sigheld: u64 = 0;
+let sigbusy: bool = false;
+let reaped: [16]bool = [false...];
+
+fn sig_default_kills(sig: size) bool = {
+	return sig == 1 || sig == 2 || sig == 3 || sig == 6 || sig == 9
+		|| sig == 10 || sig == 12 || sig == 14 || sig == 15;
+};
+
+export fn dispatch_signals() void = {
+	if (sigbusy) {
+		return;
+	};
+	sigbusy = true;
+	let m = rt::sigpending() | sigheld;
+	sigheld = m & sigblocked;
+	m &= ~sigblocked;
+	for (let sig = 1z; sig < 32; sig += 1) {
+		if ((m & (1u64 << (sig: u64))) == 0) {
+			continue;
+		};
+		const h = sighandlers[sig];
+		if (h == 1) {
+			continue;
+		};
+		if (h == 0) {
+			if (sig_default_kills(sig)) {
+				sigbusy = false;
+				rt::exit_with(128 + sig: u64);
+			};
+			continue;
+		};
+		const f = (h: *fn(sig: int) void);
+		f(sig: int);
+	};
+	sigbusy = false;
+};
+
+// Sleeps in the kernel until millis pass or a signal lands. Handlers run
+// on the way out; the sleep itself continues to its deadline.
+export fn sleep_ms(ms: u64) int = {
+	let left = ms;
+	for (true) {
+		let rem: u64 = 0;
+		const r = rt::sleep_ms_rem(left, &rem);
+		if (r == 0 || left == 0) {
+			return 0;
+		};
+		dispatch_signals();
+		left = rem;
+	};
+};
+
+// One kernel sleep: 0 when the time is up, -1 after a signal (handlers
+// run first, remaining millis go to rem when given).
+export fn nanosleep_ms(ms: u64, rem: *u64) int = {
+	if (ms == 0) {
+		if (rem != null) {
+			*rem = 0;
+		};
+		return 0;
+	};
+	const r = rt::sleep_ms_rem(ms, rem);
+	if (r == 0) {
+		return 0;
+	};
+	dispatch_signals();
+	return -1;
+};
+
+export fn pause() int = {
+	_ = rt::pause();
+	dispatch_signals();
+	return -1;
+};
+
+export fn alarm(secs: u64) u64 = rt::alarm(secs);
+
 export fn signal(sig: int, handler: *opaque) nullable *opaque = {
-	return null;
+	if (sig < 1 || sig > 31) {
+		return null;
+	};
+	const old = sighandlers[sig: size];
+	sighandlers[sig: size] = handler: uintptr;
+	if (old == 0) {
+		return null;
+	};
+	return (old: *opaque);
 };
 
 export fn sigaction(sig: int, act: *opaque, oldact: *opaque) int = {
+	if (sig < 1 || sig > 31) {
+		return -1;
+	};
+	const j = sig: size;
+	if (oldact != null) {
+		*((oldact: uintptr): *uintptr) = sighandlers[j];
+	};
+	if (act != null) {
+		sighandlers[j] = *((act: uintptr): *uintptr);
+	};
 	return 0;
+};
+
+export fn sigprocmask(how: int, set: nullable *u64, oldset: nullable *u64) int = {
+	match (oldset) {
+	case null => void;
+	case let p: *u64 =>
+		*p = sigblocked;
+	};
+	match (set) {
+	case null => void;
+	case let p: *u64 =>
+		if (how == 0) {
+			sigblocked |= *p;
+		} else if (how == 1) {
+			sigblocked &= ~*p;
+		} else if (how == 2) {
+			sigblocked = *p;
+		} else {
+			return -1;
+		};
+	};
+	return 0;
+};
+
+export fn kill(pid: int, sig: int) int = {
+	if (pid <= 0 || sig < 0 || sig > 31) {
+		return -1;
+	};
+	if (sig == 0) {
+		return if (rt::alive(pid: u64)) 0 else -1;
+	};
+	if (pid: u64 == rt::mypid() && sig != 9) {
+		_ = rt::sigsend(pid: u64, sig: u64);
+		dispatch_signals();
+		return 0;
+	};
+	return if (rt::sigsend(pid: u64, sig: u64)) 0 else -1;
+};
+
+// execv/execvp: there is no exec that replaces this image, so the child
+// runs to completion and this process leaves with its status — the same
+// thing a parent sees either way, which is what callers like tcc -run and
+// system() actually want. Returns -1 only when the program cannot start.
+let execln: [512]u8 = [0...];
+
+fn argv_at(argv: *const *const u8, i: size) *const u8 = {
+	const arr = ((argv: uintptr) + (i * 8)): *[*]*const u8;
+	return arr[0];
+};
+
+fn exec_join(path: *const u8, argv: *const *const u8) size = {
+	let n = 0z;
+	let first = path;
+	const a0 = argv_at(argv, 0);
+	if (a0 != null) {
+		first = a0;
+	};
+	let i = 0z;
+	for (true) {
+		const w = if (i == 0) first else argv_at(argv, i);
+		if (w == null) {
+			break;
+		};
+		if (i > 0 && n < len(execln)) {
+			execln[n] = (' ': u8);
+			n += 1;
+		};
+		const sp = (w: uintptr): *[*]u8;
+		for (let j = 0z; sp[j] != 0 && n < len(execln); j += 1) {
+			execln[n] = sp[j];
+			n += 1;
+		};
+		i += 1;
+		if (i >= 32) {
+			break;
+		};
+	};
+	return n;
+};
+
+export fn execvp(path: *const u8, argv: *const *const u8) int = {
+	if (path == null) {
+		return -1;
+	};
+	const n = exec_join(path, argv);
+	if (n == 0) {
+		return -1;
+	};
+	for (let i = 0z; i < 16; i += 1) {
+		reaped[i] = false;
+	};
+	const pid = rt::spawn_shared(*(&execln[..n]: *str));
+	if (pid == ~0u64) {
+		return -1;
+	};
+	for (rt::alive(pid)) {
+		dispatch_signals();
+		rt::cop();
+	};
+	const st = rt::status(pid);
+	rt::exit_with(if (st == ~0u64) 0 else st);
+};
+
+export fn execv(path: *const u8, argv: *const *const u8) int = {
+	return execvp(path, argv);
 };
 
 export fn fork() int = {
 	return -1;
 };
 
-export fn execv(path: *const u8, argv: *const *const u8) int = {
+export fn waitpid(pid: int, status: nullable *int, options: int) int = {
+	const nohang = (options & 1) != 0;
+	if (pid > 0) {
+		if (pid >= 16) {
+			return -1;
+		};
+		for (true) {
+			const st = rt::status(pid: u64);
+			if (st != ~0u64) {
+				match (status) {
+				case null => void;
+				case let p: *int =>
+					*p = (st << 8): int;
+				};
+				reaped[(pid: size) - 1] = true;
+				return pid;
+			};
+			if (!rt::alive(pid: u64) && nohang) {
+				return 0;
+			};
+			if (nohang) {
+				return 0;
+			};
+			dispatch_signals();
+			rt::cop();
+		};
+	};
+	if (pid == -1) {
+		for (true) {
+			for (let id = 1z; id < 16; id += 1) {
+				if (reaped[id - 1]) {
+					continue;
+				};
+				const st = rt::status(id: u64);
+				if (st != ~0u64) {
+					match (status) {
+					case null => void;
+					case let p: *int =>
+						*p = (st << 8): int;
+					};
+					reaped[id - 1] = true;
+					return id: int;
+				};
+			};
+			if (nohang) {
+				return 0;
+			};
+			dispatch_signals();
+			rt::cop();
+		};
+	};
 	return -1;
 };
 
-export fn waitpid(pid: int, status: *int, options: int) int = {
-	return -1;
+// --- poll ---
+
+export type pollfd = struct {
+	fd: int,
+	events: i16,
+	revents: i16,
+};
+
+export def POLLIN: i16 = 0x1;
+export def POLLOUT: i16 = 0x4;
+export def POLLERR: i16 = 0x8;
+
+// Files here are buffered whole, so a regular descriptor is always ready
+// to read what it holds and to take more writes. Keyboard input is the
+// one real wait, and peekchr is the non-consuming look at it.
+export fn poll(fds: *pollfd, nfds: size, timeout: int) int = {
+	if (nfds == 0) {
+		if (timeout > 0) {
+			const end = rt::millis() + (timeout: u64);
+			for (rt::millis() < end) {
+				dispatch_signals();
+				rt::cop();
+			};
+		};
+		return 0;
+	};
+	const arr = (fds: uintptr): *[*]pollfd;
+	const deadline = if (timeout < 0) ~0u64
+	else rt::millis() + (timeout: u64);
+	for (true) {
+		dispatch_signals();
+		let ready = 0;
+		for (let i = 0z; i < nfds; i += 1) {
+			arr[i].revents = 0;
+			const fd = arr[i].fd;
+			if (fd == 0) {
+				if (rt::peekchr() != 0) {
+					arr[i].revents |= POLLIN;
+				};
+			} else if (fd == 1 || fd == 2) {
+				arr[i].revents |= POLLOUT;
+			} else if (fd >= 3 && fd < NFD && used[fd: size]) {
+				arr[i].revents = POLLIN | POLLOUT;
+			};
+			if (arr[i].revents != 0) {
+				ready += 1;
+			};
+		};
+		if (ready > 0) {
+			return ready;
+		};
+		if (timeout == 0 || rt::millis() >= deadline) {
+			return 0;
+		};
+		rt::cop();
+	};
 };
 
 export fn pipe(fds: *int) int = {

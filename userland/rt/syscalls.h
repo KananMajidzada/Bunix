@@ -44,6 +44,16 @@ typedef long ssize_t;
 #define SYS_WAIT        31
 #define SYS_BELL        32
 #define SYS_SESSIONS    33
+#define SYS_STATUS      37
+#define SYS_SIGPEND     38
+#define SYS_SYMLINK     39
+#define SYS_CHMOD       40
+#define SYS_PEEKIN      41
+#define SYS_CHOWN       42
+#define SYS_GETPID      43
+#define SYS_SETFG       44
+#define SYS_SLEEP       45
+#define SYS_ALARM       46
 
 #define BUNIX_PANIC_MAGIC 0x42554E49u
 
@@ -195,6 +205,10 @@ static inline void bunix_yield(void) {
     syscall0(SYS_YIELD);
 }
 
+// Runs any queued signal handlers. Implemented by the C runtime (stubs.c);
+// called at read/write boundaries so delivery is prompt.
+void bunix_dispatch_signals(void);
+
 static inline uint8_t *bunix_alloc(uint64_t pages) {
     return (uint8_t *)syscall1(SYS_ALLOC, pages);
 }
@@ -249,6 +263,68 @@ static inline size_t bunix_ps(char *buf, size_t count) {
 // Stops a process.
 static inline int bunix_kill(uint64_t id) {
     return (int)syscall1(SYS_KILL, id);
+}
+
+// Queues a signal for a process; its own runtime delivers it.
+static inline int bunix_sigsend(uint64_t id, uint64_t sig) {
+    return (int)syscall2(SYS_KILL, id, sig);
+}
+
+// The exit code of a finished process, or ~0 while it still runs.
+static inline uint64_t bunix_status(uint64_t id) {
+    return syscall1(SYS_STATUS, id);
+}
+
+// The signals queued for this process, collected and cleared.
+static inline uint64_t bunix_sigpending(void) {
+    return syscall0(SYS_SIGPEND);
+}
+
+// Sleeps ms millis; a zero wait just yields. Returns 0 when the time is
+// up, 1 when a signal woke it early (millis left go to rem).
+static inline uint64_t bunix_sleep_ms(uint64_t ms, uint64_t *rem) {
+    if (ms == 0) return syscall0(SYS_YIELD);
+    uint64_t ret, left = 0;
+    __asm__ volatile ("int $0x80" : "=a"(ret), "=d"(left)
+                      : "a"((uint64_t)SYS_SLEEP), "D"(ms)
+                      : "rcx", "r11", "memory");
+    if (rem) *rem = left;
+    return ret;
+}
+
+// Waits until a signal arrives.
+static inline uint64_t bunix_pause(void) {
+    return syscall2(SYS_SLEEP, 0, 0);
+}
+
+static inline uint64_t bunix_alarm(uint64_t secs) {
+    return syscall1(SYS_ALARM, secs);
+}
+
+// The next input byte queued for whoever owns the keyboard, or zero.
+static inline int bunix_peekchr(void) {
+    return (int)syscall0(SYS_PEEKIN);
+}
+
+static inline int bunix_symlink(const char *target, const char *path) {
+    return (int)syscall4(SYS_SYMLINK, (uint64_t)path, path_len(path),
+                         (uint64_t)target, path_len(target));
+}
+
+static inline int bunix_chmod(const char *path, uint64_t mode) {
+    return (int)syscall3(SYS_CHMOD, (uint64_t)path, path_len(path), mode);
+}
+
+static inline int bunix_chown(const char *path, uint64_t uid) {
+    return (int)syscall3(SYS_CHOWN, (uint64_t)path, path_len(path), uid);
+}
+
+static inline uint64_t bunix_mypid(void) {
+    return syscall0(SYS_GETPID);
+}
+
+static inline int bunix_setfg(uint64_t id) {
+    return (int)syscall1(SYS_SETFG, id);
 }
 
 // Shared drawing surfaces: make one, map the same frames into this process,

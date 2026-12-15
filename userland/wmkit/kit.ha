@@ -6,8 +6,7 @@ use rt;
 
 // main installs this; kit does not know process IDs.
 export let close_hook: nullable *fn(id: size) void = null;
-
-def MAXWIN: size = 6;
+export def MAXWIN: size = 6;
 def MAXCOLS: size = 120;
 def MAXROWS: size = 40;
 def HIST: size = 256;
@@ -17,16 +16,59 @@ def SB: size = 12;
 def EDGE: size = 6;
 def MINCOLS: size = 16;
 def MINROWS: size = 4;
-def NONE: size = 1000;
+export def NONE: size = 1000;
+
+// Bao mode: windows tile instead of floating; focus is the big master pane.
+export let tiling = false;
+export fn set_tiling(v: bool) void = {
+	tiling = v;
+};
+
+export fn nz_count() size = return nz;
+export fn zlist_at(idx: size) size = return zlist[idx];
+export fn set_focus(wi: size) void = {
+	focus = wi;
+};
+export fn swap_zlist(a: size, b: size) void = {
+	const ta = zlist[a];
+	zlist[a] = zlist[b];
+	zlist[b] = ta;
+};
+export fn close_window(wi: size) void = {
+	if (wi == NONE || wi >= MAXWIN || !wins[wi].used) { return; };
+	wins[wi].used = false;
+	if (wins[wi].graphic) { gfree(wi); };
+	if (focus == wi) {
+		focus = if (nz > 0) zlist[nz - 1] else NONE;
+	};
+	// Remove from zlist
+	let k = 0z;
+	for (let i = 0z; i < nz; i += 1) {
+		if (zlist[i] != wi) {
+			zlist[k] = zlist[i];
+			k += 1;
+		};
+	};
+	nz = k;
+	match (close_hook) {
+	case null => void;
+	case let f: *fn(id: size) void => f(wins[wi].owner);
+	};
+	repaint();
+};
+def BARH: size = 28;
+let BAOBG: u32 = 0xC9C9C9;
+let BARBG: u32 = 0xFFFFFF;
+let ACCENT: u32 = 0x000000;
 
 let DESKTOP: u32 = 0xC9C9C9;
 let FRAME: u32 = 0x5A5A5A;
 let FRAMEHI: u32 = 0x000000;
-let TITLEBG: u32 = 0x3B3B3B;
-let TITLEIDLE: u32 = 0xB0B0B0;
-let TRACK: u32 = 0xDCDCDC;
+let TITLEBG: u32 = (0x3B3B3B: u32);
+let TITLEIDLE: u32 = (0xB0B0B0: u32);
+let TRACK: u32 = (0xDCDCDC: u32);
 let THUMB: u32 = 0x8C8C8C;
-let MENUSEL: u32 = 0x3B3B3B;
+let MENUSEL: u32 = (0x3B3B3B: u32);
 
 let WINDOW_BG: u32 = fb::WHITE;
 let TERMFG: u32 = fb::BLACK;
@@ -223,6 +265,110 @@ fn slen(s: str) size = len(*(&s: *[]u8));
 
 fn base(wi: size) size = wi * HIST * MAXCOLS;
 fn at(wi: size, li: size, c: size) size = base(wi) + li * MAXCOLS + c;
+
+fn tile_place(wi: size, x: size, y: size, w: size, h: size) void = {
+	wins[wi].wx = x;
+	wins[wi].wy = y;
+	if (wins[wi].graphic) {
+		const cw = if (w > 2 * BORD) w - 2 * BORD else 16z;
+		const ch = if (h > TITLE + 2 * BORD) h - TITLE - 2 * BORD else 16z;
+		if (wins[wi].gw > cw || wins[wi].gh > ch) {
+			_ = galloc(wi, if (wins[wi].gw < cw) wins[wi].gw else cw,
+				if (wins[wi].gh < ch) wins[wi].gh else ch);
+		};
+		glayout(wi);
+		return;
+	};
+	if (w > 2 * BORD + SB + fb::CW) {
+		wins[wi].cols = clampv(((w - 2 * BORD - SB) / fb::CW): int,
+			MINCOLS: int, MAXCOLS: int): size;
+	};
+	if (h > TITLE + 2 * BORD + fb::CH) {
+		wins[wi].rows = clampv(((h - TITLE - 2 * BORD) / fb::CH): int,
+			MINROWS: int, MAXROWS: int): size;
+	};
+	layout(wi);
+	wins[wi].ww = w;
+	wins[wi].wh = h;
+};
+
+// Puts every window in its tile: the focused one is the master pane on the
+// left, the rest stack on the right. Resized terminals keep their text.
+export fn retile() void = {
+	if (!tiling || !on) {
+		return;
+	};
+	let order: [MAXWIN]size = [NONE...];
+	let n = 0z;
+	if (focus != NONE && focus < MAXWIN && wins[focus].used) {
+		order[n] = focus;
+		n += 1;
+	};
+	for (let i = 0z; i < MAXWIN; i += 1) {
+		if (wins[i].used && i != focus) {
+			order[n] = i;
+			n += 1;
+		};
+	};
+	if (n == 0) {
+		return;
+	};
+	const W = fb::width();
+	const H = fb::height() - BARH;
+	if (n == 1) {
+		tile_place(order[0], 0, BARH, W, H);
+	} else {
+		const mw = W * 3 / 5;
+		tile_place(order[0], 0, BARH, mw, H);
+		for (let i = 1z; i < n; i += 1) {
+			const sh = H / (n - 1);
+			let y = BARH + (i - 1) * sh;
+			let hh = sh;
+			if (i == n - 1) {
+				hh = BARH + H - y;
+			};
+			tile_place(order[i], mw, y, W - mw, hh);
+		};
+	};
+	need_repaint = true;
+};
+
+let barbuf: [24]u8 = [0...];
+
+fn draw_bar() void = {
+	const W = fb::width();
+	fb::fill(0, 0, W, BARH, BARBG);
+	fb::fill(0, BARH - 1, W, 1, (0xB0B0B0: u32));
+	fb::text(8, 6, "bao", ACCENT, BARBG);
+	let x = 64z;
+	for (let i = 0z; i < MAXWIN; i += 1) {
+		if (!wins[i].used) {
+			continue;
+		};
+		let nb = 0z;
+		barbuf[nb] = ('0': u8) + ((i + 1): u8);
+		nb += 1;
+		barbuf[nb] = (' ': u8);
+		nb += 1;
+		const tt = title_of(i);
+		const tb = *(&tt: *[]u8);
+		for (let j = 0z; j < len(tb) && nb < len(barbuf) - 1; j += 1) {
+			barbuf[nb] = tb[j];
+			nb += 1;
+		};
+		const tw = (nb + 2) * fb::CW;
+		if (i == focus) {
+			fb::fill(x, 2, tw, BARH - 4, ACCENT);
+			fb::text(x + fb::CW, 6, *(&barbuf[..nb]: *str), fb::WHITE, ACCENT);
+		} else {
+			fb::text(x + fb::CW, 6, *(&barbuf[..nb]: *str), (0x3B3B3B: u32), BARBG);
+		};
+		x += tw + 8;
+		if (x > W - 80) {
+			break;
+		};
+	};
+};
 
 fn layout(wi: size) void = {
 	wins[wi].ww = wins[wi].cols * fb::CW + 2 * BORD + SB;
@@ -658,10 +804,12 @@ fn draw_scrollbar(wi: size) void = {
 };
 
 fn draw_shade(wi: size) void = {
-	const fc = if (hover == wi) FRAMEHI else FRAME;
-	fb::fill(wins[wi].wx, wins[wi].wy, wins[wi].ww, TITLE, TITLEBG);
+	const fc = if (tiling) (0xB0B0B0: u32) else if (hover == wi) FRAMEHI else FRAME;
+	const sbg = if (tiling) (0xDCDCDC: u32) else TITLEBG;
+	const sfg = if (tiling) (0x3B3B3B: u32) else TITLEIDLE;
+	fb::fill(wins[wi].wx, wins[wi].wy, wins[wi].ww, TITLE, sbg);
 	fb::fill(wins[wi].wx, wins[wi].wy + TITLE - BORD, wins[wi].ww, BORD, fc);
-	fb::text(wins[wi].wx + 6, wins[wi].wy + 3, title_of(wi), TITLEIDLE, TITLEBG);
+	fb::text(wins[wi].wx + 6, wins[wi].wy + 3, title_of(wi), sfg, sbg);
 };
 
 // A drawing window: the frame of a terminal, with the program's picture inside
@@ -671,9 +819,10 @@ fn draw_gfx(wi: size) void = {
 		draw_shade(wi);
 		return;
 	};
-	const fc = if (hover == wi) FRAMEHI else FRAME;
-	fb::fill(wins[wi].wx, wins[wi].wy, wins[wi].ww, TITLE, TITLEBG);
-	if (hover == wi) {
+	const fc = if (tiling && wi == focus) ACCENT else if (tiling) (0xB0B0B0: u32) else if (hover == wi) FRAMEHI else FRAME;
+	const tbg = if (tiling && wi == focus) ACCENT else if (tiling) (0xDCDCDC: u32) else TITLEBG;
+	fb::fill(wins[wi].wx, wins[wi].wy, wins[wi].ww, TITLE, tbg);
+	if (!tiling && hover == wi) {
 		fb::fill(wins[wi].wx, wins[wi].wy, wins[wi].ww, 1, FRAMEHI);
 	};
 	fb::fill(wins[wi].wx, wins[wi].wy + TITLE, BORD, wins[wi].wh - TITLE, fc);
@@ -689,8 +838,8 @@ fn draw_gfx(wi: size) void = {
 			wins[wi].ww - 2 * BORD, wins[wi].wh - TITLE - 2 * BORD,
 			WINDOW_BG);
 	};
-	const tc = if (wi == focus) TITLEFG else TITLEIDLE;
-	fb::text(wins[wi].wx + 6, wins[wi].wy + 3, title_of(wi), tc, TITLEBG);
+	const tc = if (wi == focus) fb::WHITE else if (tiling) (0x3B3B3B: u32) else TITLEIDLE;
+	fb::text(wins[wi].wx + 6, wins[wi].wy + 3, title_of(wi), tc, tbg);
 };
 
 fn draw_window(wi: size) void = {
@@ -702,9 +851,10 @@ fn draw_window(wi: size) void = {
 		draw_shade(wi);
 		return;
 	};
-	const fc = if (hover == wi) FRAMEHI else FRAME;
-	fb::fill(wins[wi].wx, wins[wi].wy, wins[wi].ww, TITLE, TITLEBG);
-	if (hover == wi) {
+	const fc = if (tiling && wi == focus) ACCENT else if (tiling) (0xB0B0B0: u32) else if (hover == wi) FRAMEHI else FRAME;
+	const tbg = if (tiling && wi == focus) ACCENT else if (tiling) (0xDCDCDC: u32) else TITLEBG;
+	fb::fill(wins[wi].wx, wins[wi].wy, wins[wi].ww, TITLE, tbg);
+	if (!tiling && hover == wi) {
 		fb::fill(wins[wi].wx, wins[wi].wy, wins[wi].ww, 1, FRAMEHI);
 	};
 	fb::fill(wins[wi].wx, wins[wi].wy + TITLE, BORD, wins[wi].wh - TITLE, fc);
@@ -714,8 +864,8 @@ fn draw_window(wi: size) void = {
 		fc);
 	fb::fill(wins[wi].wx + BORD, wins[wi].wy + TITLE + BORD,
 		wins[wi].ww - 2 * BORD, wins[wi].wh - TITLE - 2 * BORD, WINDOW_BG);
-	const tc = if (wi == focus) TITLEFG else TITLEIDLE;
-	fb::text(wins[wi].wx + 6, wins[wi].wy + 3, title_of(wi), tc, TITLEBG);
+	const tc = if (wi == focus) fb::WHITE else if (tiling) (0x3B3B3B: u32) else TITLEIDLE;
+	fb::text(wins[wi].wx + 6, wins[wi].wy + 3, title_of(wi), tc, tbg);
 	for (let r = 0z; r < wins[wi].rows; r += 1) {
 		line(wi, r);
 	};
@@ -768,7 +918,10 @@ fn draw_pointer() void = {
 fn repaint() void = {
 	dirty_win = NONE;
 	hover = hovered();
-	fb::fill(0, 0, fb::width(), fb::height(), DESKTOP);
+	fb::fill(0, 0, fb::width(), fb::height(), if (tiling) BAOBG else DESKTOP);
+	if (tiling) {
+		draw_bar();
+	};
 	for (let i = 0z; i < nz; i += 1) {
 		draw_window(zlist[i]);
 	};
@@ -908,7 +1061,7 @@ export let new_win_hook: nullable *fn(wi: size) void = null;
 // later from a shell passes false so the first window asks for its own shell.
 let booting = true;
 
-fn new_window(x: size, y: size) void = {
+export fn new_window(x: size, y: size) void = {
 	let wi = NONE;
 	for (let i = 0z; i < MAXWIN; i += 1) {
 		if (!wins[i].used) {
@@ -936,6 +1089,7 @@ fn new_window(x: size, y: size) void = {
 	zlist[nz] = wi;
 	nz += 1;
 	focus = wi;
+	retile();
 	fresh = true;
 	if (!booting) {
 		match (new_win_hook) {
@@ -966,6 +1120,7 @@ fn delete_window(wi: size) void = {
 	if (focus == wi) {
 		focus = if (nz > 0) zlist[nz - 1] else NONE;
 	};
+	retile();
 };
 
 fn hide_window(wi: size) void = {
@@ -981,6 +1136,7 @@ fn hide_window(wi: size) void = {
 		raise(wi);
 		focus = wi;
 	};
+	retile();
 };
 
 fn top_visible() size = {
@@ -1401,6 +1557,40 @@ export fn mouse(dx: int, dy: int, btn: u8) route = {
 	const b3 = (btn & 4u8) != 0;
 	const w3 = (lastbtn & 4u8) != 0;
 
+	// Bao: no dragging. A click makes that tile the master pane; the
+	// menus still work the same way.
+	if (tiling) {
+		grab = 0;
+		fmode = 0;
+		sbdrag = false;
+		if (menu_open) {
+			menu_sel = menu_hit(mx, my);
+			const held = if (menu_btn == 2u8) b2 else b3;
+			if (!held) {
+				const sel = menu_sel;
+				menu_open = false;
+				menu_sel = -1;
+				if (sel >= 0) {
+					menu_activate(sel);
+				};
+			};
+		} else if (b3 && !w3) {
+			open_menu(4u8);
+		} else if (b2 && !w2) {
+			open_menu(2u8);
+		} else if (b1 && !w1) {
+			const wi = find_at(mx, my);
+			if (wi != NONE && wins[wi].used && !wins[wi].hidden) {
+				focus = wi;
+				raise(wi);
+				retile();
+			};
+		};
+		lastbtn = btn;
+		need_repaint = true;
+		return route { app = false, dx = 0, dy = 0 };
+	};
+
 	// Is the pointer on the picture of the drawing window that has the focus?
 	// That, with nothing else in the way, is what makes this the program's.
 	let here = false;
@@ -1741,6 +1931,7 @@ export fn begin(kernel_shell: bool) void = {
 		wins[i].used = false;
 	};
 	appbtn = 0;
+
 	const ww = 80 * fb::CW + 2 * BORD + SB;
 	const wh = TITLE + 2 * BORD + 22 * fb::CH;
 	mx = fb::width() / 2;

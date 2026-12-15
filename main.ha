@@ -77,6 +77,17 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 	// Serial-only bring-up needs no screen or PS/2 controller.
 	const consoleopt = boot::option(mb, "console=");
 	const serialopt = word_eq(consoleopt, "serial");
+
+	// Copy wm= now: the multiboot buffer is fair game once paging is up.
+	const wmopt = boot::option(mb, "wm=");
+	let chosenbuf: [64]u8 = [0...];
+	let chosenn = len(wmopt);
+	if (chosenn > len(chosenbuf)) {
+		chosenn = len(chosenbuf);
+	};
+	for (let i = 0z; i < chosenn; i += 1) {
+		chosenbuf[i] = wmopt[i];
+	};
 	console::set_serial_only(serialopt);
 	let mem_mib = 0u64;
 	if ((mb.flags & boot::FLAG_MMAP) != 0) {
@@ -191,8 +202,7 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 	architecture::sti();
 
 	// wm=/mywm selects another desktop without rebuilding the kernel.
-	const chosen = boot::option(mb, "wm=");
-	let wm: str = if (len(chosen) > 0) *(&chosen: *str) else user::wm;
+	let wm: str = if (chosenn > 0) *(&chosenbuf[..chosenn]: *str) else user::wm;
 	if (headless && wm != "none" && wm != "shell") {
 		wm = "none";
 	};

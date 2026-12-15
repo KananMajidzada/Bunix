@@ -91,9 +91,22 @@ let rawtail: size = 0;
 let rawn: size = 0;
 
 fn take_hw() u8 = {
-	const st = architecture::inb(0x64);
-	if ((st & 1) == 0 || (st & 0x20) != 0) {
+	let st = architecture::inb(0x64);
+	if ((st & 1) == 0) {
 		return 0;
+	};
+	if ((st & 0x20) != 0) {
+		// A mouse byte is at the head of the output buffer. While nobody
+		// reads /dev/mouse the packets are drained and discarded, so a
+		// key byte behind them is never starved.
+		if (mouse_reporting_on()) {
+			return 0;
+		};
+		mouse_discard();
+		st = architecture::inb(0x64);
+		if ((st & 1) == 0 || (st & 0x20) != 0) {
+			return 0;
+		};
 	};
 	return architecture::inb(0x60);
 };
@@ -194,8 +207,13 @@ export fn keyboard_has_data() bool = {
 	if (qn > 0 || rawn > 0) {
 		return true;
 	};
-	// Poll the controller when the IRQ has not filled the ring.
-	const st = architecture::inb(0x64);
+	// Poll the controller when the IRQ has not filled the ring. A stray
+	// mouse byte at the head is drained first (see take_hw).
+	let st = architecture::inb(0x64);
+	if ((st & 1) != 0 && (st & 0x20) != 0 && !mouse_reporting_on()) {
+		mouse_discard();
+		st = architecture::inb(0x64);
+	};
 	return (st & 1) != 0 && (st & 0x20) == 0;
 };
 

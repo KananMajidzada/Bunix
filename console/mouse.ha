@@ -8,6 +8,9 @@ let mouse_packet: [3]u8 = [0...];
 let mouse_accx = 0;
 let mouse_accy = 0;
 let mouse_btns: u8 = 0;
+// Reporting starts on the first /dev/mouse read. Packets sent before that
+// would sit in the controller output buffer and block keyboard bytes.
+let reporting = false;
 
 fn wait_write() void = {
 	for (let i = 0; i < 100000 && (architecture::inb(0x64) & 2) != 0; i += 1) {
@@ -53,7 +56,7 @@ export fn mouse_init() void = {
 	architecture::outb(0x60, ncfg);
 	aux_write(0xF6);		// set defaults
 	_ = aux_reply();
-	aux_write(0xF4);		// enable data reporting
+	aux_write(0xF5);		// data reporting off until /dev/mouse is read
 	_ = aux_reply();
 	mouse_got = 0;
 	mouse_ready = true;
@@ -114,6 +117,28 @@ export fn mouse_dy() int = {
 };
 
 export fn mouse_buttons() u8 = mouse_btns;
+
+export fn mouse_reporting_on() bool = return reporting;
+
+// Turn packet reporting on, once. Called when /dev/mouse is read.
+export fn mouse_enable() void = {
+	if (reporting || !mouse_ready) {
+		return;
+	};
+	aux_write(0xF4);		// enable data reporting
+	_ = aux_reply();
+	reporting = true;
+};
+
+// Drain pending packets and throw them away. The keyboard path uses this
+// for stray bytes while reporting is off, so they never block a key byte.
+export fn mouse_discard() void = {
+	mouse_poll();
+	const irq = architecture::irq_save();
+	mouse_accx = 0;
+	mouse_accy = 0;
+	architecture::irq_restore(irq);
+};
 
 // /dev/mouse events are 64-bit words: signed dx and dy in the low halves,
 // button bits at byte 4. Buttons are the current state, not edges; movement

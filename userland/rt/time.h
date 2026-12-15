@@ -27,6 +27,8 @@ struct timespec {
     long tv_nsec;
 };
 
+int nanosleep(const struct timespec *req, struct timespec *rem);
+
 time_t time(time_t *t);
 
 clock_t clock(void);

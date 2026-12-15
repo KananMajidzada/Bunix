@@ -32,6 +32,13 @@ export type thread = struct {
 	alive: bool,
 	// Set once the thread's resources have been released.
 	cleaned: bool,
+	// Exit code once dead: the plain code, or 128+signum when signaled
+	// or faulted. Read through the STATUS syscall until the slot is reused.
+	code: u64,
+	// Signals sent with sigsend and not yet collected by the thread.
+	sigpend: u64,
+	// Slot of the thread that spawned this one, ~0u64 when none.
+	parent: u64,
 };
 
 // FPU/SSE state must survive switches; fxsave faults on unaligned buffers, so
@@ -63,6 +70,7 @@ let threads: [MAXTHREADS]thread = [thread {
 	id = 0, stack = 0, kernel = 0, frame = 0,
 	space = 0, heap = 0, heap_end = 0, fpu = 0, ses = 0,
 	cmd = [0...], cmdlen = 0, alive = false, cleaned = false,
+	code = 0, sigpend = 0, parent = ~0u64,
 	redir = [0...], redirlen = 0, rediroff = 0,
 }...];
 
@@ -70,6 +78,7 @@ let nthreads: size = 0;
 let current: size = 0;
 
 export let reap_hook: nullable *fn(id: size) void = null;
+export let key_hook: nullable *fn(ch: u8, mods: u8) bool = null;
 
 fn call_reap() void = {
 	reap(threads[current].id: size);
@@ -91,6 +100,8 @@ fn cleanup(id: size) void = {
 	threads[id].cleaned = true;
 	waiting[id] = false;
 	waituntil[id] = 0;
+	sleeping[id] = false;
+	alarmat[id] = 0;
 	free_user(id);
 	clear_input(id);
 	// Drop the thread's drawing session and tell the surface manager.
@@ -120,6 +131,7 @@ export fn start() void = {
 		space = 0, heap = 0, heap_end = 0,
 		fpu = thread_fpu(0), ses = 0,
 		cmd = [0...], cmdlen = 0, alive = true, cleaned = false,
+		code = 0, sigpend = 0, parent = ~0u64,
 		redir = [0...], redirlen = 0, rediroff = 0,
 	};
 	nthreads = 1;
@@ -157,6 +169,9 @@ let ses_fg: [MAXSES]size = [MAXSES...];
 // Shell that owns each session; input returns here when the job exits.
 let ses_shell: [MAXSES]size = [MAXSES...];
 
+// Ctrl-C seen in a session. pop_input does not clear it.
+let ses_ctrlc: [MAXSES]bool = [false...];
+
 // A thread with its own drawing session never falls back to the screen.
 let gfxof: [MAXTHREADS]bool = [false...];
 
@@ -165,6 +180,13 @@ let waiting: [MAXTHREADS]bool = [false...];
 let waitses: [MAXTHREADS]size = [0...];
 let waitexp: [MAXTHREADS]u64 = [0...];
 let waituntil: [MAXTHREADS]u64 = [0...];
+
+// Kernel sleepers (SLEEP syscall): woken by deadline or by a signal.
+// The millis left ride back in the saved frame's rdx: the kernel cannot
+// write a user pointer here, another thread's space may be current.
+let sleeping: [MAXTHREADS]bool = [false...];
+// alarm() deadlines in millis, zero when no alarm is set.
+let alarmat: [MAXTHREADS]u64 = [0...];
 
 export fn set_gfx(id: size, v: bool) void = {
 	if (id < MAXTHREADS) {
@@ -211,9 +233,29 @@ export fn bind_shell(id: size, wi: size) void = {
 	};
 };
 
+// ~0 hands the keyboard back to the session shell.
+export fn set_fg_current(v: u64) bool = {
+	const wi = threads[current].ses;
+	if (wi >= MAXSES) {
+		return false;
+	};
+	if (v == ~0u64) {
+		ses_fg[wi] = MAXSES;
+	} else {
+		ses_fg[wi] = v: size;
+	};
+	return true;
+};
+
 fn push_input(t: size, b: u8) void = {
 	if (t >= MAXTHREADS || incount[t] == INQ) {
 		return;
+	};
+	if (b == 3) {
+		const s = threads[t].ses;
+		if (s < MAXSES) {
+			ses_ctrlc[s] = true;
+		};
 	};
 	inq[t * INQ + intail[t]] = b;
 	intail[t] = (intail[t] + 1) % INQ;
@@ -337,6 +379,7 @@ export fn kill(id: size) bool = {
 	if (id >= nthreads || !threads[id].alive) {
 		return false;
 	};
+	threads[id].code = 137;
 	threads[id].alive = false;
 	cleanup(id);
 	return true;
@@ -383,12 +426,73 @@ export fn current_session() size = threads[current].ses;
 export fn alive(id: size) bool = id < nthreads && threads[id].alive;
 
 export fn retire() void = {
+	retire_with(0);
+};
+
+// Leaves with an exit code the STATUS syscall can hand to a waiter. The
+// code survives cleanup so a parent polling alive() can still collect it
+// after the thread is reaped, until the slot is handed out again.
+fn notify_parent(id: size) void = {
+	const par = threads[id].parent;
+	if (par != ~0u64 && par < (nthreads: u64) && (par: size) != id
+			&& threads[par: size].alive) {
+		_ = sigsend(par: size, 17);
+	};
+};
+
+export fn retire_with(code: u64) void = {
+	threads[current].code = code;
 	const wi = threads[current].ses;
 	threads[current].alive = false;
 	if (wi < MAXSES && ses_fg[wi] == current) {
 		ses_fg[wi] = MAXSES;
 	};
 	cleanup(current);
+	notify_parent(current);
+};
+
+// The exit code of a dead thread, or ~0 while it runs or never existed.
+export fn status(id: size) u64 = {
+	if (id >= nthreads || threads[id].alive) {
+		return ~0u64;
+	};
+	return threads[id].code;
+};
+
+// Queues a signal for a thread. Delivery is the caller's shim's business:
+// the SIGPEND syscall hands the mask over and clears it.
+export fn sigsend(id: size, sig: u64) bool = {
+	if (id >= nthreads || !threads[id].alive || sig >= 64) {
+		return false;
+	};
+	threads[id].sigpend |= (1u64 << sig);
+	if (sleeping[id]) {
+		finish_wait(id, 1);
+	};
+	return true;
+};
+
+export fn sig_take() u64 = {
+	const m = threads[current].sigpend;
+	threads[current].sigpend = 0;
+	return m;
+};
+
+// The next input byte queued for whoever owns the keyboard, without
+// taking it. Zero when nothing is waiting.
+export fn peek_focus() u8 = {
+	const t = input_thread();
+	if (t < MAXTHREADS) {
+		const s = threads[t].ses;
+		if (s < MAXSES && ses_ctrlc[s]) {
+			ses_ctrlc[s] = false;
+			return 3;
+		};
+	};
+	if (t >= MAXTHREADS || incount[t] == 0) {
+		return 0;
+	};
+	return inq[t * INQ + inhead[t]];
 };
 
 fn put(fp: uintptr, off: uintptr, v: u64) void = {
@@ -423,6 +527,8 @@ fn enter(id: size, stack: uintptr, fp: uintptr, space: uintptr) void = {
 	waitses[id] = 0;
 	waitexp[id] = 0;
 	waituntil[id] = 0;
+	sleeping[id] = false;
+	alarmat[id] = 0;
 	const save = thread_fpu(id);
 	for (let i = 0z; i < FPU_SZ; i += 1) {
 		*((save + (i: uintptr)): *u8) = 0;
@@ -444,6 +550,9 @@ fn enter(id: size, stack: uintptr, fp: uintptr, space: uintptr) void = {
 		cmdlen = 0,
 		alive = true,
 		cleaned = false,
+		code = 0,
+		sigpend = 0,
+		parent = current: u64,
 		redir = [0...],
 		redirlen = 0,
 		rediroff = 0,
@@ -564,14 +673,26 @@ export fn surface_new(w: size, h: size) size = gfx::surface_new(w, h);
 export fn surface_release(id: size) bool = gfx::surface_release(id);
 
 fn finish_wait(id: size, result: u64) void = {
-	if (id >= MAXTHREADS || !waiting[id]) {
+	if (id >= MAXTHREADS || (!waiting[id] && !sleeping[id])) {
 		return;
 	};
+	const was_sleeping = sleeping[id];
 	waiting[id] = false;
+	sleeping[id] = false;
+	let rem = 0u64;
+	if (was_sleeping && waituntil[id] != 0) {
+		const now = architecture::millis();
+		if (waituntil[id] > now) {
+			rem = waituntil[id] - now;
+		};
+	};
 	waituntil[id] = 0;
 	if (threads[id].frame != 0) {
 		const r = (threads[id].frame): *architecture::registers;
 		r.rax = result;
+		if (was_sleeping) {
+			r.rdx = rem;
+		};
 	};
 };
 
@@ -581,7 +702,34 @@ fn wake_expired() void = {
 		if (waiting[i] && waituntil[i] != 0 && now >= waituntil[i]) {
 			finish_wait(i, ~0u64);
 		};
+		if (sleeping[i] && waituntil[i] != 0 && now >= waituntil[i]) {
+			finish_wait(i, 0);
+		};
+		if (alarmat[i] != 0 && now >= alarmat[i]) {
+			alarmat[i] = 0;
+			_ = sigsend(i, 14);
+		};
 	};
+};
+
+// Starts a kernel sleep. Zero millis waits forever (pause).
+export fn sleep_start(ms: u64) void = {
+	const id = current;
+	waiting[id] = false;
+	sleeping[id] = true;
+	waituntil[id] = if (ms == 0) 0 else architecture::millis() + ms;
+};
+
+// Sets the caller's alarm; returns the seconds left on the old one.
+export fn alarm_set(secs: u64) u64 = {
+	const id = current;
+	const now = architecture::millis();
+	let prev = 0u64;
+	if (alarmat[id] != 0 && alarmat[id] > now) {
+		prev = (alarmat[id] - now + 999) / 1000;
+	};
+	alarmat[id] = if (secs == 0) 0 else now + secs * 1000;
+	return prev;
 };
 
 // Timeout zero waits forever.
@@ -621,14 +769,16 @@ fn pick_next() uintptr = {
 	let next = current;
 	for (let i = 1z; i <= nthreads; i += 1) {
 		const j = (current + i) % nthreads;
-		if (threads[j].alive && !waiting[j]) {
+		if (threads[j].alive && !waiting[j] && !sleeping[j]) {
 			next = j;
 			break;
 		};
 	};
 	current = next;
 	// Wake a waiter when no other thread can run.
-	if (waiting[current]) {
+	if (sleeping[current]) {
+		finish_wait(current, 1);
+	} else if (waiting[current]) {
 		finish_wait(current, ~0u64);
 	};
 	session::set_target(threads[current].ses);
@@ -652,7 +802,9 @@ export fn tick(regs: *architecture::registers) uintptr = {
 };
 
 export fn fault_kill() uintptr = {
+	threads[current].code = 139;
 	threads[current].alive = false;
 	cleanup(current);
+	notify_parent(current);
 	return pick_next();
 };

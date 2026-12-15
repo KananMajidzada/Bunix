@@ -2,18 +2,21 @@ use lib;
 use rt;
 
 // Check /mnt filesystem from raw /dev/disk blocks.
-// --fix rewrites only the superblock sector.
+// --fix rebuilds the superblock, reclaims leaked blocks, and can repair
+// a directory block whose only fault is its checksum.
 
 def SECT: u64 = 512;
 def DROOT: u32 = 1;
 def SBBACK: size = 32;
 def SBLOG: size = 128;
-def DENTS: size = 11;
-def DGEN: size = 464;
-def DCRC: size = 468;
+def DENTS: size = 10;
+def DGEN: size = 482;
+def DCRC: size = 486;
+def DNEXT: size = 490;
+def DENTSZ: size = 48;
 def LOGGEN: size = 0;
-def LOGCRC: size = 108;
-def LOGLEN: size = 112;
+def LOGCRC: size = 120;
+def LOGLEN: size = 124;
 def MAXDIRS: size = 256;
 def MAXBLOCKS: u32 = 1048576;
 
@@ -155,6 +158,44 @@ export @symbol("main") fn main() void = {
 	};
 };
 
+// true if the block in dirbuf passes the entry checks walk() makes
+fn dir_sane() bool = {
+	const cnt = dirbuf[0]: size;
+	if (cnt > DENTS) {
+		return false;
+	};
+	for (let i = 0z; i < cnt; i += 1) {
+		const off = 1 + i * DENTSZ;
+		const typ = dirbuf[off];
+		const nlen = dirbuf[off + 1]: size;
+		if (typ != 1 && typ != 2 && typ != 3) {
+			return false;
+		};
+		if (nlen == 0 || nlen > 31) {
+			return false;
+		};
+		for (let j = 0z; j < nlen; j += 1) {
+			const c = dirbuf[off + 2 + j];
+			if (c < 0x20 || c == 0x7F) {
+				return false;
+			};
+		};
+		const child = rle(dirbuf[..], off + 34);
+		const bytes = rle(dirbuf[..], off + 38);
+		if (typ == 2) {
+			if (bytes != 0 || child < 2 || child >= dnext) {
+				return false;
+			};
+		} else if (bytes != 0) {
+			const need = ((bytes: u64) + 511) / 512;
+			if (child < 2 || (child: u64) + need > (dnext: u64)) {
+				return false;
+			};
+		};
+	};
+	return true;
+};
+
 fn walk() void = {
 	let head = 0z;
 	for (head < nqueue) {
@@ -181,9 +222,22 @@ fn walk() void = {
 			continue;
 		};
 		if (rle(dirbuf[..], DCRC) != crc(dirbuf[..DCRC])) {
-			bad_num("directory block has a bad checksum", blk);
-			structural += 1;
-			continue;
+			// A block with sane entries and only a stale checksum gets
+			// its checksum rewritten, then checks as usual.
+			if (!(wantfix && dir_sane())) {
+				bad_num("directory block has a bad checksum", blk);
+				structural += 1;
+				continue;
+			};
+			wle(dirbuf[..], DCRC, crc(dirbuf[..DCRC]));
+			const off = ((fsstart + (blk: u64)) * SECT);
+			if (rt::writeat(DISK, dirbuf[..], off) != len(dirbuf)) {
+				bad_num("directory checksum could not be written", blk);
+				structural += 1;
+				continue;
+			};
+			rt::print("fixed checksum on directory block ");
+			println_num(blk: u64);
 		};
 		const cnt = dirbuf[0]: size;
 		if (cnt > DENTS) {
@@ -194,10 +248,10 @@ fn walk() void = {
 		claim(blk, 2);
 		note(blk);
 		for (let i = 0z; i < cnt; i += 1) {
-			const off = 1 + i * 42;
+			const off = 1 + i * DENTSZ;
 			const typ = dirbuf[off];
 			const nlen = dirbuf[off + 1]: size;
-			if (typ != 1 && typ != 2) {
+			if (typ != 1 && typ != 2 && typ != 3) {
 				bad_num("directory entry has a bad type", blk);
 				structural += 1;
 				continue;
@@ -263,6 +317,19 @@ fn walk() void = {
 			for (let b = child; (b: u64) < end; b += 1) {
 				claim(b, 3);
 				note(b);
+			};
+		};
+		const chainnext = rle(dirbuf[..], DNEXT);
+		if (chainnext != 0) {
+			let queued = false;
+			for (let j = 0z; j < nqueue; j += 1) {
+				if (queue[j] == chainnext) {
+					queued = true;
+				};
+			};
+			if (!queued && nqueue < MAXDIRS) {
+				queue[nqueue] = chainnext;
+				nqueue += 1;
 			};
 		};
 	};
@@ -344,7 +411,7 @@ fn put_copy(b: []u8, base: size, next: u32, gen: u32) void = {
 	b[base + 1] = 'U': u8;
 	b[base + 2] = 'N': u8;
 	b[base + 3] = 'X': u8;
-	b[base + 4] = '3': u8;
+	b[base + 4] = '4': u8;
 	wle(b, base + 8, DROOT);
 	wle(b, base + 12, next);
 	wle(b, base + 16, gen);
@@ -353,7 +420,7 @@ fn put_copy(b: []u8, base: size, next: u32, gen: u32) void = {
 
 fn copy_valid(b: []u8, base: size, next: *u32, gen: *u32) bool = {
 	if (b[base] != 'B' || b[base + 1] != 'U' || b[base + 2] != 'N'
-			|| b[base + 3] != 'X' || b[base + 4] != '3') {
+			|| b[base + 3] != 'X' || b[base + 4] != '4') {
 		return false;
 	};
 	if (rle(b, base + 20) != crc(b[base..base + 20])) {

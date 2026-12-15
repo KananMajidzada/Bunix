@@ -144,7 +144,7 @@ def PHENT: u64 = 56;
 def MAXPH: u16 = 64;
 
 fn looks_executable(path: []u8) bool = {
-	let st = fs::filestat { length = 0, isdir = false };
+	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
 	if (!fs::stat(*(&path: *str), &st) || st.isdir || st.length < 64) {
 		return false;
 	};
@@ -156,7 +156,7 @@ fn looks_executable(path: []u8) bool = {
 
 // Flat x86-64 image linked at BASE, mapped from its program headers.
 fn run_elf(path: []u8, payload: []u8) size = {
-	let st = fs::filestat { length = 0, isdir = false };
+	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
 	if (!fs::stat(*(&path: *str), &st) || st.isdir || st.length < 64) {
 		return sched::NOID;
 	};

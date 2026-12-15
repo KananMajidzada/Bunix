@@ -33,7 +33,7 @@ export @symbol("main") fn main() void = {
 		sys = true;
 	};
 	if (all) {
-		rt::println("Bunix bunix 0.1 x86_64");
+		rt::println("Bunix 0.1 x86_64");
 		return;
 	};
 	let first = true;
