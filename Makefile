@@ -17,7 +17,7 @@ PROGS = hello wc grep cp cc test_c fbtest tone wm tcc mei doom \
 	sed dd cmp tee printf time pgrep killall watch less cal calc \
 	play view snap pack unpack snake chmod chown ln bao \
 	yes tac expand fold base64 sleep true false pwd echo hostname whoami mktemp truncate xargs \
-	ifconfig ping route netstat nc httpget nslookup dhcp www
+	ifconfig ping route netstat nc httpget nslookup dhcp
 
 HARE_PROGS = $(filter-out $(C_PROGS),$(PROGS))
 C_PROGS = test_c fbtest tone
@@ -283,22 +283,25 @@ user/progs.ha: build/progs.bin $(PROG_ELFS)
 	   done; \
 	   printf '];\n'; } > $@
 
+# bunix.cfg (when present) is handed to the kernel as a multiboot module.
+QEMU_CFG = $(if $(wildcard bunix.cfg),-initrd bunix.cfg)
+
 # One audio backend feeds the PC speaker and sb16; QEMU needs gtk and pa.
 run: bunix.bin
-	GDK_BACKEND=x11 $(QEMU) -m 256 -kernel bunix.bin -display gtk,grab-on-hover=on -serial stdio \
+	GDK_BACKEND=x11 $(QEMU) -m 256 -kernel bunix.bin $(QEMU_CFG) -display gtk,grab-on-hover=on -serial stdio \
 	       -netdev user,id=net0 -device e1000,netdev=net0 \
 	       -audiodev pa,id=snd0 \
 	       -device sb16,audiodev=snd0 -M pcspk-audiodev=snd0
 
 run-nographic: bunix.bin
-	$(QEMU) -m 256 -kernel bunix.bin -display none -serial stdio \
+	$(QEMU) -m 256 -kernel bunix.bin $(QEMU_CFG) -display none -serial stdio \
 	       -netdev user,id=net0 -device e1000,netdev=net0 \
 	       -audiodev pa,id=snd0 \
 	       -device sb16,audiodev=snd0 -M pcspk-audiodev=snd0
 
 # WAV backend for checking sound without listening.
 run-wav: bunix.bin
-	GDK_BACKEND=x11 $(QEMU) -m 256 -kernel bunix.bin -display gtk,grab-on-hover=on -serial stdio \
+	GDK_BACKEND=x11 $(QEMU) -m 256 -kernel bunix.bin $(QEMU_CFG) -display gtk,grab-on-hover=on -serial stdio \
 	       -netdev user,id=net0 -device e1000,netdev=net0 \
 	       -audiodev wav,id=snd0,path=/tmp/bunix.wav \
 	       -device sb16,audiodev=snd0 -M pcspk-audiodev=snd0

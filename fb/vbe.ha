@@ -10,9 +10,6 @@ def VBE_DATA: u16 = 0x01CF;
 def PCI_ADDR: u16 = 0xCF8;
 def PCI_DATA: u16 = 0xCFC;
 
-def MODE_W: size = 1024;
-def MODE_H: size = 768;
-
 fn vbereg(idx: u16, val: u16) void = {
 	architecture::outw(VBE_INDEX, idx);
 	architecture::outw(VBE_DATA, val);
@@ -32,7 +29,15 @@ fn pci_write(bus: u32, dev: u32, func: u32, reg: u32, val: u32) void = {
 	architecture::outl(PCI_DATA, val);
 };
 
-export fn vbe() bool = {
+export fn vbe() bool = vbe_mode(1024, 768);
+
+// Sets an arbitrary Bochs VBE mode on QEMU stdvga; false when no such
+// card is present or the mode is out of range.
+export fn vbe_mode(want_w: size, want_h: size) bool = {
+	if (want_w < 320 || want_w > 4096 || want_h < 200 || want_h > 2160
+			|| want_w * want_h > 16777216) {
+		return false;
+	};
 	for (let d = 0u32; d < 32; d += 1) {
 		const vid = pci_read(0, d, 0, 0x00) & 0xFFFF;
 		if (vid == 0 || vid == 0xFFFF) {
@@ -60,14 +65,14 @@ export fn vbe() bool = {
 		paging::map_fb(base: uintptr, bytes: u64);
 
 		vbereg(0x00, 0xB0C0);
-		vbereg(0x01, MODE_W: u16);
-		vbereg(0x02, MODE_H: u16);
+		vbereg(0x01, want_w: u16);
+		vbereg(0x02, want_h: u16);
 		vbereg(0x03, 32);
 		vbereg(0x04, 0x41);
 		addr = base: uintptr;
-		pitch = MODE_W * 4;
-		fbw = MODE_W;
-		fbh = MODE_H;
+		pitch = want_w * 4;
+		fbw = want_w;
+		fbh = want_h;
 		shadow_init();
 		return true;
 	};

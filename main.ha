@@ -89,6 +89,17 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 	for (let i = 0z; i < chosenn; i += 1) {
 		chosenbuf[i] = wmopt[i];
 	};
+	// Copy the config module (-initrd bunix.cfg) before paging: the
+	// multiboot buffer is fair game once paging is up.
+	let cfgbuf: [4096]u8 = [0...];
+	let cfgn = 0z;
+	const mod0 = boot::module_at(mb, 0);
+	if (len(mod0) > 0 && len(mod0) <= len(cfgbuf)) {
+		cfgn = len(mod0);
+		for (let i = 0z; i < cfgn; i += 1) {
+			cfgbuf[i] = mod0[i];
+		};
+	};
 	console::set_serial_only(serialopt);
 	let mem_mib = 0u64;
 	if ((mb.flags & boot::FLAG_MMAP) != 0) {
@@ -100,11 +111,22 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 	loader::reserve();
 	console::println("paging ready");
 	paging::init();
+	if (cfgn > 0) {
+		sys::config_parse(cfgbuf[..cfgn], true);
+	};
 	if (!serialopt) {
 		console::println("setting up framebuffer");
-		fb::init(mb);
-		if (!fb::active()) {
-			fb::vbe();
+		let havefb = false;
+		const cw = sys::config_width();
+		const ch = sys::config_height();
+		if (cw != 0 && ch != 0) {
+			havefb = fb::vbe_mode(cw: size, ch: size);
+		};
+		if (!havefb) {
+			fb::init(mb);
+			if (!fb::active()) {
+				_ = fb::vbe();
+			};
 		};
 	};
 	// The VBE fallback may find a card even without loader video info.
@@ -145,6 +167,16 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 
 	console::println("mounting filesystems");
 	fs::init();
+	// A bunix.cfg on the boot disk fills in anything the module did not
+	// set. Its resolution is not applied: the mode is already up (the
+	// BIOS path cannot change it from protected mode at all).
+	{
+		let dbuf: [4096]u8 = [0...];
+		const dn = fs::read("/mnt/bunix.cfg", dbuf[..]);
+		if (dn > 0) {
+			sys::config_parse(dbuf[..dn], false);
+		};
+	};
 	console::println("probing audio");
 	sound::audio_init();
 	console::print("frames:    ");
@@ -219,7 +251,10 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 	architecture::sti();
 
 	// wm=/mywm selects another desktop without rebuilding the kernel.
-	let wm: str = if (chosenn > 0) *(&chosenbuf[..chosenn]: *str) else user::wm;
+	// The config file's wm= is the fallback; cmdline wins over both.
+	let cfgwm = sys::config_wm();
+	let wm: str = if (chosenn > 0) *(&chosenbuf[..chosenn]: *str)
+		else if (len(cfgwm) > 0) *(&cfgwm: *str) else user::wm;
 	if (headless && wm != "none" && wm != "shell") {
 		wm = "none";
 	};

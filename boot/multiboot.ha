@@ -3,6 +3,7 @@ export def MAGIC: u32 = 0x2BADB002;
 
 export def FLAG_MEMORY: u32 = 1 << 0;
 export def FLAG_CMD: u32 = 1 << 2;
+export def FLAG_MODS: u32 = 1 << 3;
 export def FLAG_MMAP: u32 = 1 << 6;
 export def FLAG_VIDEO: u32 = 1 << 12;
 
@@ -111,6 +112,27 @@ export fn option(mb: *info, key: str) []u8 = {
 		};
 	};
 	return [];
+};
+
+export type module = struct {
+	start: u32,
+	end: u32,
+	strp: u32,
+	reserved: u32,
+};
+
+// The i-th loaded module's bytes (module 0 is the -initrd file when the
+// loader provides one, e.g. bunix.cfg). Empty when absent.
+export fn module_at(mb: *info, i: u32) []u8 = {
+	if ((mb.flags & FLAG_MODS) == 0 || i >= mb.mods_count
+			|| mb.mods_addr == 0) {
+		return [];
+	};
+	const m = ((mb.mods_addr + (i * 16)): uintptr): *module;
+	if (m.end <= m.start) {
+		return [];
+	};
+	return span(m.start: uintptr, (m.end - m.start): size);
 };
 
 export fn available(mb: *info) u64 = {

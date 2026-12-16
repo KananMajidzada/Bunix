@@ -394,6 +394,24 @@ A disk can also be attached to QEMU for ordinary file storage; it appears at
 `/mnt`. Since it is a file on the host, copying `disk.img` copies everything on
 the disk.
 
+## Configuration
+
+Everything is a file: boot settings live in `bunix.cfg` (and are mirrored
+in `/dev/cfg`, readable and writable at runtime). The `make run` targets
+hand `bunix.cfg` from the repo root to the kernel as a multiboot module;
+a copy on the boot disk as `/bunix.cfg` supplies the same settings there.
+Lines are `key=value`, `#` starts a comment:
+
+- `width=` / `height=` — framebuffer size in pixels, `0` or missing keeps
+  the loader's mode. Applied through the Bochs VBE mode on QEMU stdvga;
+  a BIOS/VESA boot keeps stage 2's 1024x768. `resolution=1280x720` works too.
+- `hostname=` — the name `hostname` prints.
+- `wm=` — desktop to start (`bao`, `none`, `shell`); the `wm=` boot option wins.
+
+Resolution changes made by writing `/dev/cfg` apply on the next boot;
+hostname and wm apply as soon as they are read. Boot command-line options
+(`console=`, `wm=`) override the file.
+
 ## Serial-only boot
 
 For a machine with no screen, add `console=serial` to the boot command line:
@@ -419,15 +437,14 @@ readiness through `/dev/netcfg` and `/dev/netinfo`, which always hold the
 current configuration as text.
 
 The tools are `ping`, `nslookup`, `nc` (TCP or UDP, connect or listen),
-`netstat`, `httpget` and `www`, a small text browser: it prints a page
-without tags, lists its links, and follows the number you type, or `q` to
-leave. C programs get the usual socket calls, with one honest difference:
-addresses are in host byte order, so `htons` and friends are no-ops here.
+`netstat`, `httpget` and `dhcp`. C programs get the usual socket calls, with
+one honest difference: addresses are in host byte order, so `htons` and
+friends are no-ops here.
 
 ```sh
 dhcp
 ping -c 3 example.com
-www http://example.com/
+httpget http://example.com/
 ```
 
 ## Tests

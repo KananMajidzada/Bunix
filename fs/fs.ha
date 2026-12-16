@@ -1974,6 +1974,12 @@ export fn init() void = {
 	nodes[netinfo].gdsk = &net::netinfo_read;
 	link(dev, netinfo);
 
+	// /dev/cfg: boot configuration as key=value lines; write to change.
+	const cfg = mknode("cfg", false);
+	nodes[cfg].gdsk = &sys::config_read;
+	nodes[cfg].wdsk = &sys::config_write;
+	link(dev, cfg);
+
 	const version = mknode("version", false);
 	nodes[version].gen = &gen_version;
 	link(proc, version);

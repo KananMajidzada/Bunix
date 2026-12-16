@@ -1199,17 +1199,6 @@ def case_net(ctx, res):
         ask(b, res, "ping -c 2 10.0.2.2", "2 received", 20, "ping")
         ask(b, res, "nslookup localhost", "-> 127.0.0.1", 15, "nslookup")
 
-        # The browser first: its serial history then proves the tags went.
-        b.send("www http://10.0.2.2:18080/page")
-        res.check("www_page", b.wait_text("bunixwebpage", 20))
-        b.send("1")
-        res.check("www_follow", b.wait_text("secondpagehere", 15))
-        s = b.serial()
-        res.check("www_link_listed", "[1] /next" in s)
-        res.check("www_no_tags", "<p>bunixwebpage" not in s)
-        b.send("q")
-        res.check("www_quit", b.wait_text(PROMPT, 15))
-
         b.send("nc 10.0.2.2 19002")
         time.sleep(1.0)
         b.send("hello-tcp")
@@ -1233,6 +1222,38 @@ def case_net(ctx, res):
         res.check("net_no_duplicate_prompt", "ush> ush>" not in s)
 
 
+def case_cfg(ctx, res):
+    # bunix.cfg arrives as a multiboot module (-initrd): the resolution
+    # comes up at 800x600 and /dev/cfg carries the same settings.
+    cfg = ctx.host_path("bunix.cfg")
+    with open(cfg, "w") as f:
+        f.write("width=800\nheight=600\nhostname=testbox\n")
+    extra = ("-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
+             "-initrd", cfg)
+    with ctx.boot("cfg", extra=extra) as b:
+        if not booted(b, res, "cfg_boot_prompt"):
+            return
+        res.check("cfg_resolution", "800x600" in b.serial())
+        ask(b, res, "cat /dev/cfg", "hostname=testbox", 15, "cfg_devcfg")
+        ask(b, res, "hostname", "testbox", 15, "cfg_hostname")
+        ask(b, res, 'echo "hostname=other" > /dev/cfg', PROMPT, 15,
+            "cfg_write")
+        ask(b, res, "hostname", "other", 15, "cfg_hostname_written")
+        ask(b, res, "cat /dev/cfg", "width=800", 15, "cfg_width_kept")
+
+    # The same file on the boot disk fills in settings on later boots.
+    disk = ctx.disk("cfg.img")
+    with ctx.boot("cfgdisk", disk=disk) as b:
+        if not booted(b, res, "cfgdisk_boot_prompt"):
+            return
+        ask(b, res, 'echo "hostname=diskbox" > /mnt/bunix.cfg', PROMPT, 15,
+            "cfgdisk_write")
+    with ctx.boot("cfgdisk2", disk=disk) as b:
+        if not booted(b, res, "cfgdisk2_boot_prompt"):
+            return
+        ask(b, res, "hostname", "diskbox", 15, "cfgdisk_hostname")
+
+
 CASES = [
     ("shell", case_shell, False),
     ("perf", case_perf, False),
@@ -1252,6 +1273,7 @@ CASES = [
     ("mouse", case_mouse, False),
     ("sound", case_sound, False),
     ("net", case_net, False),
+    ("cfg", case_cfg, False),
     ("doom", case_doom, True),
 ]
 
