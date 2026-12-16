@@ -1,0 +1,141 @@
+	# TuxBun smoke test: a static Linux binary with no libc. Exercises the
+	# syscall translation table in syscall/tuxbun.ha end to end, then
+	# prints TUXBUN_OK. Any failed check prints TUXBUN_FAIL<n> instead.
+
+	.text
+	.globl _start
+_start:
+	# arch_prctl(ARCH_SET_FS=0x1002, tlsbuf); %fs:0 must round-trip.
+	mov $158, %rax
+	mov $0x1002, %rdi
+	lea tlsbuf(%rip), %rsi
+	syscall
+	test %rax, %rax
+	jnz fail1
+	movb $0x41, %fs:0
+	movzbq %fs:0, %rax
+	cmp $0x41, %rax
+	jne fail1
+
+	# uname: sysname "Linux", machine "x86_64" at +260.
+	mov $63, %rax
+	lea utsbuf(%rip), %rdi
+	syscall
+	test %rax, %rax
+	jnz fail2
+	cmpb $'L', utsbuf(%rip)
+	jne fail2
+	cmpb $'x', utsbuf+260(%rip)
+	jne fail2
+
+	# brk: query, grow by a page pair, write into the new break.
+	mov $12, %rax
+	xor %rdi, %rdi
+	syscall
+	test %rax, %rax
+	jz fail3
+	mov %rax, %rbx
+	lea 8192(%rax), %rdi
+	mov $12, %rax
+	syscall
+	cmp %rdi, %rax
+	jne fail3
+	movb $0x42, (%rbx)
+	cmpb $0x42, (%rbx)
+	jne fail3
+
+	# clock_gettime(CLOCK_REALTIME=0): nsec must be in range.
+	mov $228, %rax
+	xor %rdi, %rdi
+	lea tsbuf(%rip), %rsi
+	syscall
+	test %rax, %rax
+	jnz fail4
+	mov tsbuf+8(%rip), %rax
+	cmp $1000000000, %rax
+	jae fail4
+
+	# mmap(NULL, 4096, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)
+	mov $9, %rax
+	xor %rdi, %rdi
+	mov $4096, %rsi
+	mov $3, %rdx
+	mov $0x22, %r10
+	mov $-1, %r8
+	xor %r9, %r9
+	syscall
+	movabs $0xFFFFFFFFFFFFF000, %rcx
+	cmp %rcx, %rax
+	ja fail5
+	movb $0x43, (%rax)
+	cmpb $0x43, (%rax)
+	jne fail5
+
+	# getpid must be nonzero.
+	mov $39, %rax
+	syscall
+	test %rax, %rax
+	jz fail6
+
+	# write(1, okmsg, len); exit_group(0).
+	mov $1, %rax
+	mov $1, %rdi
+	lea okmsg(%rip), %rsi
+	mov $oklen, %rdx
+	syscall
+	mov $231, %rax
+	xor %rdi, %rdi
+	syscall
+
+fail1:
+	lea failmsg1(%rip), %rsi
+	jmp failout
+fail2:
+	lea failmsg2(%rip), %rsi
+	jmp failout
+fail3:
+	lea failmsg3(%rip), %rsi
+	jmp failout
+fail4:
+	lea failmsg4(%rip), %rsi
+	jmp failout
+fail5:
+	lea failmsg5(%rip), %rsi
+	jmp failout
+fail6:
+	lea failmsg6(%rip), %rsi
+failout:
+	mov $1, %rax
+	mov $1, %rdi
+	mov $9, %rdx
+	syscall
+	mov $231, %rax
+	mov $1, %rdi
+	syscall
+
+	.section .rodata
+okmsg:
+	.ascii "TUXBUN_OK\n"
+	.set oklen, . - okmsg
+failmsg1:
+	.ascii "FAIL1_FS\n"
+failmsg2:
+	.ascii "FAIL2_UN\n"
+failmsg3:
+	.ascii "FAIL3_BR\n"
+failmsg4:
+	.ascii "FAIL4_CL\n"
+failmsg5:
+	.ascii "FAIL5_MM\n"
+failmsg6:
+	.ascii "FAIL6_PI\n"
+
+	.section .bss
+	.align 16
+tlsbuf:
+	.skip 64
+	.align 8
+utsbuf:
+	.skip 512
+tsbuf:
+	.skip 16

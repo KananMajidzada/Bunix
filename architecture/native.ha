@@ -31,3 +31,5 @@ export fn fpu_init(save: uintptr) void;
 export fn fpu_save(save: uintptr) void;
 export fn fpu_load(save: uintptr) void;
 export fn invlpg(addr: uintptr) void;
+export fn read_msr(idx: u32) u64;
+export fn write_msr(idx: u32, val: u64) void;

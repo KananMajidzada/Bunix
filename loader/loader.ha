@@ -154,6 +154,139 @@ fn looks_executable(path: []u8) bool = {
 		head[2] == ('L': u8) && head[3] == ('F': u8);
 };
 
+// Bunix programs carry an .entry section (the userland link script);
+// its absence marks a foreign ELF. TuxBun runs those as Linux binaries.
+fn has_entry_section(bytes: uintptr, total: u64) bool = {
+	const shoff = *((bytes + 40: uintptr): *u64);
+	const shent = *((bytes + 58: uintptr): *u16): u64;
+	const shnum = *((bytes + 60: uintptr): *u16): u64;
+	const strndx = *((bytes + 62: uintptr): *u16): u64;
+	if (shoff == 0 || shent < 64 || shnum == 0 || strndx >= shnum) {
+		return false;
+	};
+	if (shoff + shnum * shent > total) {
+		return false;
+	};
+	const strsec = bytes + (shoff + strndx * shent): uintptr;
+	const stroff = *((strsec + 24: uintptr): *u64);
+	if (stroff > total) {
+		return false;
+	};
+	const want = ".entry";
+	const wb = *(&want: *[]u8);
+	for (let i = 0u64; i < shnum; i += 1) {
+		const sec = bytes + (shoff + i * shent): uintptr;
+		const nameoff = *((sec: uintptr): *u32): u64;
+		if (stroff + nameoff + (len(wb): u64) + 1 > total) {
+			continue;
+		};
+		const at = bytes + (stroff + nameoff): uintptr;
+		let same = true;
+		for (let k = 0z; k < len(wb); k += 1) {
+			if (*((at + (k: uintptr)): *u8) != wb[k]) {
+				same = false;
+			};
+		};
+		if (same && *((at + (len(wb): uintptr)): *u8) == 0) {
+			return true;
+		};
+	};
+	return false;
+};
+
+fn stk_put(top: uintptr, va: u64, data: []u8) void = {
+	architecture::memcpy(top + ((va - (STACK_TOP - 4096)): uintptr),
+		(&data[0]: uintptr), len(data));
+};
+
+fn stk_u64(top: uintptr, va: u64, v: u64) void = {
+	*((top + ((va - (STACK_TOP - 4096)): uintptr)): *u64) = v;
+};
+
+// A Linux (TuxBun) process starts with the SysV stack: argc, argv, NULL,
+// envp NULL, auxv, strings above. RDI/RSI stay zero.
+fn finish_tuxbun(
+	space: uintptr,
+	entry: u64,
+	image_end: u64,
+	path: []u8,
+	phdr: u64,
+) size = {
+	let topframe: uintptr = 0;
+	for (let i = 0u64; i < STACK_PAGES; i += 1) {
+		const frame = mem::frames_alloc(1);
+		if (frame == 0) {
+			return sched::NOID;
+		};
+		paging::map_user(space, STACK_TOP - (i + 1) * PAGE, frame, true);
+		if (i == 0) {
+			topframe = frame;
+		};
+	};
+	for (let i = 0z; i < 4096; i += 1) {
+		*((topframe + (i: uintptr)): *u8) = 0;
+	};
+	let cur = STACK_TOP;
+	cur -= 16;
+	const randva = cur;
+	for (let i = 0u64; i < 16; i += 1) {
+		*((topframe + ((randva - (STACK_TOP - 4096) + i): uintptr)): *u8)
+			= ((i * 37 + 11): u8);
+	};
+	cur -= (len(path): u64) + 1;
+	const execva = cur;
+	stk_put(topframe, execva, path);
+	stk_u64(topframe, execva + (len(path): u64), 0);
+	// auxv pairs: PHDR PHENT PAGESZ HWCAP CLKTCK ENTRY UID EUID GID EGID
+	// RANDOM EXECFN NULL.
+	const naux = 13u64;
+	const vecbytes = (4 + naux * 2 + 1) * 8;
+	let vec = (cur - vecbytes) & ~15u64;
+	stk_u64(topframe, vec, 1);
+	stk_u64(topframe, vec + 8, execva);
+	stk_u64(topframe, vec + 16, 0);
+	stk_u64(topframe, vec + 24, 0);
+	let at = vec + 32;
+	for (let i = 0u64; i < naux; i += 1) {
+		let key = 0u64;
+		let val = 0u64;
+		switch (i) {
+		case 0 => { key = 3; val = phdr; };
+		case 1 => { key = 4; val = 56; };
+		case 2 => { key = 5; val = 4096; };
+		case 3 => { key = 6; val = 0; };
+		case 4 => { key = 7; val = 100; };
+		case 5 => { key = 9; val = entry; };
+		case 6 => { key = 11; val = 0; };
+		case 7 => { key = 12; val = 0; };
+		case 8 => { key = 13; val = 0; };
+		case 9 => { key = 14; val = 0; };
+		case 10 => { key = 25; val = randva; };
+		case 11 => { key = 31; val = execva; };
+		case 12 => { key = 0; val = 0; };
+		case => { key = 0; val = 0; };
+		};
+		stk_u64(topframe, at, key);
+		stk_u64(topframe, at + 8, val);
+		at += 16;
+	};
+	const id = sched::spawn_user(
+		entry: uintptr,
+		vec: uintptr,
+		0,
+		0,
+		space,
+		image_end: uintptr,
+		HEAP_END: uintptr,
+	);
+	if (id != sched::NOID) {
+		sched::set_tuxbun(id);
+		fs::ns_install(id, false);
+		sched::set_cmd(id, path);
+	};
+	return id;
+};
+
 // Flat x86-64 image linked at BASE, mapped from its program headers.
 fn run_elf(path: []u8, payload: []u8) size = {
 	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
@@ -193,10 +326,25 @@ fn run_elf(path: []u8, payload: []u8) size = {
 
 	let lo = ~0u64;
 	let hi = 0u64;
+	let interp = false;
+	let phdr_va = 0u64;
 	for (let i = 0u16; i < phnum; i += 1) {
 		const ph = bytes + (phoff + (i: u64) * phent: u64): uintptr;
-		if (*((ph): *u32) != PTLOAD) {
+		const ptype = *((ph): *u32);
+		if (ptype == 3) {
+			interp = true;
 			continue;
+		};
+		if (ptype == 6) {
+			phdr_va = *((ph + 16: uintptr): *u64);
+			continue;
+		};
+		if (ptype != PTLOAD) {
+			continue;
+		};
+		if (phdr_va == 0) {
+			phdr_va = *((ph + 16: uintptr): *u64)
+				- *((ph + 8: uintptr): *u64) + phoff;
 		};
 		const start = *((ph + 16: uintptr): *u64) & ~(PAGE - 1);
 		const end = roundup(*((ph + 16: uintptr): *u64) + *((ph + 40: uintptr): *u64));
@@ -259,7 +407,17 @@ fn run_elf(path: []u8, payload: []u8) size = {
 			architecture::memcpy(dst, bytes + (poff: uintptr), n: size);
 		};
 	};
+	// No .entry section: a Linux binary. Dynamic ones need an interp
+	// loader (a later TuxBun milestone); static ones run now.
+	const tuxbun = !has_entry_section(bytes, st.length);
+	if (tuxbun && interp) {
+		mem::release(bytes);
+		return sched::NOID;
+	};
 	mem::release(bytes);
+	if (tuxbun) {
+		return finish_tuxbun(space, entry, hi, path, phdr_va);
+	};
 	return finish(space, entry, hi, payload, false, path);
 };
 

@@ -19,7 +19,12 @@ export type registers = struct {
 export let sched_hook: nullable *fn(regs: *registers) uintptr = null;
 export let syscall_hook: nullable *fn(regs: *registers) uintptr = null;
 
+// Address of the current thread's syscall cell (see idt.s); the scheduler
+// keeps it current so the syscall stub can restore GS bases on exit.
+export let syscall_cell: uintptr = 0;
+
 @symbol("architecture.cr2_addr") let cr2_addr: u64;
+@symbol("architecture.syscall_entry_addr") const syscall_entry_addr: uintptr;
 
 export fn fault_address() u64 = return cr2_addr;
 
@@ -63,6 +68,13 @@ export fn idt_init() void = {
 		base = &gates: uintptr,
 	};
 	load_idt(&p);
+	// The Linux `syscall` instruction: kernel CS 0x08, user base 0x30
+	// (sysret CS=0x40, SS=0x38; the sysret pair sits after the TSS), entry
+	// in idt.s. SFMASK clears IF/DF.
+	write_msr(0xC0000081, (0x30u64 << 48) | (0x08u64 << 32));
+	write_msr(0xC0000082, syscall_entry_addr: u64);
+	write_msr(0xC0000084, 0x600);
+	write_msr(0xC0000080, read_msr(0xC0000080) | 1);
 };
 
 export fn isr_handler(regs: *registers) uintptr = {

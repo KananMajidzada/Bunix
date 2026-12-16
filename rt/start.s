@@ -123,6 +123,8 @@ gdt64:
 gdt64_tss:
 	.quad 0
 	.quad 0
+	.quad 0x00CFF2000000FFFF			/* data, ring 3 (sysret) */
+	.quad 0x00AFFA000000FFFF			/* code, ring 3 (sysret) */
 gdt64_ptr:
 	.word gdt64_ptr - gdt64 - 1
 	.quad gdt64

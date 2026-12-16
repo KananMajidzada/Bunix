@@ -213,3 +213,20 @@ architecture.fpu_load:
 architecture.invlpg:
 	invlpg (%rdi)
 	ret
+
+.global architecture.read_msr
+architecture.read_msr:
+	movl %edi, %ecx
+	rdmsr
+	shlq $32, %rdx
+	orq %rdx, %rax
+	ret
+
+.global architecture.write_msr
+architecture.write_msr:
+	movl %edi, %ecx
+	movq %rsi, %rax
+	movq %rsi, %rdx
+	shrq $32, %rdx
+	wrmsr
+	ret

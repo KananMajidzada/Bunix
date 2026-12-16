@@ -1254,6 +1254,17 @@ def case_cfg(ctx, res):
         ask(b, res, "hostname", "diskbox", 15, "cfgdisk_hostname")
 
 
+def case_tuxbun(ctx, res):
+    # /tuxhello is a static Linux ELF (tests/fixtures/tuxhello.s): it
+    # checks arch_prctl+TLS, uname, brk, clock_gettime, mmap and getpid
+    # through the TuxBun translation table, then prints its verdict.
+    with ctx.boot("tuxbun") as b:
+        if not booted(b, res, "tuxbun_boot_prompt"):
+            return
+        ask(b, res, "/tuxhello", "TUXBUN_OK", 20, "tuxbun_hello")
+        ask(b, res, "echo alive", "alive", 15, "tuxbun_shell_alive")
+
+
 CASES = [
     ("shell", case_shell, False),
     ("perf", case_perf, False),
@@ -1274,6 +1285,7 @@ CASES = [
     ("sound", case_sound, False),
     ("net", case_net, False),
     ("cfg", case_cfg, False),
+    ("tuxbun", case_tuxbun, False),
     ("doom", case_doom, True),
 ]
 

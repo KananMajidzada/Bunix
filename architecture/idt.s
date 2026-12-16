@@ -5,6 +5,10 @@
 architecture.cr2_addr:
 	.quad 0
 
+.global architecture.syscall_entry_addr
+architecture.syscall_entry_addr:
+	.quad architecture.syscall_entry
+
 .text
 
 .macro isr_noerr n
@@ -183,6 +187,101 @@ architecture.isr_stubs:
 	.quad isr_default
 	.endr
 	.quad isr_128
-	.rept 127
-	.quad isr_default
-	.endr
+.rept 127
+.quad isr_default
+.endr
+
+/* Linux syscall entry (TuxBun). On entry: GS holds the user GS base,
+ * KERNEL_GS_BASE the current thread's cell [kstack, ursp, urip, urflags,
+ * -, user_gs]. swapgs, switch to that thread's kernel stack, build the
+ * same registers frame isr_common builds (vector 128), and call the
+ * common handler. Exit is sysretq when the frame is ours, iretq when
+ * the handler switched threads. r15 carries the frame base across the
+ * call (callee-saved). */
+.global architecture.syscall_entry
+architecture.syscall_entry:
+	swapgs
+	movq %rsp, %gs:8
+	movq %gs:0, %rsp
+	movq %rcx, %gs:16
+	movq %r11, %gs:24
+	pushq $0x23
+	pushq %gs:8
+	pushq %r11
+	pushq $0x1B
+	pushq %rcx
+	pushq $0
+	pushq $128
+	pushq %rax
+	pushq %rbx
+	pushq %rcx
+	pushq %rdx
+	pushq %rsi
+	pushq %rdi
+	pushq %rbp
+	pushq %r8
+	pushq %r9
+	pushq %r10
+	pushq %r11
+	pushq %r12
+	pushq %r13
+	pushq %r14
+	pushq %r15
+	movq %rsp, %gs:32
+	movq %rsp, %r15
+	sti
+	movq %rsp, %rdi
+	andq $-16, %rsp
+	call architecture.isr_handler
+	movq %rax, %rsp
+	movq architecture.syscall_cell(%rip), %r10
+	cmpq 32(%r10), %rax
+	je 1f
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	popq %r11
+	popq %r10
+	popq %r9
+	popq %r8
+	popq %rbp
+	popq %rdi
+	popq %rsi
+	popq %rdx
+	popq %rcx
+	popq %rbx
+	popq %rax
+	addq $16, %rsp
+	iretq
+1:	cli
+	movq architecture.syscall_cell(%rip), %rax
+	movq 40(%rax), %rdx
+	movl $0xC0000101, %ecx
+	movq %rdx, %rax
+	shrq $32, %rdx
+	wrmsr
+	movq architecture.syscall_cell(%rip), %rax
+	movl $0xC0000102, %ecx
+	movq %rax, %rdx
+	shrq $32, %rdx
+	wrmsr
+	popq %r15
+	popq %r14
+	popq %r13
+	popq %r12
+	popq %r11
+	popq %r10
+	popq %r9
+	popq %r8
+	popq %rbp
+	popq %rdi
+	popq %rsi
+	popq %rdx
+	popq %rcx
+	popq %rbx
+	popq %rax
+	movq 16(%rsp), %rcx
+	movq 32(%rsp), %r11
+	movq 40(%rsp), %rsp
+	sysretq

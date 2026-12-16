@@ -39,6 +39,16 @@ export type thread = struct {
 	sigpend: u64,
 	// Slot of the thread that spawned this one, ~0u64 when none.
 	parent: u64,
+	// TuxBun: a Linux ELF binary. Its syscalls land in syscall/tuxbun.ha.
+	tuxbun: bool,
+	fsbase: u64,
+	gsbase: u64,
+	// Per-thread syscall entry cell: [kernel stack top, user rsp, user
+	// rip, user rflags, unused, user gs base mirror]. See idt.s.
+	kcell: [6]u64,
+	brkbase: uintptr,
+	brktop: uintptr,
+	brkcur: uintptr,
 };
 
 // FPU/SSE state must survive switches; fxsave faults on unaligned buffers, so
@@ -72,6 +82,8 @@ let threads: [MAXTHREADS]thread = [thread {
 	cmd = [0...], cmdlen = 0, alive = false, cleaned = false,
 	code = 0, sigpend = 0, parent = ~0u64,
 	redir = [0...], redirlen = 0, rediroff = 0,
+	tuxbun = false, fsbase = 0, gsbase = 0, kcell = [0...],
+	brkbase = 0, brktop = 0, brkcur = 0,
 }...];
 
 let nthreads: size = 0;
@@ -133,6 +145,8 @@ export fn start() void = {
 		cmd = [0...], cmdlen = 0, alive = true, cleaned = false,
 		code = 0, sigpend = 0, parent = ~0u64,
 		redir = [0...], redirlen = 0, rediroff = 0,
+		tuxbun = false, fsbase = 0, gsbase = 0, kcell = [0...],
+		brkbase = 0, brktop = 0, brkcur = 0,
 	};
 	nthreads = 1;
 	current = 0;
@@ -556,7 +570,10 @@ fn enter(id: size, stack: uintptr, fp: uintptr, space: uintptr) void = {
 		redir = [0...],
 		redirlen = 0,
 		rediroff = 0,
+		tuxbun = false, fsbase = 0, gsbase = 0, kcell = [0...],
+		brkbase = 0, brktop = 0, brkcur = 0,
 	};
+	threads[id].kcell[0] = threads[id].kernel;
 	if (w < MAXSES) {
 		ses_fg[w] = id;
 	};
@@ -641,6 +658,62 @@ export fn user_alloc(pages: u64) uintptr = {
 	};
 	t.heap += bytes;
 	return base;
+};
+
+// TuxBun: Linux processes enter through the syscall instruction and are
+// served by syscall/tuxbun.ha instead of the native table.
+export fn is_tuxbun(id: size) bool = {
+	if (id == NOID || id >= MAXTHREADS) {
+		return false;
+	};
+	return threads[id].tuxbun;
+};
+
+export fn set_tuxbun(id: size) void = {
+	if (id != NOID && id < MAXTHREADS) {
+		threads[id].tuxbun = true;
+	};
+};
+
+export fn set_fsbase(v: u64) void = {
+	threads[current].fsbase = v;
+	architecture::write_msr(0xC0000100, v);
+};
+
+export fn fsbase_of() u64 = threads[current].fsbase;
+
+export fn set_gsbase(v: u64) void = {
+	threads[current].gsbase = v;
+	threads[current].kcell[5] = v;
+};
+
+export fn gsbase_of() u64 = threads[current].gsbase;
+
+// Linux brk over the same bump heap user_alloc serves: the break only
+// grows through user_alloc, so a competing allocation makes it refuse.
+export fn tux_brk(addr: uintptr) uintptr = {
+	const t = &threads[current];
+	if (t.brkbase == 0) {
+		t.brkbase = t.heap;
+		t.brktop = t.heap;
+		t.brkcur = t.heap;
+	};
+	if (addr == 0) {
+		return t.brkcur;
+	};
+	if (addr < t.brkbase || addr > t.heap_end) {
+		return t.brkcur;
+	};
+	const top = (addr + 4095) & ~0xFFF;
+	if (top > t.brktop) {
+		const base = user_alloc((top - t.brktop) / 4096);
+		if (base == 0 || base != t.brktop) {
+			return t.brkcur;
+		};
+		t.brktop = top;
+	};
+	t.brkcur = addr;
+	return t.brkcur;
 };
 
 // gfx pins these frames; process exit must not free them.
@@ -788,6 +861,14 @@ fn pick_next() uintptr = {
 	if (threads[current].kernel != 0) {
 		architecture::set_rsp0(threads[current].kernel);
 	};
+	// Segment bases for the syscall entry: the kernel GS points at this
+	// thread's cell, the user GS/FS come from the thread's saved values.
+	threads[current].kcell[5] = threads[current].gsbase;
+	architecture::syscall_cell = &threads[current].kcell[0]: uintptr;
+	architecture::write_msr(0xC0000102,
+		&threads[current].kcell[0]: uintptr: u64);
+	architecture::write_msr(0xC0000101, threads[current].gsbase);
+	architecture::write_msr(0xC0000100, threads[current].fsbase);
 	const sp = threads[current].space;
 	const target = if (sp == 0) paging::kernel() else sp;
 	if (target != paging::current()) {

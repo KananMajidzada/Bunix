@@ -28,7 +28,7 @@ PROG_BINS = $(addprefix build/prog_,$(addsuffix .bin,$(PROGS)))
 all: bunix.bin
 
 # HAREPATH=. keeps the build on this tree's runtime and modules.
-bunix: build/doom1.wad user/blob.ha user/progs.ha user/progs.s user/hdrs.ha \
+bunix: build/doom1.wad user/tuxhello.ha user/blob.ha user/progs.ha user/progs.s user/hdrs.ha \
 	       user/src.ha user/csrc.ha user/crt.ha user/libc.ha user/bootsec.ha \
 	       user/wad.ha user/bootwm.ha user/wad.s $(SRCS)
 	HAREPATH=. $(HARE) build -F -a$(ARCH) -o $@
@@ -76,6 +76,16 @@ user/hdrs.ha: $(wildcard $(TCC_DIR)/include/*.h) $(wildcard userland/rt/*.h) \
 	@cp userland/include/*.h $(HDRS_STAGE)/
 	@cp $(TCC_DIR)/include/*.h $(HDRS_STAGE)/
 	python3 tools/embed.py $(HDRS_STAGE) $@ header
+
+user/tuxhello.ha: build/tuxhello.elf tools/embed.py
+	@mkdir -p build/tuxstage
+	cp build/tuxhello.elf build/tuxstage/tuxhello
+	python3 tools/embed.py build/tuxstage $@ tuxhello
+
+build/tuxhello.elf: tests/fixtures/tuxhello.s
+	@mkdir -p build
+	as -o build/tuxhello.o $<
+	ld -static -o $@ build/tuxhello.o
 
 user/src.ha: $(wildcard $(TCC_DIR)/examples/*.c) tools/embed.py
 	python3 tools/embed.py $(TCC_DIR)/examples $@ src

@@ -1754,6 +1754,11 @@ export fn init() void = {
 	nodes[hello].content = *(&hellos: *[]u8);
 	link(root, hello);
 
+	// /tuxhello is the TuxBun smoke-test binary (a static Linux ELF).
+	const tux = mknode("tuxhello", false);
+	nodes[tux].content = user::tuxhellos[0].bytes;
+	link(root, tux);
+
 	// Ported programs expect /tmp to exist.
 	link(root, mknode("tmp", true));
 
