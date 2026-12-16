@@ -15,10 +15,12 @@ const RING3_CODE: u64 = 0x1B;
 const RING3_DATA: u64 = 0x23;
 
 // TuxBun file descriptor entry: node id (~0z = unused), byte offset, flags.
+// sockid >= 0 means this fd is a network socket; node is then ignored.
 export type fdentry = struct {
 	node: size,
 	off: u64,
 	flags: u32,
+	sockid: i32,
 };
 
 export type thread = struct {
@@ -95,7 +97,7 @@ let threads: [MAXTHREADS]thread = [thread {
 	redir = [0...], redirlen = 0, rediroff = 0,
 	tuxbun = false, fsbase = 0, gsbase = 0, kcell = [0...],
 	brkbase = 0, brktop = 0, brkcur = 0,
-	fdtab = [fdentry { node = ~0z, off = 0, flags = 0 }...]
+	fdtab = [fdentry { node = ~0z, off = 0, flags = 0, sockid = -1 }...]
 }...];
 
 let nthreads: size = 0;
@@ -159,7 +161,7 @@ export fn start() void = {
 		redir = [0...], redirlen = 0, rediroff = 0,
 		tuxbun = false, fsbase = 0, gsbase = 0, kcell = [0...],
 		brkbase = 0, brktop = 0, brkcur = 0,
-		fdtab = [fdentry { node = ~0z, off = 0, flags = 0 }...]
+		fdtab = [fdentry { node = ~0z, off = 0, flags = 0, sockid = -1 }...]
 	};
 	nthreads = 1;
 	current = 0;
@@ -585,7 +587,7 @@ fn enter(id: size, stack: uintptr, fp: uintptr, space: uintptr) void = {
 		rediroff = 0,
 		tuxbun = false, fsbase = 0, gsbase = 0, kcell = [0...],
 		brkbase = 0, brktop = 0, brkcur = 0,
-		fdtab = [fdentry { node = ~0z, off = 0, flags = 0 }...]
+		fdtab = [fdentry { node = ~0z, off = 0, flags = 0, sockid = -1 }...]
 	};
 	threads[id].kcell[0] = threads[id].kernel;
 	if (w < MAXSES) {
@@ -736,36 +738,57 @@ export fn tux_brk(addr: uintptr) uintptr = {
 export fn fd_init(id: size) void = {
 	const t = &threads[id];
 	for (let i = 0z; i < MAXFD; i += 1) {
-		t.fdtab[i] = fdentry { node = ~0z, off = 0, flags = 0 };
+		t.fdtab[i] = fdentry { node = ~0z, off = 0, flags = 0, sockid = -1 };
 	};
-	t.fdtab[0] = fdentry { node = ~0z, off = 0, flags = 1 };
-	t.fdtab[1] = fdentry { node = ~0z, off = 0, flags = 2 };
-	t.fdtab[2] = fdentry { node = ~0z, off = 0, flags = 2 };
+	t.fdtab[0] = fdentry { node = ~0z, off = 0, flags = 1, sockid = -1 };
+	t.fdtab[1] = fdentry { node = ~0z, off = 0, flags = 2, sockid = -1 };
+	t.fdtab[2] = fdentry { node = ~0z, off = 0, flags = 2, sockid = -1 };
 };
 
-// Allocate a free fd slot bound to a node. Returns NOID when full.
+// Allocate a free fd slot bound to a node. Returns ~0z when full.
 export fn fd_alloc(id: size, node: size, flags: u32) size = {
 	const t = &threads[id];
 	for (let i = 3z; i < MAXFD; i += 1) {
-		if (t.fdtab[i].node == ~0z) {
-			t.fdtab[i] = fdentry { node = node, off = 0, flags = flags };
+		if (t.fdtab[i].sockid < 0 && t.fdtab[i].node == ~0z) {
+			t.fdtab[i] = fdentry { node = node, off = 0, flags = flags, sockid = -1 };
 			return i;
 		};
 	};
 	return ~0z;
 };
 
-// Look up an fd entry's node id. Returns ~0z when invalid.
+// Allocate a free fd slot bound to a socket. Returns ~0z when full.
+export fn fd_alloc_socket(id: size, sockid: i32, flags: u32) size = {
+	const t = &threads[id];
+	for (let i = 3z; i < MAXFD; i += 1) {
+		if (t.fdtab[i].sockid < 0 && t.fdtab[i].node == ~0z) {
+			t.fdtab[i] = fdentry { node = ~0z, off = 0, flags = flags, sockid = sockid };
+			return i;
+		};
+	};
+	return ~0z;
+};
+
+// Look up an fd entry's node id. Returns ~0z when invalid (or socket).
 fn fd_node_of(id: size, fd: size) size = {
 	const t = &threads[id];
 	if (fd >= MAXFD) {
 		return ~0z;
 	};
 	const e = t.fdtab[fd];
-	if (e.node == ~0z) {
+	if (e.sockid >= 0 || e.node == ~0z) {
 		return ~0z;
 	};
 	return e.node;
+};
+
+// Look up an fd entry's socket id. Returns -1 when not a socket or invalid.
+export fn fd_sockid(id: size, fd: size) i32 = {
+	const t = &threads[id];
+	if (fd >= MAXFD) {
+		return -1;
+	};
+	return t.fdtab[fd].sockid;
 };
 
 export fn fd_close(id: size, fd: size) void = {
@@ -773,7 +796,7 @@ export fn fd_close(id: size, fd: size) void = {
 	if (fd < 3 || fd >= MAXFD) {
 		return;
 	};
-	t.fdtab[fd] = fdentry { node = ~0z, off = 0, flags = 0 };
+	t.fdtab[fd] = fdentry { node = ~0z, off = 0, flags = 0, sockid = -1 };
 };
 
 export fn fd_off(id: size, fd: size) u64 = {
@@ -795,6 +818,9 @@ export fn fd_set_off(id: size, fd: size, off: u64) void = {
 export fn fd_node(id: size, fd: size) size = {
 	const t = &threads[id];
 	if (fd >= MAXFD) {
+		return ~0z;
+	};
+	if (t.fdtab[fd].sockid >= 0) {
 		return ~0z;
 	};
 	return t.fdtab[fd].node;

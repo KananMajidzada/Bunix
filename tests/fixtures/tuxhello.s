@@ -228,6 +228,32 @@ _start:
 	test %rax, %rax
 	jnz fail9i
 
+	# socket(AF_INET=2, SOCK_STREAM=1, 0) must return fd >= 3.
+	mov $41, %rax
+	mov $2, %rdi
+	mov $1, %rsi
+	xor %rdx, %rdx
+	syscall
+	cmp $3, %rax
+	jb fail9j
+	mov %rax, %rbx
+
+	# bind(fd, sockaddr_in, 16) must return 0.
+	mov $49, %rax
+	mov %rbx, %rdi
+	lea sockaddr(%rip), %rsi
+	mov $16, %rdx
+	syscall
+	test %rax, %rax
+	jnz fail9j
+
+	# close(socket fd) must return 0.
+	mov $3, %rax
+	mov %rbx, %rdi
+	syscall
+	test %rax, %rax
+	jnz fail9j
+
 	# openat(AT_FDCWD, "/nonexistent", O_RDONLY) must return -ENOENT (-2).
 	mov $257, %rax
 	mov $-100, %rdi
@@ -300,6 +326,9 @@ fail9h:
 	jmp failout
 fail9i:
 	lea failmsg9i(%rip), %rsi
+	jmp failout
+fail9j:
+	lea failmsg9j(%rip), %rsi
 failout:
 	mov $1, %rax
 	mov $1, %rdi
@@ -349,10 +378,17 @@ failmsg9h:
 	.ascii "FAIL9H_C1\n"
 failmsg9i:
 	.ascii "FAIL9I_C2\n"
+failmsg9j:
+	.ascii "FAIL9J_SK\n"
 pathstr:
 	.asciz "/tuxhello"
 badpath:
 	.asciz "/nonexistent"
+sockaddr:
+	.word 2        # sin_family = AF_INET
+	.word 0x5000   # sin_port = 80 (network order, stored LE)
+	.long 0        # sin_addr = 0.0.0.0
+	.zero 8        # sin_zero
 
 	.section .bss
 	.align 16

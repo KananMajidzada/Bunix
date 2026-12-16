@@ -48,9 +48,45 @@ fn put_field(ptr: uintptr, off: uintptr, s: []u8) void = {
 	};
 };
 
+// Network-to-host byte order (Linux sockets use network order; Bunix net uses host order).
+fn ntohs(v: u16) u16 = ((v >> 8) | (v << 8)): u16;
+fn ntohl(v: u32) u32 = 
+	((v >> 24) & 0xFF) | ((v >> 8) & 0xFF00) | ((v << 8) & 0xFF0000) | (v << 24);
+
+// Parse a Linux sockaddr_in (16 bytes): family at +0, port at +2, addr at +4.
+// Returns false if not AF_INET. ip/port are host-order on success.
+fn sockaddr_in(ptr: uintptr, ip: *u32, port: *u16) bool = {
+	if (*((ptr): *u16) != 2) { // AF_INET
+		return false;
+	};
+	*port = ntohs(*((ptr + 2): *u16));
+	*ip = ntohl(*((ptr + 4): *u32));
+	return true;
+};
+
+// Map Linux socket type to Bunix SK_ kind.
+fn linux_socktype(ty: i32) u8 = {
+	if (ty == 1) {
+		return net::SK_STREAM;   // SOCK_STREAM
+	};
+	if (ty == 2) {
+		return net::SK_DGRAM;    // SOCK_DGRAM
+	};
+	if (ty == 3) {
+		return net::SK_RAWICMP;  // SOCK_RAW
+	};
+	return net::SK_STREAM;
+};
+
 fn tb_write(regs: *architecture::registers) u64 = {
 	const id = sched::current_id();
 	if (regs.rdi >= 3) {
+		const sockid = sched::fd_sockid(id, regs.rdi: size);
+		if (sockid >= 0) {
+			const buf = asbuf(regs.rsi: uintptr, regs.rdx: size);
+			const n = net::sock_sendto(sockid, buf, 0, 0);
+			return if (n < 0) errno(-32) else n: u64;
+		};
 		const node = sched::fd_node(id, regs.rdi: size);
 		if (node == ~0z) {
 			return errno(-9);
@@ -89,6 +125,14 @@ fn tb_writev(regs: *architecture::registers) u64 = {
 fn tb_read(regs: *architecture::registers) u64 = {
 	const id = sched::current_id();
 	if (regs.rdi >= 3) {
+		const sockid = sched::fd_sockid(id, regs.rdi: size);
+		if (sockid >= 0) {
+			const buf = asbuf(regs.rsi: uintptr, regs.rdx: size);
+			let rip: u32 = 0;
+			let rport: u16 = 0;
+			const n = net::sock_recvfrom(sockid, buf, &rip, &rport);
+			return if (n < 0) errno(-11) else n: u64;
+		};
 		const node = sched::fd_node(id, regs.rdi: size);
 		if (node == ~0z) {
 			return errno(-9);
@@ -253,7 +297,13 @@ fn tb_access(regs: *architecture::registers) u64 = {
 
 fn tb_close(regs: *architecture::registers) u64 = {
 	if (regs.rdi >= 3) {
-		sched::fd_close(sched::current_id(), regs.rdi: size);
+		const id = sched::current_id();
+		const sockid = sched::fd_sockid(id, regs.rdi: size);
+		if (sockid >= 0) {
+			net::sock_close(sockid);
+			net::sock_free(sockid);
+		};
+		sched::fd_close(id, regs.rdi: size);
 	};
 	return 0;
 };
@@ -511,6 +561,153 @@ fn tb_getdents64(regs: *architecture::registers) u64 = {
 	return errno(-20);
 };
 
+// TuxBun Linux socket syscalls. Bunix net uses host-order addresses;
+// Linux sockaddr_in uses network order, so we ntohs/ntohl at the boundary.
+
+fn tb_socket(regs: *architecture::registers) u64 = {
+	const domain = regs.rdi: i32;
+	const ty = linux_socktype(regs.rsi: i32);
+	_ = regs.rdx; // protocol: 0 = default, ignored for now
+	if (domain != 2) { // AF_INET only
+		return errno(-97); // EAFNOSUPPORT
+	};
+	const id = sched::current_id();
+	const sid = net::sock_create(ty);
+	if (sid < 0) {
+		return errno(-23); // EMFILE / ENFILE
+	};
+	const fd = sched::fd_alloc_socket(id, sid, 3); // O_RDWR
+	if (fd == ~0z) {
+		net::sock_close(sid);
+		net::sock_free(sid);
+		return errno(-23); // EMFILE
+	};
+	return fd: u64;
+};
+
+fn tb_bind(regs: *architecture::registers) u64 = {
+	const id = sched::current_id();
+	const fd = regs.rdi: size;
+	const sid = sched::fd_sockid(id, fd);
+	if (sid < 0) {
+		return errno(-9); // EBADF
+	};
+	let ip: u32 = 0;
+	let port: u16 = 0;
+	if (!sockaddr_in(regs.rsi: uintptr, &ip, &port)) {
+		return errno(-22); // EINVAL
+	};
+	if (!net::sock_bind(sid, ip, port)) {
+		return errno(-22); // EINVAL
+	};
+	return 0;
+};
+
+fn tb_listen(regs: *architecture::registers) u64 = {
+	const id = sched::current_id();
+	const fd = regs.rdi: size;
+	const sid = sched::fd_sockid(id, fd);
+	if (sid < 0) {
+		return errno(-9); // EBADF
+	};
+	if (!net::sock_listen(sid, regs.rsi: u32)) {
+		return errno(-22); // EINVAL
+	};
+	return 0;
+};
+
+fn tb_accept(regs: *architecture::registers) u64 = {
+	const id = sched::current_id();
+	const fd = regs.rdi: size;
+	const sid = sched::fd_sockid(id, fd);
+	if (sid < 0) {
+		return errno(-9); // EBADF
+	};
+	const aid = net::sock_accept(sid);
+	if (aid < 0) {
+		return errno(-11); // EAGAIN
+	};
+	// Fill in client address if requested.
+	if (regs.rsi != 0) {
+		// Stub: return 0.0.0.0:0 (no peer info tracked yet).
+		zero_bytes(regs.rsi: uintptr, 16);
+	};
+	if (regs.rdx != 0) {
+		put_u32off(regs.rdx: uintptr, 0, 16);
+	};
+	const nfd = sched::fd_alloc_socket(id, aid, 3);
+	if (nfd == ~0z) {
+		net::sock_close(aid);
+		net::sock_free(aid);
+		return errno(-23); // EMFILE
+	};
+	return nfd: u64;
+};
+
+fn tb_connect(regs: *architecture::registers) u64 = {
+	const id = sched::current_id();
+	const fd = regs.rdi: size;
+	const sid = sched::fd_sockid(id, fd);
+	if (sid < 0) {
+		return errno(-9); // EBADF
+	};
+	let ip: u32 = 0;
+	let port: u16 = 0;
+	if (!sockaddr_in(regs.rsi: uintptr, &ip, &port)) {
+		return errno(-22); // EINVAL
+	};
+	if (!net::sock_connect(sid, ip, port)) {
+		return errno(-111); // ECONNREFUSED
+	};
+	return 0;
+};
+
+fn tb_sendto(regs: *architecture::registers) u64 = {
+	const id = sched::current_id();
+	const fd = regs.rdi: size;
+	const sid = sched::fd_sockid(id, fd);
+	if (sid < 0) {
+		return errno(-9); // EBADF
+	};
+	const data = asbuf(regs.rsi: uintptr, regs.rdx: size);
+	let ip: u32 = 0;
+	let port: u16 = 0;
+	if (regs.r8 != 0 && sockaddr_in(regs.r8: uintptr, &ip, &port)) {
+		const n = net::sock_sendto(sid, data, ip, port);
+		return if (n < 0) errno(-32) else n: u64; // EPIPE
+	};
+	// No destination: for connected sockets, use stored peer; otherwise fail.
+	const n = net::sock_sendto(sid, data, 0, 0);
+	return if (n < 0) errno(-32) else n: u64;
+};
+
+fn tb_recvfrom(regs: *architecture::registers) u64 = {
+	const id = sched::current_id();
+	const fd = regs.rdi: size;
+	const sid = sched::fd_sockid(id, fd);
+	if (sid < 0) {
+		return errno(-9); // EBADF
+	};
+	const buf = asbuf(regs.rsi: uintptr, regs.rdx: size);
+	let rip: u32 = 0;
+	let rport: u16 = 0;
+	const got = net::sock_recvfrom(sid, buf, &rip, &rport);
+	if (got < 0) {
+		return errno(-11); // EAGAIN
+	};
+	// Fill in source address if requested.
+	if (regs.r8 != 0) {
+		const addr = regs.r8: uintptr;
+		zero_bytes(addr, 16);
+		put_u16(addr + 2, (rport: u16));
+		put_u32off(addr, 4, rip);
+	};
+	if (regs.r9 != 0) {
+		put_u32off(regs.r9: uintptr, 0, 16);
+	};
+	return got: u64;
+};
+
 // Bunix node mode keeps permission bits in the low 12 bits and the owner
 // in the top nibble; Linux wants S_IFDIR/S_IFREG ORed over the perms.
 fn linux_mode(st: *fs::filestat) u32 = {
@@ -702,6 +899,27 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 	};
 	case 39, 186 => // getpid, gettid
 		regs.rax = sched::current_id(): u64;
+		return regs: uintptr;
+	case 41 => // socket
+		regs.rax = tb_socket(regs);
+		return regs: uintptr;
+	case 42 => // connect
+		regs.rax = tb_connect(regs);
+		return regs: uintptr;
+	case 43 => // accept
+		regs.rax = tb_accept(regs);
+		return regs: uintptr;
+	case 44 => // sendto
+		regs.rax = tb_sendto(regs);
+		return regs: uintptr;
+	case 45 => // recvfrom
+		regs.rax = tb_recvfrom(regs);
+		return regs: uintptr;
+	case 49 => // bind
+		regs.rax = tb_bind(regs);
+		return regs: uintptr;
+	case 50 => // listen
+		regs.rax = tb_listen(regs);
 		return regs: uintptr;
 	case 60, 231 => // exit, exit_group
 		sched::retire_with(regs.rdi & 0xFF);
