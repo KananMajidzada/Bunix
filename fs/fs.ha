@@ -2540,6 +2540,10 @@ export fn stat(path: str, out: *filestat) bool = {
 	return true;
 };
 
+export fn id_of(path: str) size = {
+	return lookup(*(&path: *[]u8));
+};
+
 export fn cat(path: str) []u8 = {
 	const id = lookup(*(&path: *[]u8));
 	if (id == NOCHILD) {

@@ -77,6 +77,31 @@ _start:
 	test %rax, %rax
 	jz fail6
 
+	# stat("/tuxhello", buf): mode type bits S_IFREG, nonzero size.
+	mov $4, %rax
+	lea pathstr(%rip), %rdi
+	lea statbuf(%rip), %rsi
+	syscall
+	test %rax, %rax
+	jnz fail7
+	mov statbuf+24(%rip), %eax
+	and $0xF000, %eax
+	cmp $0x8000, %eax
+	jne fail7
+	mov statbuf+48(%rip), %rax
+	test %rax, %rax
+	jz fail7
+
+	# newfstatat(AT_FDCWD, "/tuxhello", buf, 0) must also succeed.
+	mov $262, %rax
+	mov $-100, %rdi
+	lea pathstr(%rip), %rsi
+	lea statbuf(%rip), %rdx
+	xor %r10, %r10
+	syscall
+	test %rax, %rax
+	jnz fail7
+
 	# write(1, okmsg, len); exit_group(0).
 	mov $1, %rax
 	mov $1, %rdi
@@ -104,6 +129,9 @@ fail5:
 	jmp failout
 fail6:
 	lea failmsg6(%rip), %rsi
+	jmp failout
+fail7:
+	lea failmsg7(%rip), %rsi
 failout:
 	mov $1, %rax
 	mov $1, %rdi
@@ -129,6 +157,10 @@ failmsg5:
 	.ascii "FAIL5_MM\n"
 failmsg6:
 	.ascii "FAIL6_PI\n"
+failmsg7:
+	.ascii "FAIL7_ST\n"
+pathstr:
+	.asciz "/tuxhello"
 
 	.section .bss
 	.align 16
@@ -139,3 +171,5 @@ utsbuf:
 	.skip 512
 tsbuf:
 	.skip 16
+statbuf:
+	.skip 144

@@ -10,8 +10,8 @@ use sys;
 // arguments in rdi, rsi, rdx, r10, r8, r9. Results follow Linux: return
 // values in rax, failures as negative errnos. Anything not translated
 // returns -ENOSYS so runtimes disable the feature and fall back.
-// File descriptors exist only for 0/1/2 so far; open/socket/dirent
-// translation is a later TuxBun milestone.
+// File descriptors exist only for 0/1/2 so far; path-based stat works
+// but open/socket/dirent translation is a later TuxBun milestone.
 
 fn errno(e: i64) u64 = e: u64;
 
@@ -29,6 +29,10 @@ fn put_u64(ptr: uintptr, v: u64) void = {
 
 fn put_u16(ptr: uintptr, v: u16) void = {
 	*((ptr): *u16) = v;
+};
+
+fn put_u32off(ptr: uintptr, off: uintptr, v: u32) void = {
+	*((ptr + off): *u32) = v;
 };
 
 fn zero_bytes(ptr: uintptr, n: size) void = {
@@ -213,6 +217,91 @@ fn tb_access(regs: *architecture::registers) u64 = {
 	return if (fs::stat(*(&p: *str), &st)) 0 else errno(-2);
 };
 
+// Bunix node mode keeps permission bits in the low 12 bits and the owner
+// in the top nibble; Linux wants S_IFDIR/S_IFREG ORed over the perms.
+fn linux_mode(st: *fs::filestat) u32 = {
+	const t: u32 = if (st.isdir) 16384 else 32768;
+	return t | (st.mode & 4095);
+};
+
+fn tb_fill_stat(p: uintptr, st: *fs::filestat, ino: u64, mode: u32) void = {
+	zero_bytes(p, 144);
+	put_u64(p, 1);
+	put_u64(p + 8, ino);
+	put_u64(p + 16, if (st.isdir) 2 else 1);
+	put_u32off(p, 24, mode);
+	put_u32off(p, 28, (st.mode >> 12) & 15);
+	put_u32off(p, 32, 0);
+	const sz: u64 = if (st.isdir) 4096 else st.length;
+	put_u64(p + 48, sz);
+	put_u64(p + 56, 4096);
+	put_u64(p + 64, (sz + 511) / 512);
+	put_u64(p + 72, st.mtime);
+	put_u64(p + 88, st.mtime);
+	put_u64(p + 104, st.mtime);
+};
+
+fn tb_stat_path(pathptr: uintptr, buf: uintptr) u64 = {
+	const p = cstr(pathptr);
+	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
+	if (!fs::stat(*(&p: *str), &st)) {
+		return errno(-2);
+	};
+	const ino = (fs::id_of(*(&p: *str)): u64) + 1;
+	tb_fill_stat(buf, &st, ino, linux_mode(&st));
+	return 0;
+};
+
+fn tb_fstat(regs: *architecture::registers) u64 = {
+	if (regs.rdi > 2) {
+		return errno(-9);
+	};
+	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 438 };
+	const m: u32 = 8192 | 438;
+	tb_fill_stat(regs.rsi: uintptr, &st, regs.rdi + 1, m);
+	return 0;
+};
+
+fn tb_newfstatat(regs: *architecture::registers) u64 = {
+	// No fd table yet: only AT_FDCWD (-100) relative paths work.
+	if ((regs.rdi: i64) != -100) {
+		return errno(-9);
+	};
+	if (regs.rsi == 0) {
+		return errno(-2);
+	};
+	return tb_stat_path(regs.rsi: uintptr, regs.rdx: uintptr);
+};
+
+fn tb_statx(regs: *architecture::registers) u64 = {
+	if ((regs.rdi: i64) != -100) {
+		return errno(-9);
+	};
+	if (regs.rsi == 0) {
+		return errno(-2);
+	};
+	const p = cstr(regs.rsi: uintptr);
+	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
+	if (!fs::stat(*(&p: *str), &st)) {
+		return errno(-2);
+	};
+	const buf = regs.r10: uintptr;
+	zero_bytes(buf, 256);
+	put_u32off(buf, 0, 2047);
+	put_u32off(buf, 4, 4096);
+	put_u32off(buf, 16, if (st.isdir) 2 else 1);
+	put_u32off(buf, 20, (st.mode >> 12) & 15);
+	put_u16(buf + 28, linux_mode(&st): u16);
+	put_u64(buf + 32, (fs::id_of(*(&p: *str)): u64) + 1);
+	const sz: u64 = if (st.isdir) 4096 else st.length;
+	put_u64(buf + 40, sz);
+	put_u64(buf + 48, (sz + 511) / 512);
+	put_u64(buf + 64, st.mtime);
+	put_u64(buf + 96, st.mtime);
+	put_u64(buf + 112, st.mtime);
+	return 0;
+};
+
 export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 	switch (regs.rax) {
 	case 0 =>
@@ -252,6 +341,18 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		return regs: uintptr;
 	case 21 =>
 		regs.rax = tb_access(regs);
+		return regs: uintptr;
+	case 4, 6 => // stat, lstat (links are followed either way)
+		regs.rax = tb_stat_path(regs.rdi: uintptr, regs.rsi: uintptr);
+		return regs: uintptr;
+	case 5 => // fstat
+		regs.rax = tb_fstat(regs);
+		return regs: uintptr;
+	case 262 => // newfstatat
+		regs.rax = tb_newfstatat(regs);
+		return regs: uintptr;
+	case 263 => // statx
+		regs.rax = tb_statx(regs);
 		return regs: uintptr;
 	case 24 =>
 		regs.rax = 0;
