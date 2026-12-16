@@ -7,11 +7,19 @@ use gfx;
 def MAXTHREADS: size = 16;
 def STACK_PAGES: u64 = 4;
 def FRAME: uintptr = 176;
+def MAXFD: size = 16;
 
 export def NOID: size = ~0z;
 
 const RING3_CODE: u64 = 0x1B;
 const RING3_DATA: u64 = 0x23;
+
+// TuxBun file descriptor entry: node id (~0z = unused), byte offset, flags.
+export type fdentry = struct {
+	node: size,
+	off: u64,
+	flags: u32,
+};
 
 export type thread = struct {
 	id: u64,
@@ -49,6 +57,9 @@ export type thread = struct {
 	brkbase: uintptr,
 	brktop: uintptr,
 	brkcur: uintptr,
+	// TuxBun file descriptor table: node id, offset, flags (1=read,2=write,4=append).
+	// node == NOCHILD means unused. fds 0/1/2 are pre-opened to the console.
+	fdtab: [MAXFD]fdentry,
 };
 
 // FPU/SSE state must survive switches; fxsave faults on unaligned buffers, so
@@ -84,6 +95,7 @@ let threads: [MAXTHREADS]thread = [thread {
 	redir = [0...], redirlen = 0, rediroff = 0,
 	tuxbun = false, fsbase = 0, gsbase = 0, kcell = [0...],
 	brkbase = 0, brktop = 0, brkcur = 0,
+	fdtab = [fdentry { node = ~0z, off = 0, flags = 0 }...]
 }...];
 
 let nthreads: size = 0;
@@ -147,6 +159,7 @@ export fn start() void = {
 		redir = [0...], redirlen = 0, rediroff = 0,
 		tuxbun = false, fsbase = 0, gsbase = 0, kcell = [0...],
 		brkbase = 0, brktop = 0, brkcur = 0,
+		fdtab = [fdentry { node = ~0z, off = 0, flags = 0 }...]
 	};
 	nthreads = 1;
 	current = 0;
@@ -572,6 +585,7 @@ fn enter(id: size, stack: uintptr, fp: uintptr, space: uintptr) void = {
 		rediroff = 0,
 		tuxbun = false, fsbase = 0, gsbase = 0, kcell = [0...],
 		brkbase = 0, brktop = 0, brkcur = 0,
+		fdtab = [fdentry { node = ~0z, off = 0, flags = 0 }...]
 	};
 	threads[id].kcell[0] = threads[id].kernel;
 	if (w < MAXSES) {
@@ -580,6 +594,7 @@ fn enter(id: size, stack: uintptr, fp: uintptr, space: uintptr) void = {
 	session::note(w);
 	spawn_ses = MAXSES;
 	fpuready[id] = true;
+	fd_init(id);
 };
 
 export fn spawn(entry: *fn(arg: uintptr) void, arg: uintptr) bool = {
@@ -714,6 +729,75 @@ export fn tux_brk(addr: uintptr) uintptr = {
 	};
 	t.brkcur = addr;
 	return t.brkcur;
+};
+
+// TuxBun file descriptor table. fds 0/1/2 are pre-opened to the console:
+// 0 = read-only stdin, 1 = write-only stdout, 2 = write-only stderr.
+export fn fd_init(id: size) void = {
+	const t = &threads[id];
+	for (let i = 0z; i < MAXFD; i += 1) {
+		t.fdtab[i] = fdentry { node = ~0z, off = 0, flags = 0 };
+	};
+	t.fdtab[0] = fdentry { node = ~0z, off = 0, flags = 1 };
+	t.fdtab[1] = fdentry { node = ~0z, off = 0, flags = 2 };
+	t.fdtab[2] = fdentry { node = ~0z, off = 0, flags = 2 };
+};
+
+// Allocate a free fd slot bound to a node. Returns NOID when full.
+export fn fd_alloc(id: size, node: size, flags: u32) size = {
+	const t = &threads[id];
+	for (let i = 3z; i < MAXFD; i += 1) {
+		if (t.fdtab[i].node == ~0z) {
+			t.fdtab[i] = fdentry { node = node, off = 0, flags = flags };
+			return i;
+		};
+	};
+	return ~0z;
+};
+
+// Look up an fd entry's node id. Returns ~0z when invalid.
+fn fd_node_of(id: size, fd: size) size = {
+	const t = &threads[id];
+	if (fd >= MAXFD) {
+		return ~0z;
+	};
+	const e = t.fdtab[fd];
+	if (e.node == ~0z) {
+		return ~0z;
+	};
+	return e.node;
+};
+
+export fn fd_close(id: size, fd: size) void = {
+	const t = &threads[id];
+	if (fd < 3 || fd >= MAXFD) {
+		return;
+	};
+	t.fdtab[fd] = fdentry { node = ~0z, off = 0, flags = 0 };
+};
+
+export fn fd_off(id: size, fd: size) u64 = {
+	const t = &threads[id];
+	if (fd >= MAXFD) {
+		return 0;
+	};
+	return t.fdtab[fd].off;
+};
+
+export fn fd_set_off(id: size, fd: size, off: u64) void = {
+	const t = &threads[id];
+	if (fd >= MAXFD) {
+		return;
+	};
+	t.fdtab[fd].off = off;
+};
+
+export fn fd_node(id: size, fd: size) size = {
+	const t = &threads[id];
+	if (fd >= MAXFD) {
+		return ~0z;
+	};
+	return t.fdtab[fd].node;
 };
 
 // gfx pins these frames; process exit must not free them.

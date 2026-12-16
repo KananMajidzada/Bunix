@@ -10,8 +10,9 @@ use sys;
 // arguments in rdi, rsi, rdx, r10, r8, r9. Results follow Linux: return
 // values in rax, failures as negative errnos. Anything not translated
 // returns -ENOSYS so runtimes disable the feature and fall back.
-// File descriptors exist only for 0/1/2 so far; path-based stat works
-// but open/socket/dirent translation is a later TuxBun milestone.
+// File descriptors are tracked per-thread in sched's fd table; fds 0/1/2
+// are pre-opened to the console. Path-based stat works; openat/read/write/
+// close/lseek/getdents64 translation lives here.
 
 fn errno(e: i64) u64 = e: u64;
 
@@ -48,8 +49,21 @@ fn put_field(ptr: uintptr, off: uintptr, s: []u8) void = {
 };
 
 fn tb_write(regs: *architecture::registers) u64 = {
-	if (regs.rdi > 2) {
-		return errno(-9);
+	const id = sched::current_id();
+	if (regs.rdi >= 3) {
+		const node = sched::fd_node(id, regs.rdi: size);
+		if (node == ~0z) {
+			return errno(-9);
+		};
+		const buf = asbuf(regs.rsi: uintptr, regs.rdx: size);
+		let off = sched::fd_off(id, regs.rdi: size);
+		let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
+		if (fs::stat(*(&node: *str), &st)) {
+			off = st.length;
+		};
+		const n = fs::write_at(*(&node: *str), buf, off);
+		sched::fd_set_off(id, regs.rdi: size, off + (n: u64));
+		return if (n == 0z) errno(-9) else n: u64;
 	};
 	// writeout wants (buffer, length); Linux write is (fd, buffer, count).
 	regs.rdi = regs.rsi;
@@ -73,6 +87,18 @@ fn tb_writev(regs: *architecture::registers) u64 = {
 };
 
 fn tb_read(regs: *architecture::registers) u64 = {
+	const id = sched::current_id();
+	if (regs.rdi >= 3) {
+		const node = sched::fd_node(id, regs.rdi: size);
+		if (node == ~0z) {
+			return errno(-9);
+		};
+		const buf = asbuf(regs.rsi: uintptr, regs.rdx: size);
+		const n = fs::read_at(*(&node: *str), sched::fd_off(id, regs.rdi: size), buf);
+		sched::fd_set_off(id, regs.rdi: size, sched::fd_off(id, regs.rdi: size) + (n: u64));
+		return if (n == 0z) errno(-9) else n: u64;
+	};
+	// Console stdin (fd 0): read one character at a time.
 	if (regs.rdi != 0) {
 		return errno(-9);
 	};
@@ -217,6 +243,142 @@ fn tb_access(regs: *architecture::registers) u64 = {
 	return if (fs::stat(*(&p: *str), &st)) 0 else errno(-2);
 };
 
+fn tb_close(regs: *architecture::registers) u64 = {
+	if (regs.rdi >= 3) {
+		sched::fd_close(sched::current_id(), regs.rdi: size);
+	};
+	return 0;
+};
+
+fn tb_lseek(regs: *architecture::registers) u64 = {
+	const id = sched::current_id();
+	const fd = regs.rdi: size;
+	const off = regs.rsi: i64;
+	const whence = regs.rdx: u32;
+	if (fd >= 16 || fd < 0) {
+		return errno(-22);
+	};
+	const node = sched::fd_node(id, fd);
+	if (node == ~0z && fd != 0 && fd != 1 && fd != 2) {
+		return errno(-22);
+	};
+	let cur: i64 = (sched::fd_off(id, fd): i64);
+	let end: i64 = 0;
+	if (node != ~0z) {
+		let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
+		if (!fs::stat(*(&node: *str), &st)) {
+			return errno(-22);
+		};
+		end = (st.length: i64);
+	};
+	let pos: i64 = 0;
+	if (whence == 0) {
+		pos = off;
+	} else if (whence == 1) {
+		pos = cur + off;
+	} else if (whence == 2) {
+		pos = end + off;
+	} else {
+		return errno(-22);
+	};
+	if (pos < 0) {
+		return errno(-22);
+	};
+	sched::fd_set_off(id, fd, (pos: u64));
+	return pos: u64;
+};
+
+fn tb_openat(regs: *architecture::registers) u64 = {
+	// Only AT_FDCWD (-100) relative paths supported for now.
+	if ((regs.rdi: i64) != -100) {
+		return errno(-9);
+	};
+	if (regs.rsi == 0) {
+		return errno(-2);
+	};
+	const p = cstr(regs.rsi: uintptr);
+	const id = fs::id_of(*(&p: *str));
+	if (id == ~0z) {
+		return errno(-2);
+	};
+	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
+	if (!fs::stat(*(&p: *str), &st)) {
+		return errno(-2);
+	};
+	let flags: u32 = 0;
+	if ((regs.rdx & 0x40) != 0 || (regs.rdx & 1) == 0 && (regs.rdx & 2) == 0) {
+		// O_CREAT not supported: file must exist; default to read-only.
+		flags = 1;
+	};
+	if ((regs.rdx & 2) != 0) {
+		flags = 3; // O_RDWR
+	} else if ((regs.rdx & 1) != 0) {
+		flags = 2; // O_WRONLY
+	} else {
+		flags = 1; // O_RDONLY
+	};
+	if ((regs.rdx & 0x400) != 0) {
+		flags |= 4; // O_APPEND
+	};
+	if (st.isdir && (flags & 2) != 0) {
+		return errno(-21); // EISDIR
+	};
+	const fd = sched::fd_alloc(sched::current_id(), id, flags);
+	if (fd == ~0z) {
+		return errno(-23); // EMFILE
+	};
+	return fd: u64;
+};
+
+fn tb_getdents64(regs: *architecture::registers) u64 = {
+	if (regs.rdi >= 3) {
+		// Directory fd: list entries.
+		const id = sched::current_id();
+		const node = sched::fd_node(id, regs.rdi: size);
+		if (node == ~0z) {
+			return errno(-9);
+		};
+		let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
+		if (!fs::stat(*(&node: *str), &st) || !st.isdir) {
+			return errno(-20);
+		};
+		const data = fs::list_path(*(&node: *str));
+		const off = sched::fd_off(id, regs.rdi: size);
+		const start = if (off >= (len(data): u64)) len(data) else (off: size);
+		let n = len(data) - start;
+		const maxn = regs.rdx: size;
+		if (n > maxn) {
+			n = maxn;
+		};
+		let wrote = 0z;
+		let pos = start;
+		for (let i = 0z; i < n; i += 1) {
+			const name = data[pos..];
+			let nlen = 0z;
+			for (let j = 0z; j < len(name) && name[j] != 0; j += 1) {
+				nlen += 1;
+			};
+			// dirent64: ino(8) off(8) reclen(2) type(1) name...
+			const reclen = (24 + nlen + 1 + 7) & ~7;
+			if (wrote + reclen > maxn) {
+				break;
+			};
+			put_u64(regs.rsi: uintptr + (wrote: uintptr), (fs::id_of(*(&node: *str)): u64) + 1);
+			put_u64(regs.rsi: uintptr + (wrote + 8: uintptr), (pos: u64) + 1);
+			put_u16(regs.rsi: uintptr + (wrote + 16: uintptr), reclen: u16);
+			*((regs.rsi: uintptr + (wrote + 18: uintptr)): *u8) = if (st.isdir) 4 else 8;
+			for (let j = 0z; j < nlen; j += 1) {
+				*((regs.rsi: uintptr + (wrote + 19 + j): uintptr): *u8) = name[j];
+			};
+			wrote += reclen;
+			pos += 1;
+		};
+		sched::fd_set_off(id, regs.rdi: size, (pos: u64));
+		return wrote: u64;
+	};
+	return errno(-20);
+};
+
 // Bunix node mode keeps permission bits in the low 12 bits and the owner
 // in the top nibble; Linux wants S_IFDIR/S_IFREG ORed over the perms.
 fn linux_mode(st: *fs::filestat) u32 = {
@@ -253,8 +415,19 @@ fn tb_stat_path(pathptr: uintptr, buf: uintptr) u64 = {
 };
 
 fn tb_fstat(regs: *architecture::registers) u64 = {
-	if (regs.rdi > 2) {
-		return errno(-9);
+	const id = sched::current_id();
+	if (regs.rdi >= 3) {
+		const node = sched::fd_node(id, regs.rdi: size);
+		if (node == ~0z) {
+			return errno(-9);
+		};
+		let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
+		if (!fs::stat(*(&node: *str), &st)) {
+			return errno(-9);
+		};
+		const ino = (node: u64) + 1;
+		tb_fill_stat(regs.rsi: uintptr, &st, ino, linux_mode(&st));
+		return 0;
 	};
 	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 438 };
 	const m: u32 = 8192 | 438;
@@ -311,7 +484,10 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		regs.rax = tb_write(regs);
 		return regs: uintptr;
 	case 3 =>
-		regs.rax = if (regs.rdi <= 2) 0 else errno(-9);
+		regs.rax = tb_close(regs);
+		return regs: uintptr;
+	case 8 =>
+		regs.rax = tb_lseek(regs);
 		return regs: uintptr;
 	case 9 =>
 		regs.rax = tb_mmap(regs);
@@ -353,6 +529,12 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		return regs: uintptr;
 	case 263 => // statx
 		regs.rax = tb_statx(regs);
+		return regs: uintptr;
+	case 217 => // getdents64
+		regs.rax = tb_getdents64(regs);
+		return regs: uintptr;
+	case 257 => // openat
+		regs.rax = tb_openat(regs);
 		return regs: uintptr;
 	case 24 =>
 		regs.rax = 0;

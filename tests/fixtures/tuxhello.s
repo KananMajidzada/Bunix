@@ -102,6 +102,59 @@ _start:
 	test %rax, %rax
 	jnz fail7
 
+	# openat(AT_FDCWD, "/tuxhello", O_RDONLY) must return fd >= 3.
+	mov $257, %rax
+	mov $-100, %rdi
+	lea pathstr(%rip), %rsi
+	xor %rdx, %rdx
+	syscall
+	cmp $3, %rax
+	jb fail8
+	mov %rax, %rbx
+
+	# read(fd, readbuf, 64) must return > 0.
+	mov $0, %rax
+	mov %rbx, %rdi
+	lea readbuf(%rip), %rsi
+	mov $64, %rdx
+	syscall
+	test %rax, %rax
+	jle fail8
+
+	# lseek(fd, 0, SEEK_SET) must return 0.
+	mov $8, %rax
+	mov %rbx, %rdi
+	xor %rsi, %rsi
+	xor %rdx, %rdx
+	syscall
+	test %rax, %rax
+	jnz fail8
+
+	# read(fd, readbuf, 64) again must return > 0 (re-read from start).
+	mov $0, %rax
+	mov %rbx, %rdi
+	lea readbuf(%rip), %rsi
+	mov $64, %rdx
+	syscall
+	test %rax, %rax
+	jle fail8
+
+	# close(fd) must return 0.
+	mov $3, %rax
+	mov %rbx, %rdi
+	syscall
+	test %rax, %rax
+	jnz fail8
+
+	# openat(AT_FDCWD, "/nonexistent", O_RDONLY) must return -ENOENT (-2).
+	mov $257, %rax
+	mov $-100, %rdi
+	lea badpath(%rip), %rsi
+	xor %rdx, %rdx
+	syscall
+	cmp $-2, %rax
+	jne fail8
+
 	# write(1, okmsg, len); exit_group(0).
 	mov $1, %rax
 	mov $1, %rdi
@@ -132,6 +185,9 @@ fail6:
 	jmp failout
 fail7:
 	lea failmsg7(%rip), %rsi
+	jmp failout
+fail8:
+	lea failmsg8(%rip), %rsi
 failout:
 	mov $1, %rax
 	mov $1, %rdi
@@ -159,8 +215,12 @@ failmsg6:
 	.ascii "FAIL6_PI\n"
 failmsg7:
 	.ascii "FAIL7_ST\n"
+failmsg8:
+	.ascii "FAIL8_FD\n"
 pathstr:
 	.asciz "/tuxhello"
+badpath:
+	.asciz "/nonexistent"
 
 	.section .bss
 	.align 16
@@ -173,3 +233,5 @@ tsbuf:
 	.skip 16
 statbuf:
 	.skip 144
+readbuf:
+	.skip 64
