@@ -17,6 +17,9 @@ export @symbol("main") fn main() void = {
 		rt::exit_with(1);
 	};
 	let fields: [4]u32 = [0...];
+	for (let i = 0z; i < 4; i += 1) {
+		fields[i] = 0;
+	};
 	for (let i = 0z; i < n; i += 1) {
 		const r = lib::parse_ip(words[i]);
 		if (!r.1) {

@@ -110,7 +110,7 @@ type entry = struct {
 	paths: bool,
 };
 
-const MANUAL: [142]entry = [
+const MANUAL: [141]entry = [
 	entry { name = "cat", help = "print files", builtin = true , paths = true },
 	entry { name = "cd", help = "move to another directory", builtin = true , paths = false },
 	entry { name = "pwd", help = "say where this is", builtin = true , paths = false },
@@ -252,7 +252,6 @@ const MANUAL: [142]entry = [
 	entry { name = "httpget", help = "fetch a page over HTTP", builtin = false , paths = false },
 	entry { name = "nslookup", help = "look up a host name", builtin = false , paths = false },
 	entry { name = "dhcp", help = "ask a DHCP server for an address", builtin = false , paths = false },
-	entry { name = "www", help = "a text web browser: www <url>", builtin = false , paths = false },
 ];
 
 fn load_bin() void = {

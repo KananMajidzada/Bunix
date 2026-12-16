@@ -74,6 +74,9 @@ export fn print_ip(ip: u32) void = {
 
 // The four fields of /dev/netcfg: ip, mask, gw, dns. Missing stay zero.
 export fn cfg_fields(fields: *[4]u32) bool = {
+	for (let i = 0z; i < 4; i += 1) {
+		fields[i] = 0;
+	};
 	let buf: [96]u8 = [0...];
 	const n = rt::readfile("/dev/netcfg", buf[..]);
 	if (n == 0) {
@@ -116,6 +119,9 @@ export fn dns_addr() u32 = {
 
 // Our MAC address from /dev/netinfo ("mac xx:xx:...").
 export fn our_mac(out: []u8) bool = {
+	for (let i = 0z; i < len(out) && i < 6; i += 1) {
+		out[i] = 0;
+	};
 	let buf: [512]u8 = [0...];
 	const n = rt::netinfo(buf[..]);
 	if (n == 0 || len(out) < 6) {
@@ -190,6 +196,113 @@ fn dns_skip_name(resp: []u8, pos: *size) bool = {
 	return false;
 };
 
+// Parses a DNS answer for an A record. Returns the address (zero when
+// none), whether one was found, and whether the TC bit was set.
+fn dns_parse(resp: []u8, q0: u8, q1: u8) (u32, bool, bool) = {
+	if (len(resp) < 12 || resp[0] != q0 || resp[1] != q1) {
+		return (0, false, false);
+	};
+	let pos = 12z;
+	let qd = ((resp[4]: size) << 8) | (resp[5]: size);
+	for (let qi = 0z; qi < qd; qi += 1) {
+		if (!dns_skip_name(resp, &pos)) {
+			return (0, false, false);
+		};
+		pos += 4;
+	};
+	let an = ((resp[6]: size) << 8) | (resp[7]: size);
+	for (let ai = 0z; ai < an && pos + 12 <= len(resp); ai += 1) {
+		if (!dns_skip_name(resp, &pos)) {
+			break;
+		};
+		if (pos + 10 > len(resp)) {
+			break;
+		};
+		const typ = ((resp[pos]: u32) << 8) | (resp[pos + 1]: u32);
+		const rdlen = ((resp[pos + 8]: size) << 8)
+			| (resp[pos + 9]: size);
+		pos += 10;
+		if (typ == 1 && rdlen == 4 && pos + 4 <= len(resp)) {
+			const r = ((resp[pos]: u32) << 24)
+				| ((resp[pos + 1]: u32) << 16)
+				| ((resp[pos + 2]: u32) << 8)
+				| (resp[pos + 3]: u32);
+			return (r, true, (resp[2] & 0x02) != 0);
+		};
+		pos += rdlen;
+	};
+	return (0, false, (resp[2] & 0x02) != 0);
+};
+
+// DNS over TCP: two-byte length prefix, then the message.
+fn resolve_tcp(q: []u8) (u32, bool) = {
+	const s = rt::socket_new(1);
+	if (s < 0) {
+		return (0, false);
+	};
+	let out: (u32, bool) = (0, false);
+	defer rt::sock_close(s);
+	if (!rt::sock_connect(s, dns_addr(), 53)) {
+		return out;
+	};
+	if (!wait_writable(s, 5000)) {
+		return out;
+	};
+	let hdr: [2]u8 = [0...];
+	hdr[0] = (len(q) >> 8): u8;
+	hdr[1] = len(q): u8;
+	let sent = 0z;
+	for (sent < len(hdr)) {
+		const n = rt::sock_sendto(s, hdr[sent..], dns_addr(), 53);
+		if (n <= 0) {
+			return out;
+		};
+		sent += n: size;
+	};
+	sent = 0;
+	for (sent < len(q)) {
+		const n = rt::sock_sendto(s, q[sent..], dns_addr(), 53);
+		if (n <= 0) {
+			return out;
+		};
+		sent += n: size;
+	};
+	let resp: [4096]u8 = [0...];
+	for (let i = 0z; i < len(resp); i += 1) {
+		resp[i] = 0;
+	};
+	let have = 0z;
+	let want = 0z;
+	let deadline = rt::millis() + 5000;
+	for (rt::millis() < deadline && (want == 0 || have < want + 2)) {
+		let saddr = 0u32;
+		let sport = 0u16;
+		const n = rt::sock_recvfrom(s, resp[have..], &saddr, &sport);
+		if (n < 0) {
+			if (!wait_readable(s, 500)) {
+				break;
+			};
+			continue;
+		};
+		if (n == 0) {
+			break;
+		};
+		have += n: size;
+		if (want == 0 && have >= 2) {
+			want = (((resp[0]: size) << 8) | (resp[1]: size));
+			if (want == 0 || want + 2 > len(resp)) {
+				return out;
+			};
+		};
+	};
+	if (want == 0 || have < want + 2) {
+		return out;
+	};
+	const msg = resp[2..2 + want];
+	const r = dns_parse(msg, q[0], q[1]);
+	return (r.0, r.1);
+};
+
 // Resolves a name to an IPv4 address: dotted quad first, then DNS A.
 export fn resolve(name: []u8) (u32, bool) = {
 	const num = parse_ip(name);
@@ -200,11 +313,14 @@ export fn resolve(name: []u8) (u32, bool) = {
 		return (0, false);
 	};
 	let q: [256]u8 = [0...];
-	const qid = ((rt::millis() ^ 0x51F3) & 0xFFFF): u16;
-	q[0] = (qid >> 8): u8;
-	q[1] = (qid & 0xFF): u8;
+	// Do not trust the initializer on reused stack pages: the header
+	// fields we never write (flags, counts) must start at zero.
+	for (let i = 0z; i < len(q); i += 1) {
+		q[i] = 0;
+	};
 	q[2] = 0x01;
 	q[5] = 1;
+	q[11] = 1;
 	let o = 12z;
 	let at = 0z;
 	for (at < len(name)) {
@@ -228,15 +344,35 @@ export fn resolve(name: []u8) (u32, bool) = {
 	q[o + 1] = 1;
 	q[o + 3] = 1;
 	o += 4;
+	// EDNS OPT: accept a 1232-byte answer over UDP instead of a 512-byte
+	// truncation. The TTL and RDLEN bytes stay zero.
+	q[o] = 0;
+	o += 1;
+	q[o + 1] = 41;
+	o += 2;
+	q[o] = 4;
+	q[o + 1] = 0xD0;
+	o += 2;
+	o += 6;
 	const s = rt::socket_new(2);
 	if (s < 0) {
 		return (0, false);
 	};
 	let ok = false;
+	let truncated = false;
 	let result = 0u32;
-	if (rt::sock_sendto(s, q[..o], dns_addr(), 53) >= 0) {
-		let resp: [512]u8 = [0...];
-		let deadline = rt::millis() + 4000;
+	// Up to three tries, each with a fresh transaction id: a lost query
+	// or answer must not fail the whole lookup.
+	for (let attempt = 0; attempt < 3 && !ok && !truncated; attempt += 1) {
+		const qid = ((rt::millis() ^ 0x51F3 ^ (attempt: u64) * 0x9E37)
+			& 0xFFFF): u16;
+		q[0] = (qid >> 8): u8;
+		q[1] = (qid & 0xFF): u8;
+		if (rt::sock_sendto(s, q[..o], dns_addr(), 53) < 0) {
+			continue;
+		};
+		let resp: [1500]u8 = [0...];
+		let deadline = rt::millis() + 1500;
 		for (rt::millis() < deadline && !ok) {
 			if (rt::sock_poll(s, false)) {
 				let sip = 0u32;
@@ -246,44 +382,13 @@ export fn resolve(name: []u8) (u32, bool) = {
 					continue;
 				};
 				const m = n: size;
-				if (resp[0] != q[0] || resp[1] != q[1]) {
-					continue;
+				const r = dns_parse(resp[..m], q[0], q[1]);
+				if (r.2) {
+					truncated = true;
 				};
-				let pos = 12z;
-				let qd = ((resp[4]: size) << 8) | (resp[5]: size);
-				let good = true;
-				for (let qi = 0z; qi < qd; qi += 1) {
-					if (!dns_skip_name(resp[..m], &pos)) {
-						good = false;
-						break;
-					};
-					pos += 4;
-				};
-				if (!good) {
-					continue;
-				};
-				let an = ((resp[6]: size) << 8) | (resp[7]: size);
-				for (let ai = 0z; ai < an && pos + 12 <= m; ai += 1) {
-					if (!dns_skip_name(resp[..m], &pos)) {
-						break;
-					};
-					if (pos + 10 > m) {
-						break;
-					};
-					const typ = ((resp[pos]: u32) << 8)
-						| (resp[pos + 1]: u32);
-					const rdlen = ((resp[pos + 8]: size) << 8)
-						| (resp[pos + 9]: size);
-					pos += 10;
-					if (typ == 1 && rdlen == 4 && pos + 4 <= m) {
-						result = ((resp[pos]: u32) << 24)
-							| ((resp[pos + 1]: u32) << 16)
-							| ((resp[pos + 2]: u32) << 8)
-							| (resp[pos + 3]: u32);
-						ok = true;
-						break;
-					};
-					pos += rdlen;
+				if (r.1) {
+					result = r.0;
+					ok = true;
 				};
 			} else {
 				_ = rt::sleep_ms(10);
@@ -291,6 +396,9 @@ export fn resolve(name: []u8) (u32, bool) = {
 		};
 	};
 	_ = rt::sock_close(s);
+	if (truncated && !ok) {
+		return resolve_tcp(q[..o]);
+	};
 	return (result, ok);
 };
 

@@ -25,10 +25,10 @@ export fn udp_input(src: u32, orig_ip: []u8, ihl: size) void = {
 		};
 		const slot = ((s.dq_head + s.dq_count) % 4): size;
 		let n = len(payload);
-		if (n > 1024 - 4) {
-			n = 1024 - 4;
+		if (n > DGRAMSZ - 4) {
+			n = DGRAMSZ - 4;
 		};
-		sdata_put(s, 8192 + slot * 1024, payload[..n]);
+		sdata_put(s, 8192 + slot * DGRAMSZ, payload[..n]);
 		s.dlen[slot] = n: u16;
 		s.dsip[slot] = src;
 		s.dsport[slot] = sport;
@@ -89,10 +89,10 @@ export fn raw_deliver(src: u32, p: []u8) void = {
 		};
 		const slot = ((s.dq_head + s.dq_count) % 4): size;
 		let n = len(p);
-		if (n > 1020) {
-			n = 1020;
+		if (n > DGRAMSZ - 4) {
+			n = DGRAMSZ - 4;
 		};
-		sdata_put(s, 8192 + slot * 1024, p[..n]);
+		sdata_put(s, 8192 + slot * DGRAMSZ, p[..n]);
 		s.dlen[slot] = n: u16;
 		s.dsip[slot] = src;
 		s.dsport[slot] = 0;

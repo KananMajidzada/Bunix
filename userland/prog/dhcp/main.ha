@@ -87,6 +87,21 @@ fn build(pkt: []u8, xid: u32, mac: []u8, mtype: u8, want: u32, server: u32) void
 		pkt[o + 5] = server: u8;
 		o += 6;
 	};
+	pkt[o] = 61;
+	pkt[o + 1] = 7;
+	pkt[o + 2] = 1;
+	for (let i = 0z; i < 6 && i < len(mac); i += 1) {
+		pkt[o + 3 + i] = mac[i];
+	};
+	o += 9;
+	pkt[o] = 12;
+	pkt[o + 1] = 5;
+	pkt[o + 2] = ('b': u8);
+	pkt[o + 3] = ('u': u8);
+	pkt[o + 4] = ('n': u8);
+	pkt[o + 5] = ('i': u8);
+	pkt[o + 6] = ('x': u8);
+	o += 7;
 	pkt[o] = 55;
 	pkt[o + 1] = 3;
 	pkt[o + 2] = 1;

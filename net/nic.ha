@@ -52,7 +52,6 @@ type txdesc = struct @packed {
 
 let mmio: uintptr = 0;
 let have_nic = false;
-let linkup = false;
 let mac: [6]u8 = [0...];
 
 let rxring: uintptr = 0;
@@ -94,7 +93,28 @@ fn txd(i: size) *txdesc = {
 
 export fn nic_present() bool = return have_nic;
 
-export fn nic_link() bool = return linkup;
+// Read live: a cable plugged in after boot counts without a reboot.
+export fn nic_link() bool = {
+	if (!have_nic) {
+		return false;
+	};
+	return (reg32(R_STATUS) & 2) != 0;
+};
+
+// Negotiated speed in Mbps, zero when the link is down or unknown.
+export fn nic_speed() u64 = {
+	if (!nic_link()) {
+		return 0;
+	};
+	const st = reg32(R_STATUS);
+	if ((st & 0x80) != 0) {
+		return 1000;
+	};
+	if ((st & 0x40) != 0) {
+		return 100;
+	};
+	return 10;
+};
 
 export fn nic_mac(i: size) u8 = {
 	if (i >= 6) {
@@ -103,30 +123,59 @@ export fn nic_mac(i: size) u8 = {
 	return mac[i];
 };
 
+// The 8254x and close relatives share this register layout: the parts
+// QEMU emulates as e1000 and most Intel gigabit parts of their era.
+fn is_e1000(devid: u32) bool = {
+	return devid == 0x100E || devid == 0x100F || devid == 0x1010
+		|| devid == 0x1013 || devid == 0x1015 || devid == 0x1016
+		|| devid == 0x1017 || devid == 0x1018 || devid == 0x1019
+		|| devid == 0x101A || devid == 0x101C || devid == 0x101D
+		|| devid == 0x101E || devid == 0x1020 || devid == 0x1021
+		|| devid == 0x1022 || devid == 0x1026 || devid == 0x1027
+		|| devid == 0x1028 || devid == 0x1049 || devid == 0x104A
+		|| devid == 0x104B || devid == 0x104C || devid == 0x1050
+		|| devid == 0x1051 || devid == 0x1059 || devid == 0x105A
+		|| devid == 0x105E || devid == 0x105F || devid == 0x1060
+		|| devid == 0x1075 || devid == 0x1076 || devid == 0x1077
+		|| devid == 0x1078 || devid == 0x1079 || devid == 0x107A
+		|| devid == 0x107B || devid == 0x107C || devid == 0x107D
+		|| devid == 0x107E || devid == 0x107F || devid == 0x108B
+		|| devid == 0x108C || devid == 0x10D3;
+};
+
 export fn nic_init() bool = {
+	let bus = 0u32;
 	let dev = 0u32;
 	let found = false;
-	for (let d = 0u32; d < 32; d += 1) {
-		const id = pci_read(0, d, 0, 0x00);
-		if ((id & 0xFFFF) == 0x8086 && (id >> 16) == 0x100E) {
-			dev = d;
-			found = true;
-			break;
+	for (let bs = 0u32; bs < 256 && !found; bs += 1) {
+		for (let d = 0u32; d < 32; d += 1) {
+			const id = pci_read(bs, d, 0, 0x00);
+			if ((id & 0xFFFF) == 0x8086 && is_e1000(id >> 16)) {
+				bus = bs;
+				dev = d;
+				found = true;
+				break;
+			};
 		};
 	};
 	if (!found) {
 		return false;
 	};
-	const bar = pci_read(0, dev, 0, 0x10);
+	const bar = pci_read(bus, dev, 0, 0x10);
 	if ((bar & 1) != 0) {
 		return false;
 	};
 	mmio = (bar & 0xFFFFFFF0): uintptr;
+	// 64-bit BARs carry the high half in the next register.
+	if ((bar & 0x6) == 0x4) {
+		const hi = pci_read(bus, dev, 0, 0x14);
+		mmio |= (hi: uintptr) << 32;
+	};
 	if (mmio == 0) {
 		return false;
 	};
 	// IO, MEM and bus mastering on.
-	pci_write(0, dev, 0, 0x04, pci_read(0, dev, 0, 0x04) | 0x7);
+	pci_write(bus, dev, 0, 0x04, pci_read(bus, dev, 0, 0x04) | 0x7);
 	paging::map_mmio(mmio, 0x20000);
 
 	// Reset, then link up with auto-negotiation considered done.
@@ -140,6 +189,13 @@ export fn nic_init() bool = {
 	set32(R_IMC, 0xFFFFFFFF);
 	// Interrupts are polled off; make sure none are enabled.
 	set32(0x00D0, 0);
+
+	// The EEPROM load after reset takes a few ms on real parts; the
+	// receive-address register reads zero until it lands.
+	let mac_wait = architecture::millis() + 200;
+	for (reg32(R_RAL0) == 0 && architecture::millis() < mac_wait) {
+		_ = reg32(R_RAL0);
+	};
 
 	const ral = reg32(R_RAL0);
 	const rah = reg32(R_RAH0);
@@ -187,7 +243,7 @@ export fn nic_init() bool = {
 	set32(R_RDH, 0);
 	set32(R_RDT, (NRX - 1): u32);
 	// EN | BAM | promiscuous unicast+multicast, 2048-byte buffers.
-	set32(R_RCTL, 0x8002 | 0x8 | 0x10);
+	set32(R_RCTL, 0x8002 | 0x8 | 0x10 | 0x20);
 
 	set32(R_TDBAL, txring: u32);
 	set32(R_TDBAH, (txring >> 32): u32);
@@ -199,7 +255,6 @@ export fn nic_init() bool = {
 	set32(R_TIPG, 0x0060200A);
 
 	have_nic = true;
-	linkup = (reg32(R_STATUS) & 2) != 0;
 	return true;
 };
 

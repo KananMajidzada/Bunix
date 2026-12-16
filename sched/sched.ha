@@ -800,6 +800,22 @@ export fn fd_node(id: size, fd: size) size = {
 	return t.fdtab[fd].node;
 };
 
+export fn fd_flags(id: size, fd: size) u32 = {
+	const t = &threads[id];
+	if (fd >= MAXFD) {
+		return 0;
+	};
+	return t.fdtab[fd].flags;
+};
+
+export fn fd_set_flags(id: size, fd: size, flags: u32) void = {
+	const t = &threads[id];
+	if (fd >= MAXFD) {
+		return;
+	};
+	t.fdtab[fd].flags = flags;
+};
+
 // gfx pins these frames; process exit must not free them.
 export fn surface_map(id: size) uintptr = {
 	const t = &threads[current];

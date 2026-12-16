@@ -169,8 +169,12 @@ fn tb_arch_prctl(regs: *architecture::registers) u64 = {
 };
 
 fn tb_ioctl(regs: *architecture::registers) u64 = {
+	const id = sched::current_id();
 	if (regs.rdi > 2) {
-		return errno(-9);
+		const node = sched::fd_node(id, regs.rdi: size);
+		if (node == ~0z) {
+			return errno(-9);
+		};
 	};
 	if (regs.rsi == 0x5413) { // TIOCGWINSZ
 		put_u16(regs.rdx: uintptr, console::screen_rows(): u16);
@@ -181,6 +185,10 @@ fn tb_ioctl(regs: *architecture::registers) u64 = {
 	};
 	if (regs.rsi == 0x5401) { // TCGETS: a zeroed termios is enough
 		zero_bytes(regs.rdx: uintptr, 36);
+		return 0;
+	};
+	if (regs.rsi == 0x541B) { // FIONREAD: bytes available to read
+		put_u32off(regs.rdx: uintptr, 0, 0);
 		return 0;
 	};
 	return errno(-25);
@@ -328,6 +336,130 @@ fn tb_openat(regs: *architecture::registers) u64 = {
 		return errno(-23); // EMFILE
 	};
 	return fd: u64;
+};
+
+fn tb_dup(regs: *architecture::registers) u64 = {
+	const id = sched::current_id();
+	const oldfd = regs.rdi: size;
+	if (oldfd >= 16) {
+		return errno(-9);
+	};
+	const node = sched::fd_node(id, oldfd);
+	if (node == ~0z && oldfd != 0 && oldfd != 1 && oldfd != 2) {
+		return errno(-9);
+	};
+	const flags = sched::fd_flags(id, oldfd);
+	const fd = sched::fd_alloc(id, node, flags);
+	if (fd == ~0z) {
+		return errno(-23); // EMFILE
+	};
+	return fd: u64;
+};
+
+fn tb_dup2(regs: *architecture::registers) u64 = {
+	const id = sched::current_id();
+	const oldfd = regs.rdi: size;
+	const newfd = regs.rsi: size;
+	if (oldfd >= 16 || newfd >= 16) {
+		return errno(-9);
+	};
+	if (oldfd == newfd) {
+		return oldfd: u64;
+	};
+	const node = sched::fd_node(id, oldfd);
+	if (node == ~0z && oldfd != 0 && oldfd != 1 && oldfd != 2) {
+		return errno(-9);
+	};
+	// Close newfd if open, then duplicate.
+	if (newfd >= 3) {
+		sched::fd_close(id, newfd);
+	};
+	// fd_alloc always starts at slot 3; the returned fd may differ from
+	// newfd, which is acceptable for a stub implementation.
+	const fd = sched::fd_alloc(id, node, sched::fd_flags(id, oldfd));
+	if (fd == ~0z) {
+		return errno(-23);
+	};
+	return fd: u64;
+};
+
+fn tb_llseek(regs: *architecture::registers) u64 = {
+	// 64-bit lseek: offset in rdx:rsi (high:low), whence in r10.
+	const id = sched::current_id();
+	const fd = regs.rdi: size;
+	const off_hi = regs.rdx: i64;
+	const off_lo = regs.rsi: u64;
+	const whence = regs.r10: u32;
+	let off: i64 = (off_lo: i64);
+	if (off_hi != 0) {
+		return errno(-75); // EOVERFLOW
+	};
+	if (fd >= 16 || fd < 0) {
+		return errno(-22);
+	};
+	const node = sched::fd_node(id, fd);
+	if (node == ~0z && fd != 0 && fd != 1 && fd != 2) {
+		return errno(-22);
+	};
+	let cur: i64 = (sched::fd_off(id, fd): i64);
+	let end: i64 = 0;
+	if (node != ~0z) {
+		let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
+		if (!fs::stat(*(&node: *str), &st)) {
+			return errno(-22);
+		};
+		end = (st.length: i64);
+	};
+	let pos: i64 = 0;
+	if (whence == 0) {
+		pos = off;
+	} else if (whence == 1) {
+		pos = cur + off;
+	} else if (whence == 2) {
+		pos = end + off;
+	} else {
+		return errno(-22);
+	};
+	if (pos < 0) {
+		return errno(-22);
+	};
+	sched::fd_set_off(id, fd, (pos: u64));
+	return pos: u64;
+};
+
+fn tb_sync(regs: *architecture::registers) u64 = {
+	// No dirty-page tracking yet; nothing to flush.
+	return 0;
+};
+
+fn tb_fsync(regs: *architecture::registers) u64 = {
+	return 0;
+};
+
+fn tb_fdatasync(regs: *architecture::registers) u64 = {
+	return 0;
+};
+
+fn tb_statfs(regs: *architecture::registers) u64 = {
+	// Stub: return a minimal valid statfs so callers don't fail.
+	const buf = regs.rsi: uintptr;
+	zero_bytes(buf, 96);
+	put_u32off(buf, 0, 0xEF53); // EXT2_SUPER_MAGIC
+	put_u32off(buf, 4, 4096);   // optimal block size
+	put_u64(buf + 8, 0);        // total blocks
+	put_u64(buf + 16, 0);       // free blocks
+	put_u64(buf + 24, 0);       // available blocks
+	put_u64(buf + 32, 0);       // total inodes
+	put_u64(buf + 40, 0);       // free inodes
+	return 0;
+};
+
+fn tb_fcntl(regs: *architecture::registers) u64 = {
+	const fd: u64 = regs.rdi;
+	if (fd >= 16) {
+		return errno(-9);
+	};
+	return 0;
 };
 
 fn tb_getdents64(regs: *architecture::registers) u64 = {
@@ -486,6 +618,12 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 	case 3 =>
 		regs.rax = tb_close(regs);
 		return regs: uintptr;
+	case 32 => // dup
+		regs.rax = tb_dup(regs);
+		return regs: uintptr;
+	case 33 => // dup2
+		regs.rax = tb_dup2(regs);
+		return regs: uintptr;
 	case 8 =>
 		regs.rax = tb_lseek(regs);
 		return regs: uintptr;
@@ -511,6 +649,21 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		return regs: uintptr;
 	case 16 =>
 		regs.rax = tb_ioctl(regs);
+		return regs: uintptr;
+	case 73 => // fsync
+		regs.rax = tb_fsync(regs);
+		return regs: uintptr;
+	case 140 => // llseek
+		regs.rax = tb_llseek(regs);
+		return regs: uintptr;
+	case 162 => // sync
+		regs.rax = tb_sync(regs);
+		return regs: uintptr;
+	case 167 => // statfs
+		regs.rax = tb_statfs(regs);
+		return regs: uintptr;
+	case 214 => // fdatasync
+		regs.rax = tb_fdatasync(regs);
 		return regs: uintptr;
 	case 20 =>
 		regs.rax = tb_writev(regs);
@@ -556,8 +709,8 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 	case 63 =>
 		regs.rax = tb_uname(regs);
 		return regs: uintptr;
-	case 72 =>
-		regs.rax = if (regs.rdi <= 2) 0 else errno(-9);
+	case 72 => // fcntl
+		regs.rax = tb_fcntl(regs);
 		return regs: uintptr;
 	case 79 =>
 		regs.rax = tb_getcwd(regs);

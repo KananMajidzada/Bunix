@@ -22,7 +22,7 @@ def MAXARP: size = 16;
 def SENDBUF: size = 8192;
 def RECVBUF: size = 8192;
 def DGRAMOFF: size = 8192;
-def DGRAMSZ: size = 1024;
+def DGRAMSZ: size = 2048;
 
 export type sock = struct {
 	used: bool,
@@ -57,6 +57,10 @@ export type sock = struct {
 	fin_pending: bool,
 	fin_sent: bool,
 	fin_rcvd: bool,
+	ooo_seq: u32,
+	ooo_len: size,
+	ooo_valid: bool,
+	ooo_fin: bool,
 	data: uintptr,
 	accq: [4]i32,
 	acc_head: u8,
@@ -79,10 +83,13 @@ export let socks: [MAXSOCK]sock = [sock {
 		iss = 0, una = 0, nxt = 0, rcv_nxt = 0, wnd = 0, mss = 1460,
 		shead = 0, slen = 0, rpos = 0, rlen = 0, rstamp = 0,
 		rto = 300, retries = 0, fin_pending = false,
-		fin_sent = false, fin_rcvd = false, data = 0,
+		fin_sent = false, fin_rcvd = false,
+		ooo_seq = 0, ooo_len = 0, ooo_valid = false, ooo_fin = false,
+		data = 0,
 		accq = [0...], acc_head = 0, acc_count = 0,
 	}...];
 let arp: [MAXARP]arpent = [arpent { used = false, ip = 0, mac = [0...] }...];
+let arp_rr: size = 0;
 
 export let myip: u32 = 0x0A00020F;
 export let mymask: u32 = 0xFFFFFF00;
@@ -94,11 +101,14 @@ let segbuf: [1500]u8 = [0...];
 let ipid: u16 = 1;
 let ephport: u16 = 0xC000;
 
-let pend_valid = false;
-let pend_pkt: [1500]u8 = [0...];
-let pend_len: size = 0;
-let pend_dst: u32 = 0;
-let pend_time: u64 = 0;
+// Packets held while ARP for their next hop is outstanding, oldest first
+// per slot; 1 marks a used slot. Four is enough for a SYN, a DNS query
+// and an ACK to be in flight to the same neighbour at once.
+let pend_used: [4]u8 = [0...];
+let pend_pkts: [4][1500]u8 = [[0...]...];
+let pend_lens: [4]size = [0...];
+let pend_dsts: [4]u32 = [0...];
+let pend_times: [4]u64 = [0...];
 
 export fn rd16(b: []u8, off: size) u16 = {
 	if (off + 2 > len(b)) {
@@ -162,11 +172,17 @@ fn arp_learn(ip: u32, m: []u8) void = {
 	let idx = arp_find(ip);
 	if (idx < 0) {
 		let slot = 0z;
+		let free_found = false;
 		for (let i = 0z; i < MAXARP; i += 1) {
 			if (!arp[i].used) {
 				slot = i;
+				free_found = true;
 				break;
 			};
+		};
+		if (!free_found) {
+			slot = arp_rr;
+			arp_rr = (arp_rr + 1) % MAXARP;
 		};
 		idx = slot: i64;
 		arp[slot].used = true;
@@ -175,18 +191,47 @@ fn arp_learn(ip: u32, m: []u8) void = {
 	for (let i = 0z; i < 6; i += 1) {
 		arp[idx: size].mac[i] = m[i];
 	};
-	if (pend_valid && pend_dst == ip) {
-		pend_valid = false;
-		for (let i = 0z; i < 6; i += 1) {
-			outbuf[i] = m[i];
-			outbuf[6 + i] = nic_mac(i);
+	for (let i = 0z; i < 4; i += 1) {
+		if (pend_used[i] != 0 && pend_dsts[i] == ip) {
+			pend_used[i] = 0;
+			for (let k = 0z; k < 6; k += 1) {
+				outbuf[k] = m[k];
+				outbuf[6 + k] = nic_mac(k);
+			};
+			wr16(outbuf[..], 12, 0x0800);
+			for (let j = 0z; j < pend_lens[i]; j += 1) {
+				outbuf[14 + j] = pend_pkts[i][j];
+			};
+			_ = nic_tx(outbuf[..14 + pend_lens[i]]);
 		};
-		wr16(outbuf[..], 12, 0x0800);
-		for (let i = 0z; i < pend_len; i += 1) {
-			outbuf[14 + i] = pend_pkt[i];
-		};
-		_ = nic_tx(outbuf[..14 + pend_len]);
 	};
+};
+
+// Soft learning from an ordinary IP packet's sender. Some links (QEMU
+// slirp) answer ARP for an address with one MAC but send IP replies from
+// the router's MAC, so an existing entry must not be overwritten here and
+// a MAC already owned by another address must not be claimed. ARP packets
+// themselves still learn unconditionally through arp_learn.
+fn arp_learn_soft(ip: u32, m: []u8) void = {
+	if (arp_find(ip) >= 0) {
+		return;
+	};
+	for (let i = 0z; i < MAXARP; i += 1) {
+		if (!arp[i].used) {
+			continue;
+		};
+		let same = true;
+		for (let k = 0z; k < 6; k += 1) {
+			if (arp[i].mac[k] != m[k]) {
+				same = false;
+				break;
+			};
+		};
+		if (same) {
+			return;
+		};
+	};
+	arp_learn(ip, m);
 };
 
 fn arp_lookup(ip: u32) i64 = arp_find(ip);
@@ -279,7 +324,7 @@ export fn ip_send(dst: u32, proto: u8, payload: []u8) bool = {
 	for (let i = 0z; i < len(payload); i += 1) {
 		outbuf[14 + 20 + i] = payload[i];
 	};
-	if (dst == 0xFFFFFFFF) {
+	if (dst == 0xFFFFFFFF || dst == (myip | ~mymask)) {
 		let bcast: [6]u8 = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
 		return eth_send(bcast[..], 0x0800, outbuf[14..14 + tot]);
 	};
@@ -298,16 +343,22 @@ export fn ip_send(dst: u32, proto: u8, payload: []u8) bool = {
 		wr16(outbuf[..], 12, 0x0800);
 		return nic_tx(outbuf[..14 + tot]);
 	};
-	// ARP miss: keep the packet, ask, flush when the reply lands.
-	for (let i = 0z; i < tot; i += 1) {
-		pend_pkt[i] = outbuf[14 + i];
+	// ARP miss: keep the packet, ask, flush when the reply lands. A full
+	// queue reports failure so TCP retransmits and UDP callers drop.
+	for (let i = 0z; i < 4; i += 1) {
+		if (pend_used[i] == 0) {
+			for (let k = 0z; k < tot; k += 1) {
+				pend_pkts[i][k] = outbuf[14 + k];
+			};
+			pend_lens[i] = tot;
+			pend_dsts[i] = hop;
+			pend_times[i] = now_ms();
+			pend_used[i] = 1;
+			arp_request(hop);
+			return true;
+		};
 	};
-	pend_len = tot;
-	pend_dst = hop;
-	pend_time = now_ms();
-	pend_valid = true;
-	arp_request(hop);
-	return true;
+	return false;
 };
 
 export fn seg_scratch() []u8 = segbuf[..];
@@ -323,7 +374,10 @@ export fn handle_frame(f: []u8) void = {
 		if (len(f) >= 14 + 20) {
 			const ihl = ((f[14] & 0xF): size) * 4;
 			if (ihl >= 20 && len(f) >= 14 + ihl) {
-				arp_learn(rd32(f[14..], 12), f[6..12]);
+				const src = rd32(f[14..], 12);
+				if ((src & mymask) == (myip & mymask)) {
+					arp_learn_soft(src, f[6..12]);
+				};
 			};
 		};
 		ip_input(f[14..]);
@@ -331,12 +385,18 @@ export fn handle_frame(f: []u8) void = {
 };
 
 fn arp_retry() void = {
-	if (!pend_valid) {
-		return;
-	};
-	if (now_ms() - pend_time >= 1000) {
-		pend_time = now_ms();
-		arp_request(pend_dst);
+	for (let i = 0z; i < 4; i += 1) {
+		if (pend_used[i] != 0 && now_ms() - pend_times[i] >= 1000) {
+			const d = pend_dsts[i];
+			const t = now_ms();
+			for (let j = 0z; j < 4; j += 1) {
+				if (pend_used[j] != 0 && pend_dsts[j] == d) {
+					pend_times[j] = t;
+				};
+			};
+			arp_request(d);
+			break;
+		};
 	};
 };
 
@@ -362,11 +422,11 @@ export fn poll() void = {
 export fn sock_alloc(kind: u8, owner: u64) i32 = {
 	for (let i = 0z; i < MAXSOCK; i += 1) {
 		if (!socks[i].used) {
-			const data = mem::frames_alloc(4);
+			const data = mem::frames_alloc(5);
 			if (data == 0) {
 				return -1;
 			};
-			for (let k = 0z; k < 16384; k += 1) {
+			for (let k = 0z; k < 20480; k += 1) {
 				*((data + (k: uintptr)): *u8) = 0;
 			};
 			socks[i] = sock {
@@ -377,7 +437,9 @@ export fn sock_alloc(kind: u8, owner: u64) i32 = {
 				iss = 0, una = 0, nxt = 0, rcv_nxt = 0, wnd = 0, mss = 1460,
 				shead = 0, slen = 0, rpos = 0, rlen = 0, rstamp = 0,
 				rto = 300, retries = 0, fin_pending = false,
-				fin_sent = false, fin_rcvd = false, data = data,
+				fin_sent = false, fin_rcvd = false,
+				ooo_seq = 0, ooo_len = 0, ooo_valid = false,
+				ooo_fin = false, data = data,
 				accq = [0...], acc_head = 0, acc_count = 0,
 			};
 			return i: i32;
@@ -520,7 +582,10 @@ export fn sock_poll(i: i32, writable: bool) bool = {
 	const s = &socks[i: size];
 	if (writable) {
 		if (s.kind == SK_STREAM) {
-			return s.state == TS_ESTAB && s.slen < SENDBUF;
+			// A reset connection also wakes writers, so they fail at
+			// once instead of waiting out a connect timeout.
+			return (s.state == TS_ESTAB && s.slen < SENDBUF)
+				|| (s.state == TS_CLOSED && s.fin_rcvd);
 		};
 		return true;
 	};
@@ -628,7 +693,8 @@ export fn info_text(buf: []u8) size = {
 	if (!nic_present()) {
 		tput(buf, &pos, "absent");
 	} else if (nic_link()) {
-		tput(buf, &pos, "up");
+		tput(buf, &pos, "up ");
+		tputdec(buf, &pos, nic_speed());
 	} else {
 		tput(buf, &pos, "down");
 	};
@@ -672,6 +738,7 @@ export fn info_text(buf: []u8) size = {
 };
 
 export fn set_cfg(ip: u32, mask: u32, gw: u32, dns: u32) void = {
+	const old = myip;
 	if (ip != 0) {
 		myip = ip;
 	};
@@ -683,6 +750,10 @@ export fn set_cfg(ip: u32, mask: u32, gw: u32, dns: u32) void = {
 	};
 	if (dns != 0) {
 		mydns = dns;
+	};
+	// A new address is announced with a gratuitous ARP, as on a real LAN.
+	if (myip != old && myip != 0 && nic_present()) {
+		arp_request(myip);
 	};
 };
 

@@ -57,6 +57,9 @@ export @symbol("main") fn main() void = {
 	let seq: u64 = 0;
 	for (count == 0 || seq < count) {
 		let pkt: [64]u8 = [0...];
+		for (let k = 0z; k < len(pkt); k += 1) {
+			pkt[k] = 0;
+		};
 		pkt[0] = 8;
 		pkt[1] = 0;
 		pkt[4] = (id >> 8): u8;

@@ -140,4 +140,3 @@ bunix shell. The commands are:
   httpget  fetch a page over HTTP
   nslookup look up a host name
   dhcp     ask a DHCP server for an address
-  www      a text web browser: www <url>

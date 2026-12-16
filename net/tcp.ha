@@ -249,6 +249,57 @@ export fn tcp_send(s: *sock, data: []u8) i64 = {
 	return n: i64;
 };
 
+// Appends bytes that are next in sequence to the receive ring.
+fn tcp_append(s: *sock, p: []u8) void = {
+	let room = 8192 - s.rlen;
+	let take = len(p);
+	if (take > room) {
+		take = room;
+	};
+	const wpos = (s.rpos + s.rlen) % 8192;
+	for (let k = 0z; k < take; k += 1) {
+		sdata_set(s, 8192 + ((wpos + k) % 8192), p[k]);
+	};
+	s.rlen += take;
+	s.rcv_nxt += take: u32;
+};
+
+// Moves the one stored out-of-order segment into the ring while it is
+// the next thing expected. Its bytes live at offset 16384 of the socket
+// page and shift down as they are consumed.
+fn tcp_drain_ooo(s: *sock) void = {
+	for (s.ooo_valid && s.ooo_seq == s.rcv_nxt && s.rlen < 8192) {
+		let chunk: [512]u8 = [0...];
+		let take = s.ooo_len;
+		if (take > len(chunk)) {
+			take = len(chunk);
+		};
+		const room = 8192 - s.rlen;
+		if (take > room) {
+			take = room;
+		};
+		sdata_get(s, 16384, chunk[..take]);
+		for (let i = take; i < s.ooo_len; i += 1) {
+			sdata_set(s, 16384 + (i - take), sdata_byte(s, 16384 + i));
+		};
+		s.ooo_len -= take;
+		s.ooo_seq += take: u32;
+		tcp_append(s, chunk[..take]);
+		if (s.ooo_len == 0) {
+			const was_fin = s.ooo_fin;
+			s.ooo_valid = false;
+			s.ooo_fin = false;
+			if (was_fin) {
+				s.rcv_nxt += 1;
+				s.fin_rcvd = true;
+				if (s.state == TS_ESTAB) {
+					s.state = TS_CLOSEWAIT;
+				};
+			};
+		};
+	};
+};
+
 export fn tcp_recv(s: *sock, buf: []u8) i64 = {
 	if (s.rlen > 0) {
 		let n = s.rlen;
@@ -260,6 +311,7 @@ export fn tcp_recv(s: *sock, buf: []u8) i64 = {
 		};
 		s.rpos = (s.rpos + n) % 8192;
 		s.rlen -= n;
+		tcp_drain_ooo(s);
 		// tell the peer we drained space
 		if (s.state == TS_ESTAB || s.state == TS_CLOSEWAIT) {
 			_ = tcp_out(s, s.nxt, F_ACK, nopay[0..0], false);
@@ -483,21 +535,28 @@ export fn tcp_input(src: u32, p: []u8) void = {
 	};
 	if (len(payload) > 0) {
 		if (seq == s.rcv_nxt) {
-			let room = 8192 - s.rlen;
-			let take = len(payload);
-			if (take > room) {
-				take = room;
-			};
-			const wpos = (s.rpos + s.rlen) % 8192;
-			for (let k = 0z; k < take; k += 1) {
-				sdata_set(s, 8192 + ((wpos + k) % 8192), payload[k]);
-			};
-			s.rlen += take;
-			s.rcv_nxt += take: u32;
+			tcp_append(s, payload);
 			need_ack = true;
 		} else if (seq_lt(seq, s.rcv_nxt)) {
-			need_ack = true; // dup segment: re-ack
+			// Retransmission overlapping what we hold: keep the part
+			// past rcv_nxt, drop the part already received.
+			const skip = (s.rcv_nxt - seq): size;
+			if (skip < len(payload)) {
+				tcp_append(s, payload[skip..]);
+			};
+			need_ack = true;
+		} else if (!s.ooo_valid && len(payload) <= 4096) {
+			// One segment early: hold it until the gap is filled.
+			s.ooo_seq = seq;
+			s.ooo_len = len(payload);
+			s.ooo_fin = (flags & F_FIN) != 0;
+			s.ooo_valid = true;
+			sdata_put(s, 16384, payload);
+			need_ack = true;
+		} else {
+			need_ack = true; // further ahead than we can hold: re-ack
 		};
+		tcp_drain_ooo(s);
 	};
 	if ((flags & F_FIN) != 0) {
 		const finseq = seq + (len(payload): u32);

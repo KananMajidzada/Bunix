@@ -146,6 +146,88 @@ _start:
 	test %rax, %rax
 	jnz fail8
 
+	# Reopen /tuxhello for dup tests.
+	mov $257, %rax
+	mov $-100, %rdi
+	lea pathstr(%rip), %rsi
+	xor %rdx, %rdx
+	syscall
+	cmp $3, %rax
+	jb fail8
+	mov %rax, %rbx
+
+	# dup(fd) must return a new fd >= 3. Save in r8 (syscall preserves r8-r11).
+	mov $32, %rax
+	mov %rbx, %rdi
+	syscall
+	cmp $3, %rax
+	jb fail9a
+	mov %rax, %r8
+
+	# fcntl(newfd, F_GETFL=3) must return flags.
+	mov $72, %rax
+	mov %r8, %rdi
+	mov $3, %rsi
+	syscall
+	test %rax, %rax
+	jl fail9b
+
+	# fcntl(newfd, F_SETFL=4, O_APPEND=0x400) must return 0.
+	mov $72, %rax
+	mov %r8, %rdi
+	mov $4, %rsi
+	mov $0x400, %rdx
+	syscall
+	test %rax, %rax
+	jl fail9c
+
+	# ioctl(fd, FIONREAD=0x541B) must return 0.
+	mov $16, %rax
+	mov %rbx, %rdi
+	mov $0x541B, %rsi
+	lea iocbuf(%rip), %rdx
+	syscall
+	test %rax, %rax
+	jl fail9d
+
+	# llseek(fd, 0, SEEK_SET=0) must return 0.
+	mov $140, %rax
+	mov %rbx, %rdi
+	xor %rsi, %rsi
+	xor %rdx, %rdx
+	mov $0, %r10
+	syscall
+	test %rax, %rax
+	jnz fail9e
+
+	# sync() must return 0.
+	mov $162, %rax
+	syscall
+	test %rax, %rax
+	jnz fail9f
+
+	# statfs("/tuxhello", buf) must return 0.
+	mov $167, %rax
+	lea pathstr(%rip), %rdi
+	lea statfsbuf(%rip), %rsi
+	syscall
+	test %rax, %rax
+	jnz fail9g
+
+	# close(newfd) must return 0.
+	mov $3, %rax
+	mov %r8, %rdi
+	syscall
+	test %rax, %rax
+	jnz fail9h
+
+	# close(fd) must return 0.
+	mov $3, %rax
+	mov %rbx, %rdi
+	syscall
+	test %rax, %rax
+	jnz fail9i
+
 	# openat(AT_FDCWD, "/nonexistent", O_RDONLY) must return -ENOENT (-2).
 	mov $257, %rax
 	mov $-100, %rdi
@@ -188,6 +270,36 @@ fail7:
 	jmp failout
 fail8:
 	lea failmsg8(%rip), %rsi
+	jmp failout
+fail9:
+	lea failmsg9(%rip), %rsi
+	jmp failout
+fail9a:
+	lea failmsg9a(%rip), %rsi
+	jmp failout
+fail9b:
+	lea failmsg9b(%rip), %rsi
+	jmp failout
+fail9c:
+	lea failmsg9c(%rip), %rsi
+	jmp failout
+fail9d:
+	lea failmsg9d(%rip), %rsi
+	jmp failout
+fail9e:
+	lea failmsg9e(%rip), %rsi
+	jmp failout
+fail9f:
+	lea failmsg9f(%rip), %rsi
+	jmp failout
+fail9g:
+	lea failmsg9g(%rip), %rsi
+	jmp failout
+fail9h:
+	lea failmsg9h(%rip), %rsi
+	jmp failout
+fail9i:
+	lea failmsg9i(%rip), %rsi
 failout:
 	mov $1, %rax
 	mov $1, %rdi
@@ -217,6 +329,26 @@ failmsg7:
 	.ascii "FAIL7_ST\n"
 failmsg8:
 	.ascii "FAIL8_FD\n"
+failmsg9:
+	.ascii "FAIL9_NX\n"
+failmsg9a:
+	.ascii "FAIL9A_DP\n"
+failmsg9b:
+	.ascii "FAIL9B_F1\n"
+failmsg9c:
+	.ascii "FAIL9C_F2\n"
+failmsg9d:
+	.ascii "FAIL9D_IO\n"
+failmsg9e:
+	.ascii "FAIL9E_LK\n"
+failmsg9f:
+	.ascii "FAIL9F_SY\n"
+failmsg9g:
+	.ascii "FAIL9G_SF\n"
+failmsg9h:
+	.ascii "FAIL9H_C1\n"
+failmsg9i:
+	.ascii "FAIL9I_C2\n"
 pathstr:
 	.asciz "/tuxhello"
 badpath:
@@ -235,3 +367,7 @@ statbuf:
 	.skip 144
 readbuf:
 	.skip 64
+iocbuf:
+	.skip 4
+statfsbuf:
+	.skip 96
