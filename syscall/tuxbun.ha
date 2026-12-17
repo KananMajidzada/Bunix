@@ -571,13 +571,67 @@ fn tb_vfork(regs: *architecture::registers) u64 = {
 
 fn tb_clone(regs: *architecture::registers) u64 = {
 	// clone flags in regs.rdi, stack in regs.rsi, ptid in regs.rdx, tls in regs.r10, ctid in regs.r8
-	// Simplified: if CLONE_VM (0x100) is set, share address space; else fork
+	// CLONE_VM (0x100): share address space (thread-like).
+	// CLONE_FS (0x0200): share filesystem info.
+	// CLONE_FILES (0x0400): share file descriptor table.
+	// CLONE_SIGHAND (0x0800): share signal handlers and blocked mask.
+	// CLONE_THREAD (0x00010000): same thread group.
 	const flags = regs.rdi: u32;
-	if ((flags & 0x100) != 0) {
-		// CLONE_VM: share address space (thread-like)
-		return errno(-38); // ENOSYS for now
+	const child_stack = regs.rsi: uintptr;
+	const parent_id = sched::tuxbun_id();
+	const parent = match (sched::get_thread(parent_id)) {
+	case null => return errno(-3);
+	case let p: *sched::thread => yield p;
 	};
-	return tb_fork(regs);
+	const child_id = sched::free_slot();
+	if (child_id == sched::NOID) {
+		return errno(-11); // EAGAIN
+	};
+	// Allocate kernel stack for child
+	const stack = mem::frames_alloc(sched::STACK_PAGES);
+	if (stack == 0) {
+		return errno(-12);
+	};
+	// Copy fd table (or share if CLONE_FILES)
+	const child = match (sched::get_thread(child_id)) {
+	case null => return errno(-3);
+	case let c: *sched::thread => yield c;
+	};
+	if ((flags & 0x0400) == 0) {
+		child.fdtab = parent.fdtab;
+	};
+	// Share TuxBun state
+	child.tuxbun = true;
+	child.heap = parent.heap;
+	child.heap_end = parent.heap_end;
+	child.brkbase = parent.brkbase;
+	child.brktop = parent.brktop;
+	child.brkcur = parent.brkcur;
+	child.parent = parent_id: u64;
+	// Share address space if CLONE_VM, else copy
+	let child_space: uintptr = if ((flags & 0x100) != 0) parent.space else paging::space_copy(parent.space);
+	if ((flags & 0x100) == 0 && child_space == 0) {
+		return errno(-12);
+	};
+	// Share signal handlers if CLONE_SIGHAND
+	if ((flags & 0x0800) != 0) {
+		child.tuxbun_sighand = parent.tuxbun_sighand;
+		child.tuxbun_sigblock = parent.tuxbun_sigblock;
+	};
+	// Set up child's register frame
+	const top = stack + (sched::STACK_PAGES * 4096): uintptr;
+	const fp = top - sched::FRAME;
+	sched::blank(fp);
+	sched::put(fp, 72, 0); // argptr = 0 (return value goes to rax)
+	sched::put(fp, 80, 0); // arglen
+	sched::put(fp, 136, regs.rip); // rip = return to user after clone
+	sched::put(fp, 144, sched::RING3_CODE);
+	sched::put(fp, 152, 0x202);
+	sched::put(fp, 160, if (child_stack != 0) child_stack else regs.rsp); // rsp
+	sched::put(fp, 168, sched::RING3_DATA);
+	sched::enter(child_id, stack, fp, child_space);
+	// Return child PID to parent, 0 to child (rax set via frame setup)
+	return (child_id: u64);
 };
 
 fn tb_execve(regs: *architecture::registers) u64 = {
