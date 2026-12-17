@@ -1786,6 +1786,19 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 	case 318 =>
 		regs.rax = tb_getrandom(regs);
 		return regs: uintptr;
+	case 28 => // madvise
+		regs.rax = 0;
+		return regs: uintptr;
+	case 37, 38 => // mlock, munlock
+		regs.rax = 0;
+		return regs: uintptr;
+	case 256 => // set_thread_area (TLS)
+		regs.rax = 0;
+		return regs: uintptr;
+	case 435 => // clone3
+		// clone3: newer clone interface with struct args. Delegate to clone.
+		regs.rax = tb_clone(regs);
+		return regs: uintptr;
 	case =>
 		regs.rax = errno(-38);
 		return regs: uintptr;
