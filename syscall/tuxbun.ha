@@ -1069,6 +1069,102 @@ fn tb_accept(regs: *architecture::registers) u64 = {
 	return nfd: u64;
 };
 
+fn tb_getsockopt(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const fd = regs.rdi: size;
+	const sid = sched::fd_sockid(id, fd);
+	if (sid < 0) {
+		return errno(-9);
+	};
+	// level = regs.rsi, optname = regs.rdx, optval = regs.r10, optlen = regs.r8
+	// Stub: return 0 (success)
+	if (regs.r10 != 0 && regs.r8 != 0) {
+		put_u32off(regs.r10: uintptr, 0, 1);
+		put_u32off(regs.r8: uintptr, 0, 4);
+	};
+	return 0;
+};
+
+fn tb_setsockopt(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const fd = regs.rdi: size;
+	const sid = sched::fd_sockid(id, fd);
+	if (sid < 0) {
+		return errno(-9);
+	};
+	// level = regs.rsi, optname = regs.rdx, optval = regs.r10, optlen = regs.r8
+	// Stub: return 0 (success)
+	return 0;
+};
+
+fn tb_getsockname(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const fd = regs.rdi: size;
+	const sid = sched::fd_sockid(id, fd);
+	if (sid < 0) {
+		return errno(-9);
+	};
+	// addr = regs.rsi, addrlen = regs.rdx
+	// Stub: return 0.0.0.0:0
+	if (regs.rsi != 0 && regs.rdx != 0) {
+		zero_bytes(regs.rsi: uintptr, 16);
+		put_u32off(regs.rdx: uintptr, 0, 16);
+	};
+	return 0;
+};
+
+fn tb_getpeername(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const fd = regs.rdi: size;
+	const sid = sched::fd_sockid(id, fd);
+	if (sid < 0) {
+		return errno(-9);
+	};
+	// addr = regs.rsi, addrlen = regs.rdx
+	// Stub: return 0.0.0.0:0
+	if (regs.rsi != 0 && regs.rdx != 0) {
+		zero_bytes(regs.rsi: uintptr, 16);
+		put_u32off(regs.rdx: uintptr, 0, 16);
+	};
+	return 0;
+};
+
+fn tb_shutdown(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const fd = regs.rdi: size;
+	const sid = sched::fd_sockid(id, fd);
+	if (sid < 0) {
+		return errno(-9);
+	};
+	const how = regs.rsi: int;
+	net::sock_shutdown(sid, how: i32);
+	return 0;
+};
+
+fn tb_sendmsg(regs: *architecture::registers) u64 = {
+	// sendmsg: not fully implemented, fall back to sendto
+	const fd = regs.rdi: size;
+	const id = sched::tuxbun_id();
+	const sid = sched::fd_sockid(id, fd);
+	if (sid < 0) {
+		return errno(-9);
+	};
+	// msg = regs.rsi, flags = regs.rdx
+	// Stub: delegate to sendto if possible
+	return errno(-38); // ENOSYS
+};
+
+fn tb_recvmsg(regs: *architecture::registers) u64 = {
+	// recvmsg: not fully implemented
+	return errno(-38); // ENOSYS
+};
+
+fn tb_accept4(regs: *architecture::registers) u64 = {
+	// accept4: like accept but with flags
+	// flags in regs.r10
+	return tb_accept(regs);
+};
+
 fn tb_connect(regs: *architecture::registers) u64 = {
 	const id = sched::tuxbun_id();
 	const fd = regs.rdi: size;
@@ -1372,6 +1468,30 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		return regs: uintptr;
 	case 50 => // listen
 		regs.rax = tb_listen(regs);
+		return regs: uintptr;
+	case 51 => // getsockopt
+		regs.rax = tb_getsockopt(regs);
+		return regs: uintptr;
+	case 52 => // setsockopt
+		regs.rax = tb_setsockopt(regs);
+		return regs: uintptr;
+	case 53 => // getsockname
+		regs.rax = tb_getsockname(regs);
+		return regs: uintptr;
+	case 54 => // getpeername
+		regs.rax = tb_getpeername(regs);
+		return regs: uintptr;
+	case 48 => // shutdown
+		regs.rax = tb_shutdown(regs);
+		return regs: uintptr;
+	case 46 => // sendmsg
+		regs.rax = tb_sendmsg(regs);
+		return regs: uintptr;
+	case 47 => // recvmsg
+		regs.rax = tb_recvmsg(regs);
+		return regs: uintptr;
+	case 288 => // accept4
+		regs.rax = tb_accept4(regs);
 		return regs: uintptr;
 	case 60, 231 => // exit, exit_group
 		sched::retire_with(regs.rdi & 0xFF);
