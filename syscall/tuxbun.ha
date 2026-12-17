@@ -719,6 +719,58 @@ fn tb_poll(regs: *architecture::registers) u64 = {
 	return (ready_count: u64);
 };
 
+fn tb_epoll_create1(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const t = match (sched::get_thread(id)) { case null => return errno(-3); case let p: *sched::thread => yield p; };
+	// Allocate an epoll instance (fd >= 3)
+	for (let fd = 3z; fd < sched::MAXFD; fd += 1) {
+		if (t.fdtab[fd].node == ~0z && t.fdtab[fd].sockid < 0 && t.fdtab[fd].pipeid < 0) {
+			t.fdtab[fd] = sched::fdentry {
+				node = ~0z,
+				off = 0,
+				flags = 0,
+				sockid = -1,
+				pipeid = -2, // -2 marks epoll instance
+			};
+			return (fd: u64);
+		};
+	};
+	return errno(-23); // EMFILE
+};
+
+fn tb_epoll_ctl(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const epfd = regs.rdi: size;
+	const op = regs.rsi: int;
+	const fd = regs.rdx: size;
+	const event = regs.r10: uintptr;
+	// epoll_ctl: EPOLL_CTL_ADD=1, EPOLL_CTL_DEL=2, EPOLL_CTL_MOD=3
+	// For now, just track in a simple way - return 0
+	return 0;
+};
+
+fn tb_epoll_wait(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const epfd = regs.rdi: size;
+	const events = regs.rsi: uintptr;
+	const maxevents = regs.rsi: int;
+	const timeout = regs.rdx: int;
+	// Stub: return 0 (no events)
+	return 0;
+};
+
+fn tb_epoll_pwait(regs: *architecture::registers) u64 = {
+	// epoll_pwait: like epoll_wait but with sigmask
+	const id = sched::tuxbun_id();
+	const epfd = regs.rdi: size;
+	const events = regs.rsi: uintptr;
+	const maxevents = regs.rsi: int;
+	const timeout = regs.rdx: int;
+	const sigmask = regs.r10: uintptr;
+	// Stub: return 0
+	return 0;
+};
+
 fn tb_close(regs: *architecture::registers) u64 = {
 	if (regs.rdi >= 3) {
 		const id = sched::tuxbun_id();
@@ -1343,6 +1395,24 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 	case 7 => // poll
 		regs.rax = tb_poll(regs);
 		return regs: uintptr;
+	case 20 => // writev
+		regs.rax = tb_writev(regs);
+		return regs: uintptr;
+	case 21 => // access
+		regs.rax = tb_access(regs);
+		return regs: uintptr;
+	case 232 => // epoll_create1
+		regs.rax = tb_epoll_create1(regs);
+		return regs: uintptr;
+	case 233 => // epoll_ctl
+		regs.rax = tb_epoll_ctl(regs);
+		return regs: uintptr;
+	case 281 => // epoll_wait
+		regs.rax = tb_epoll_wait(regs);
+		return regs: uintptr;
+	case 282 => // epoll_pwait
+		regs.rax = tb_epoll_pwait(regs);
+		return regs: uintptr;
 	case 32 => // dup
 		regs.rax = tb_dup(regs);
 		return regs: uintptr;
@@ -1409,12 +1479,6 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		return regs: uintptr;
 	case 214 => // fdatasync
 		regs.rax = tb_fdatasync(regs);
-		return regs: uintptr;
-	case 20 =>
-		regs.rax = tb_writev(regs);
-		return regs: uintptr;
-	case 21 =>
-		regs.rax = tb_access(regs);
 		return regs: uintptr;
 	case 4, 6 => // stat, lstat (links are followed either way)
 		regs.rax = tb_stat_path(regs.rdi: uintptr, regs.rsi: uintptr);
