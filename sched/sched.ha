@@ -20,11 +20,12 @@ def MAXFUTEX: size = 64;
 export type futex_entry = struct {
 	uaddr: uintptr,
 	val: u32,
+	owner: u64,
 	waiters: [MAXTHREADS]size,
 	nwaiters: size,
 };
 
-let futexes: [MAXFUTEX]futex_entry = [futex_entry { uaddr = 0, val = 0, waiters = [0...], nwaiters = 0 }...];
+let futexes: [MAXFUTEX]futex_entry = [futex_entry { uaddr = 0, val = 0, owner = ~0u64, waiters = [0...], nwaiters = 0 }...];
 
 // Find or allocate a futex entry for uaddr. Returns index or NOID.
 fn futex_find(uaddr: uintptr) size = {
@@ -68,6 +69,14 @@ export fn futex_wait(uaddr: uintptr, val: u32, ms: u64) i64 = {
 	fe.waiters[fe.nwaiters] = id;
 	fe.nwaiters += 1;
 	fe.val = val;
+	threads[id].futex_waiting = uaddr;
+	// Priority inheritance: boost owner if waiter has higher priority.
+	if (fe.owner != ~0u64 && threads[fe.owner].prio < threads[id].prio) {
+		if (threads[fe.owner].base_prio == threads[fe.owner].prio) {
+			threads[fe.owner].base_prio = threads[fe.owner].prio;
+		};
+		threads[fe.owner].prio = threads[id].prio;
+	};
 	sleep_start(ms);
 	return 0;
 };
@@ -81,17 +90,32 @@ export fn futex_wake(uaddr: uintptr, n: u32) i64 = {
 	const fe = &futexes[fi];
 	let woken: size = 0;
 	let i = 0z;
+	let first_woken: size = ~0z;
 	for (i < fe.nwaiters && woken < (n: size)) {
 		const wid = fe.waiters[i];
 		finish_wait(wid, 0);
+		// Restore inherited priority of woken thread.
+		if (threads[wid].base_prio != threads[wid].prio) {
+			threads[wid].prio = threads[wid].base_prio;
+			threads[wid].base_prio = threads[wid].prio;
+		};
+		threads[wid].futex_waiting = ~0u64;
 		// Remove from list (swap with last)
 		fe.waiters[i] = fe.waiters[fe.nwaiters - 1];
 		fe.nwaiters -= 1;
 		woken += 1;
+		if (first_woken == ~0z) {
+			first_woken = wid;
+		};
+	};
+	// The first woken thread becomes the new owner.
+	if (first_woken != ~0z) {
+		fe.owner = first_woken: u64;
 	};
 	if (fe.nwaiters == 0) {
 		fe.uaddr = 0;
 		fe.val = 0;
+		fe.owner = ~0u64;
 	};
 	return (woken: i64);
 };
@@ -169,6 +193,10 @@ export type thread = struct {
 	// Scheduler priority (0 = idle, higher = more important).
 	// pick_next() selects the highest-priority runnable thread.
 	prio: u8,
+	// Original priority before futex priority-inheritance boost.
+	base_prio: u8,
+	// Futex address this thread is blocked on (~0u64 if none).
+	futex_waiting: u64,
 };
 
 // FPU/SSE state must survive switches; fxsave faults on unaligned buffers, so
@@ -212,6 +240,8 @@ export let threads: [MAXTHREADS]thread = [thread {
 	tuxbun_saved_rsp = 0,
 	tuxbun_saved_rflags = 0,
 	prio = 128,
+	base_prio = 128,
+	futex_waiting = ~0u64,
 }...];
 
 export let nthreads: size = 0;
@@ -283,6 +313,8 @@ export fn start() void = {
 		tuxbun_saved_rsp = 0,
 		tuxbun_saved_rflags = 0,
 		prio = 128,
+		base_prio = 128,
+		futex_waiting = ~0u64,
 	};
 	nthreads = 1;
 	current = 0;
@@ -747,6 +779,8 @@ export fn enter(id: size, stack: uintptr, fp: uintptr, space: uintptr) void = {
 		tuxbun_saved_rsp = 0,
 		tuxbun_saved_rflags = 0,
 		prio = 128,
+		base_prio = 128,
+		futex_waiting = ~0u64,
 	};
 	threads[id].kcell[0] = threads[id].kernel;
 	if (w < MAXSES) {
