@@ -424,6 +424,48 @@ fn tb_kill(regs: *architecture::registers) u64 = {
 	return errno(-38);
 };
 
+// TuxBun process priority: setpriority/getpriority/nice.
+// prio is stored as 0..255 (higher = more important), default 128.
+// Linux nice range -20..19 maps to 48..208 (prio = 128 + nice*4).
+fn tb_setpriority(regs: *architecture::registers) u64 = {
+	const which = regs.rdi: int;
+	const who = regs.rsi: int;
+	const prio = regs.rdx: int;
+	if (which < 0 || which > 2) {
+		return errno(-22);
+	};
+	if (who < 0 || who >= (sched::nthreads: int)) {
+		return errno(-3);
+	};
+	let nprio: u8 = if (prio < -20) 48 else if (prio > 19) 208 else (128 + prio * 4): u8;
+	sched::threads[who: size].prio = nprio;
+	return 0;
+};
+
+fn tb_getpriority(regs: *architecture::registers) u64 = {
+	const which = regs.rdi: int;
+	const who = regs.rsi: int;
+	if (which < 0 || which > 2) {
+		return errno(-22);
+	};
+	if (who < 0 || who >= (sched::nthreads: int)) {
+		return errno(-3);
+	};
+	const nprio = sched::threads[who: size].prio;
+	let nice: i64 = ((nprio: i64) - 128) / 4;
+	if (nice < -20) { nice = -20; } else if (nice > 19) { nice = 19; };
+	return (nice: u64);
+};
+
+fn tb_nice(regs: *architecture::registers) u64 = {
+	const inc = regs.rdi: int;
+	const id = sched::tuxbun_id();
+	let nprio: i64 = (sched::threads[id].prio: i64) + inc * 4;
+	if (nprio < 48) { nprio = 48; } else if (nprio > 208) { nprio = 208; };
+	sched::threads[id].prio = (nprio: u8);
+	return 0;
+};
+
 fn tb_tgkill(regs: *architecture::registers) u64 = {
 	const tgid = regs.rdi: int;
 	const tid = regs.rsi: int;
@@ -1665,6 +1707,15 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		return regs: uintptr;
 	case 62 => // kill
 		regs.rax = tb_kill(regs);
+		return regs: uintptr;
+	case 136 => // setpriority
+		regs.rax = tb_setpriority(regs);
+		return regs: uintptr;
+	case 137 => // getpriority
+		regs.rax = tb_getpriority(regs);
+		return regs: uintptr;
+	case 34 => // nice
+		regs.rax = tb_nice(regs);
 		return regs: uintptr;
 	case 127 => // rt_sigpending
 		regs.rax = tb_rt_sigpending(regs);

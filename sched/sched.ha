@@ -166,6 +166,9 @@ export type thread = struct {
 	tuxbun_saved_rip: u64,
 	tuxbun_saved_rsp: u64,
 	tuxbun_saved_rflags: u64,
+	// Scheduler priority (0 = idle, higher = more important).
+	// pick_next() selects the highest-priority runnable thread.
+	prio: u8,
 };
 
 // FPU/SSE state must survive switches; fxsave faults on unaligned buffers, so
@@ -193,7 +196,7 @@ fn thread_fpu(i: size) uintptr = {
 	return (raw + (FPU_ALIGN - 1)) & ~(FPU_ALIGN - 1);
 };
 
-let threads: [MAXTHREADS]thread = [thread {
+export let threads: [MAXTHREADS]thread = [thread {
 	id = 0, stack = 0, kernel = 0, frame = 0,
 	space = 0, heap = 0, heap_end = 0, fpu = 0, ses = 0,
 	cmd = [0...], cmdlen = 0, alive = false, cleaned = false,
@@ -208,9 +211,10 @@ let threads: [MAXTHREADS]thread = [thread {
 	tuxbun_saved_rip = 0,
 	tuxbun_saved_rsp = 0,
 	tuxbun_saved_rflags = 0,
+	prio = 128,
 }...];
 
-let nthreads: size = 0;
+export let nthreads: size = 0;
 let current: size = 0;
 
 export let reap_hook: nullable *fn(id: size) void = null;
@@ -278,6 +282,7 @@ export fn start() void = {
 		tuxbun_saved_rip = 0,
 		tuxbun_saved_rsp = 0,
 		tuxbun_saved_rflags = 0,
+		prio = 128,
 	};
 	nthreads = 1;
 	current = 0;
@@ -741,6 +746,7 @@ export fn enter(id: size, stack: uintptr, fp: uintptr, space: uintptr) void = {
 		tuxbun_saved_rip = 0,
 		tuxbun_saved_rsp = 0,
 		tuxbun_saved_rflags = 0,
+		prio = 128,
 	};
 	threads[id].kcell[0] = threads[id].kernel;
 	if (w < MAXSES) {
@@ -1252,12 +1258,41 @@ fn pick_next() uintptr = {
 	if (fpuready[current]) {
 		architecture::fpu_save(threads[current].fpu);
 	};
-	let next = current;
-	for (let i = 1z; i <= nthreads; i += 1) {
-		const j = (current + i) % nthreads;
-		if (threads[j].alive && !waiting[j] && !sleeping[j]) {
-			next = j;
-			break;
+	// Find the highest priority among runnable threads.
+	let best_prio: u8 = 0;
+	let best_count: size = 0;
+	for (let i = 0z; i < nthreads; i += 1) {
+		if (!threads[i].alive || waiting[i] || sleeping[i]) {
+			continue;
+		};
+		if (threads[i].prio > best_prio) {
+			best_prio = threads[i].prio;
+			best_count = 1;
+		} else if (threads[i].prio == best_prio) {
+			best_count += 1;
+		};
+	};
+	let next: size = current;
+	if (best_count > 0) {
+		// Round-robin among threads at best_prio, starting after current.
+		let found: bool = false;
+		for (let i = 1z; i <= nthreads && !found; i += 1) {
+			const j = (current + i) % nthreads;
+			if (threads[j].alive && !waiting[j] && !sleeping[j]
+				&& threads[j].prio == best_prio) {
+				next = j;
+				found = true;
+			};
+		};
+		if (!found) {
+			// No thread at best_prio after current; take the first one.
+			for (let j = 0z; j < nthreads; j += 1) {
+				if (threads[j].alive && !waiting[j] && !sleeping[j]
+					&& threads[j].prio == best_prio) {
+					next = j;
+					break;
+				};
+			};
 		};
 	};
 	current = next;
