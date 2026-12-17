@@ -45,7 +45,7 @@ _start:
 	jne fail3
 
 	# clock_gettime(CLOCK_REALTIME=0): nsec must be in range.
-	mov $228, %rax
+	mov $229, %rax
 	xor %rdi, %rdi
 	lea tsbuf(%rip), %rsi
 	syscall
@@ -76,6 +76,59 @@ _start:
 	syscall
 	test %rax, %rax
 	jz fail6
+
+	# pipe(pipefd) must return 0 (not -ENOSYS).
+	mov $22, %rax
+	lea pipefd(%rip), %rdi
+	syscall
+	cmp $-38, %rax
+	je fail9x
+	cmp $0, %rax
+	jne fail9k
+
+	# write(pipefd[1], "AB", 2) must return 2.
+	mov $1, %rax
+	mov pipefd+4(%rip), %edi
+	lea pmsg(%rip), %rsi
+	mov $2, %rdx
+	syscall
+	cmp $2, %rax
+	jne fail9w
+
+	# poll(pipefd[0], POLLIN, 0) must return 1 (data available).
+	mov pipefd(%rip), %eax
+	mov %eax, ppollfd(%rip)
+	movw $1, ppollfd+4(%rip)
+	mov $7, %rax
+	lea ppollfd(%rip), %rdi
+	mov $1, %rsi
+	mov $0, %rdx
+	syscall
+	cmp $1, %rax
+	jne fail9n
+
+	# read(pipefd[0], pbuf, 2) must return 2 and read "AB".
+	mov $0, %rax
+	mov pipefd(%rip), %edi
+	lea pbuf(%rip), %rsi
+	mov $2, %rdx
+	syscall
+	cmp $2, %rax
+	jne fail9r
+	cmpw $0x4241, pbuf(%rip)   # "AB" little-endian
+	jne fail9r
+
+	# close(pipefd[0]) and close(pipefd[1]) must return 0.
+	mov $3, %rax
+	mov pipefd(%rip), %edi
+	syscall
+	test %rax, %rax
+	jnz fail9k
+	mov $3, %rax
+	mov pipefd+4(%rip), %edi
+	syscall
+	test %rax, %rax
+	jnz fail9k
 
 	# stat("/tuxhello", buf): mode type bits S_IFREG, nonzero size.
 	mov $4, %rax
@@ -329,6 +382,21 @@ fail9i:
 	jmp failout
 fail9j:
 	lea failmsg9j(%rip), %rsi
+fail9k:
+	lea failmsg9k(%rip), %rsi
+	jmp failout
+fail9n:
+	lea failmsg9n(%rip), %rsi
+	jmp failout
+fail9r:
+	lea failmsg9r(%rip), %rsi
+	jmp failout
+fail9w:
+	lea failmsg9w(%rip), %rsi
+	jmp failout
+fail9x:
+	lea failmsg9x(%rip), %rsi
+	jmp failout
 failout:
 	mov $1, %rax
 	mov $1, %rdi
@@ -356,6 +424,18 @@ failmsg6:
 	.ascii "FAIL6_PI\n"
 failmsg7:
 	.ascii "FAIL7_ST\n"
+failmsg9k:
+	.ascii "FAIL9K_PI\n"
+failmsg9w:
+	.ascii "FAIL9W_WR\n"
+failmsg9n:
+	.ascii "FAIL9N_PO\n"
+failmsg9r:
+	.ascii "FAIL9R_RD\n"
+failmsg9x:
+	.ascii "FAIL9X_NS\n"
+pmsg:
+	.ascii "AB"
 failmsg8:
 	.ascii "FAIL8_FD\n"
 failmsg9:
@@ -407,3 +487,9 @@ iocbuf:
 	.skip 4
 statfsbuf:
 	.skip 96
+pipefd:
+	.zero 8
+ppollfd:
+	.zero 8
+pbuf:
+	.zero 2

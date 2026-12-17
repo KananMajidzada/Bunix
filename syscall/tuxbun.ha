@@ -79,7 +79,13 @@ fn linux_socktype(ty: i32) u8 = {
 };
 
 fn tb_write(regs: *architecture::registers) u64 = {
-	const id = sched::current_id();
+	const id = sched::tuxbun_id();
+	const pipeid = sched::fd_pipeid(id, regs.rdi: size);
+	if (pipeid >= 0) {
+		const buf = asbuf(regs.rsi: uintptr, regs.rdx: size);
+		const n = sched::pipe_write(id, regs.rdi: size, buf);
+		return if (n < 0) errno(-32) else n: u64;
+	};
 	if (regs.rdi >= 3) {
 		const sockid = sched::fd_sockid(id, regs.rdi: size);
 		if (sockid >= 0) {
@@ -123,8 +129,14 @@ fn tb_writev(regs: *architecture::registers) u64 = {
 };
 
 fn tb_read(regs: *architecture::registers) u64 = {
-	const id = sched::current_id();
+	const id = sched::tuxbun_id();
 	if (regs.rdi >= 3) {
+		const pipeid = sched::fd_pipeid(id, regs.rdi: size);
+		if (pipeid >= 0) {
+			const buf = asbuf(regs.rsi: uintptr, regs.rdx: size);
+			const n = sched::pipe_read(id, regs.rdi: size, buf);
+			return if (n < 0) errno(-32) else n: u64;
+		};
 		const sockid = sched::fd_sockid(id, regs.rdi: size);
 		if (sockid >= 0) {
 			const buf = asbuf(regs.rsi: uintptr, regs.rdx: size);
@@ -141,6 +153,12 @@ fn tb_read(regs: *architecture::registers) u64 = {
 		const n = fs::read_at(*(&node: *str), sched::fd_off(id, regs.rdi: size), buf);
 		sched::fd_set_off(id, regs.rdi: size, sched::fd_off(id, regs.rdi: size) + (n: u64));
 		return if (n == 0z) errno(-9) else n: u64;
+	};
+	const pipeid = sched::fd_pipeid(id, regs.rdi: size);
+	if (pipeid >= 0) {
+		const buf = asbuf(regs.rsi: uintptr, regs.rdx: size);
+		const n = sched::pipe_read(id, regs.rdi: size, buf);
+		return if (n < 0) errno(-32) else n: u64;
 	};
 	// Console stdin (fd 0): read one character at a time.
 	if (regs.rdi != 0) {
@@ -213,7 +231,7 @@ fn tb_arch_prctl(regs: *architecture::registers) u64 = {
 };
 
 fn tb_ioctl(regs: *architecture::registers) u64 = {
-	const id = sched::current_id();
+	const id = sched::tuxbun_id();
 	if (regs.rdi > 2) {
 		const node = sched::fd_node(id, regs.rdi: size);
 		if (node == ~0z) {
@@ -258,7 +276,7 @@ fn tb_gettimeofday(regs: *architecture::registers) u64 = {
 
 fn tb_getrandom(regs: *architecture::registers) u64 = {
 	let x = net::now_ms() ^ 0x9E3779B97F4A7C15u64
-		^ ((sched::current_id(): u64) << 32);
+		^ ((sched::tuxbun_id(): u64) << 32);
 	for (let i = 0u64; i < regs.rsi; i += 1) {
 		let b = ((x >> ((i % 8) * 8)): u8) ^ ((i * 37 + 3): u8);
 		if (i % 8 == 7) {
@@ -295,9 +313,68 @@ fn tb_access(regs: *architecture::registers) u64 = {
 	return if (fs::stat(*(&p: *str), &st)) 0 else errno(-2);
 };
 
+fn tb_pipe(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const fd = sched::fd_pipe_create(id, 0);
+	if (fd == ~0z) {
+		return errno(-23); // EMFILE
+	};
+	const pipefd = regs.rdi: uintptr;
+	*((pipefd): *i32) = (fd: i32);
+	*((pipefd + 4): *i32) = ((fd + 1): i32);
+	return 0;
+};
+
+fn tb_poll(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const fds = regs.rdi: uintptr;
+	const nfds = regs.rsi: size;
+
+	if (nfds == 0) {
+		return 0;
+	};
+
+	let ready_count: i64 = 0;
+	for (let i = 0z; i < nfds; i += 1) {
+		const pfd = fds + (i * 8: uintptr);
+		const fd = *((pfd): *i32);
+		let events = *((pfd + 4): *i16);
+		let revents: i16 = 0;
+
+		if (fd < 0 || fd >= 16) {
+			revents = 0x20; // POLLNVAL
+		} else {
+			const pipeid = sched::fd_pipeid(id, fd: size);
+			if (pipeid >= 0) {
+				const p = &sched::pipes[pipeid: size];
+				if ((events & 1) != 0) { // POLLIN
+					if (p.rpos != p.wpos) {
+						revents |= 1;
+					};
+				};
+				if ((events & 4) != 0) { // POLLOUT
+					let sp = (4096 + p.wpos - p.rpos) % 4096;
+					if (sp > 0 || p.readers == 0) {
+						revents |= 4;
+					};
+				};
+				if (p.readers == 0) {
+					revents |= 0x10; // POLLHUP
+				};
+			};
+		};
+
+		*((pfd + 6): *i16) = revents;
+		if (revents != 0) {
+			ready_count += 1;
+		};
+	};
+	return (ready_count: u64);
+};
+
 fn tb_close(regs: *architecture::registers) u64 = {
 	if (regs.rdi >= 3) {
-		const id = sched::current_id();
+		const id = sched::tuxbun_id();
 		const sockid = sched::fd_sockid(id, regs.rdi: size);
 		if (sockid >= 0) {
 			net::sock_close(sockid);
@@ -309,7 +386,7 @@ fn tb_close(regs: *architecture::registers) u64 = {
 };
 
 fn tb_lseek(regs: *architecture::registers) u64 = {
-	const id = sched::current_id();
+	const id = sched::tuxbun_id();
 	const fd = regs.rdi: size;
 	const off = regs.rsi: i64;
 	const whence = regs.rdx: u32;
@@ -381,7 +458,8 @@ fn tb_openat(regs: *architecture::registers) u64 = {
 	if (st.isdir && (flags & 2) != 0) {
 		return errno(-21); // EISDIR
 	};
-	const fd = sched::fd_alloc(sched::current_id(), id, flags);
+	const tid = sched::tuxbun_id();
+	const fd = sched::fd_alloc(tid, id, flags);
 	if (fd == ~0z) {
 		return errno(-23); // EMFILE
 	};
@@ -389,7 +467,7 @@ fn tb_openat(regs: *architecture::registers) u64 = {
 };
 
 fn tb_dup(regs: *architecture::registers) u64 = {
-	const id = sched::current_id();
+	const id = sched::tuxbun_id();
 	const oldfd = regs.rdi: size;
 	if (oldfd >= 16) {
 		return errno(-9);
@@ -407,7 +485,7 @@ fn tb_dup(regs: *architecture::registers) u64 = {
 };
 
 fn tb_dup2(regs: *architecture::registers) u64 = {
-	const id = sched::current_id();
+	const id = sched::tuxbun_id();
 	const oldfd = regs.rdi: size;
 	const newfd = regs.rsi: size;
 	if (oldfd >= 16 || newfd >= 16) {
@@ -435,7 +513,7 @@ fn tb_dup2(regs: *architecture::registers) u64 = {
 
 fn tb_llseek(regs: *architecture::registers) u64 = {
 	// 64-bit lseek: offset in rdx:rsi (high:low), whence in r10.
-	const id = sched::current_id();
+	const id = sched::tuxbun_id();
 	const fd = regs.rdi: size;
 	const off_hi = regs.rdx: i64;
 	const off_lo = regs.rsi: u64;
@@ -515,7 +593,7 @@ fn tb_fcntl(regs: *architecture::registers) u64 = {
 fn tb_getdents64(regs: *architecture::registers) u64 = {
 	if (regs.rdi >= 3) {
 		// Directory fd: list entries.
-		const id = sched::current_id();
+		const id = sched::tuxbun_id();
 		const node = sched::fd_node(id, regs.rdi: size);
 		if (node == ~0z) {
 			return errno(-9);
@@ -571,7 +649,7 @@ fn tb_socket(regs: *architecture::registers) u64 = {
 	if (domain != 2) { // AF_INET only
 		return errno(-97); // EAFNOSUPPORT
 	};
-	const id = sched::current_id();
+	const id = sched::tuxbun_id();
 	const sid = net::sock_create(ty);
 	if (sid < 0) {
 		return errno(-23); // EMFILE / ENFILE
@@ -586,7 +664,7 @@ fn tb_socket(regs: *architecture::registers) u64 = {
 };
 
 fn tb_bind(regs: *architecture::registers) u64 = {
-	const id = sched::current_id();
+	const id = sched::tuxbun_id();
 	const fd = regs.rdi: size;
 	const sid = sched::fd_sockid(id, fd);
 	if (sid < 0) {
@@ -604,7 +682,7 @@ fn tb_bind(regs: *architecture::registers) u64 = {
 };
 
 fn tb_listen(regs: *architecture::registers) u64 = {
-	const id = sched::current_id();
+	const id = sched::tuxbun_id();
 	const fd = regs.rdi: size;
 	const sid = sched::fd_sockid(id, fd);
 	if (sid < 0) {
@@ -617,7 +695,7 @@ fn tb_listen(regs: *architecture::registers) u64 = {
 };
 
 fn tb_accept(regs: *architecture::registers) u64 = {
-	const id = sched::current_id();
+	const id = sched::tuxbun_id();
 	const fd = regs.rdi: size;
 	const sid = sched::fd_sockid(id, fd);
 	if (sid < 0) {
@@ -645,7 +723,7 @@ fn tb_accept(regs: *architecture::registers) u64 = {
 };
 
 fn tb_connect(regs: *architecture::registers) u64 = {
-	const id = sched::current_id();
+	const id = sched::tuxbun_id();
 	const fd = regs.rdi: size;
 	const sid = sched::fd_sockid(id, fd);
 	if (sid < 0) {
@@ -663,7 +741,7 @@ fn tb_connect(regs: *architecture::registers) u64 = {
 };
 
 fn tb_sendto(regs: *architecture::registers) u64 = {
-	const id = sched::current_id();
+	const id = sched::tuxbun_id();
 	const fd = regs.rdi: size;
 	const sid = sched::fd_sockid(id, fd);
 	if (sid < 0) {
@@ -682,7 +760,7 @@ fn tb_sendto(regs: *architecture::registers) u64 = {
 };
 
 fn tb_recvfrom(regs: *architecture::registers) u64 = {
-	const id = sched::current_id();
+	const id = sched::tuxbun_id();
 	const fd = regs.rdi: size;
 	const sid = sched::fd_sockid(id, fd);
 	if (sid < 0) {
@@ -744,7 +822,7 @@ fn tb_stat_path(pathptr: uintptr, buf: uintptr) u64 = {
 };
 
 fn tb_fstat(regs: *architecture::registers) u64 = {
-	const id = sched::current_id();
+	const id = sched::tuxbun_id();
 	if (regs.rdi >= 3) {
 		const node = sched::fd_node(id, regs.rdi: size);
 		if (node == ~0z) {
@@ -805,6 +883,10 @@ fn tb_statx(regs: *architecture::registers) u64 = {
 };
 
 export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
+	if (regs.rax == 22) {
+		regs.rax = tb_pipe(regs);
+		return regs: uintptr;
+	};
 	switch (regs.rax) {
 	case 0 =>
 		regs.rax = tb_read(regs);
@@ -814,6 +896,9 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		return regs: uintptr;
 	case 3 =>
 		regs.rax = tb_close(regs);
+		return regs: uintptr;
+	case 7 => // poll
+		regs.rax = tb_poll(regs);
 		return regs: uintptr;
 	case 32 => // dup
 		regs.rax = tb_dup(regs);
@@ -898,7 +983,7 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		return sched::tick(regs);
 	};
 	case 39, 186 => // getpid, gettid
-		regs.rax = sched::current_id(): u64;
+		regs.rax = sched::tuxbun_id(): u64;
 		return regs: uintptr;
 	case 41 => // socket
 		regs.rax = tb_socket(regs);
@@ -949,21 +1034,19 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		regs.rax = 0;
 		return regs: uintptr;
 	case 111 =>
-		regs.rax = sched::current_id(): u64;
+		regs.rax = sched::tuxbun_id(): u64;
 		return regs: uintptr;
 	case 158 =>
 		regs.rax = tb_arch_prctl(regs);
 		return regs: uintptr;
 	case 218 => // set_tid_address
-		regs.rax = sched::current_id(): u64;
+		regs.rax = sched::tuxbun_id(): u64;
 		return regs: uintptr;
 	case 228 =>
 		regs.rax = tb_clock(regs);
 		return regs: uintptr;
 	case 229 =>
-		put_u64(regs.rsi: uintptr, 0);
-		put_u64((regs.rsi + 8): uintptr, 1000000);
-		regs.rax = 0;
+		regs.rax = tb_clock(regs);
 		return regs: uintptr;
 	case 273, 334 => // set_robust_list ok; rseq unsupported
 		regs.rax = if (regs.rax == 273) 0 else errno(-38);

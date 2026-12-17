@@ -336,13 +336,9 @@ fn sleepcall(regs: *architecture::registers) uintptr = {
 };
 
 fn handle(regs: *architecture::registers) uintptr = {
-	// Service the network once per tick from here, where the shared
-	// scratch buffers cannot be torn by a nested poll in the timer IRQ.
-	if (architecture::net_due_take()) {
-		net::poll();
-	};
 	// TuxBun processes speak the Linux syscall ABI, not this table.
-	if (sched::is_tuxbun(sched::current_id())) {
+	const id = sched::current_id();
+	if (sched::is_tuxbun(id)) {
 		return tuxbun_handle(regs);
 	};
 	switch (regs.rax) {

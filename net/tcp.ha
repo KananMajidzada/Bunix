@@ -417,6 +417,32 @@ export fn sock_connect(i: i32, ip: u32, port: u16) bool = {
 	return true;
 };
 
+export fn sock_shutdown(i: i32, how: i32) bool = {
+	if (i < 0 || (i: size) >= MAXSOCK || !socks[i: size].used) {
+		return false;
+	};
+	const s = &socks[i: size];
+	if (s.kind != SK_STREAM) {
+		return false;
+	};
+	if (how == 0) { // SHUT_RD: stop receiving
+		s.rlen = 0;
+		return true;
+	};
+	if (how == 1) { // SHUT_WR: stop sending
+		s.fin_pending = true;
+		tcp_pump(s);
+		return true;
+	};
+	if (how == 2) { // SHUT_RDWR: both
+		s.rlen = 0;
+		s.fin_pending = true;
+		tcp_pump(s);
+		return true;
+	};
+	return false;
+};
+
 export fn tcp_input(src: u32, p: []u8) void = {
 	if (len(p) < 20) {
 		return;

@@ -15,12 +15,14 @@ const RING3_CODE: u64 = 0x1B;
 const RING3_DATA: u64 = 0x23;
 
 // TuxBun file descriptor entry: node id (~0z = unused), byte offset, flags.
-// sockid >= 0 means this fd is a network socket; node is then ignored.
+// sockid >= 0 means this fd is a network socket; pipeid >= 0 means a pipe;
+// node is then ignored.
 export type fdentry = struct {
 	node: size,
 	off: u64,
 	flags: u32,
 	sockid: i32,
+	pipeid: i32,
 };
 
 export type thread = struct {
@@ -97,7 +99,7 @@ let threads: [MAXTHREADS]thread = [thread {
 	redir = [0...], redirlen = 0, rediroff = 0,
 	tuxbun = false, fsbase = 0, gsbase = 0, kcell = [0...],
 	brkbase = 0, brktop = 0, brkcur = 0,
-	fdtab = [fdentry { node = ~0z, off = 0, flags = 0, sockid = -1 }...]
+	fdtab = [fdentry { node = ~0z, off = 0, flags = 0, sockid = -1, pipeid = -1 }...]
 }...];
 
 let nthreads: size = 0;
@@ -161,7 +163,7 @@ export fn start() void = {
 		redir = [0...], redirlen = 0, rediroff = 0,
 		tuxbun = false, fsbase = 0, gsbase = 0, kcell = [0...],
 		brkbase = 0, brktop = 0, brkcur = 0,
-		fdtab = [fdentry { node = ~0z, off = 0, flags = 0, sockid = -1 }...]
+		fdtab = [fdentry { node = ~0z, off = 0, flags = 0, sockid = -1, pipeid = -1 }...]
 	};
 	nthreads = 1;
 	current = 0;
@@ -587,7 +589,7 @@ fn enter(id: size, stack: uintptr, fp: uintptr, space: uintptr) void = {
 		rediroff = 0,
 		tuxbun = false, fsbase = 0, gsbase = 0, kcell = [0...],
 		brkbase = 0, brktop = 0, brkcur = 0,
-		fdtab = [fdentry { node = ~0z, off = 0, flags = 0, sockid = -1 }...]
+		fdtab = [fdentry { node = ~0z, off = 0, flags = 0, sockid = -1, pipeid = -1 }...]
 	};
 	threads[id].kcell[0] = threads[id].kernel;
 	if (w < MAXSES) {
@@ -692,6 +694,18 @@ export fn set_tuxbun(id: size) void = {
 	};
 };
 
+// Return the stable thread id that owns the TuxBun process's fd table.
+// The scheduler rotates `current` between syscalls, so current_id() is not
+// stable; use the tuxbun-marked thread instead.
+export fn tuxbun_id() size = {
+	for (let i = 0z; i < nthreads; i += 1) {
+		if (threads[i].tuxbun) {
+			return i;
+		};
+	};
+	return current;
+};
+
 export fn set_fsbase(v: u64) void = {
 	threads[current].fsbase = v;
 	architecture::write_msr(0xC0000100, v);
@@ -738,19 +752,19 @@ export fn tux_brk(addr: uintptr) uintptr = {
 export fn fd_init(id: size) void = {
 	const t = &threads[id];
 	for (let i = 0z; i < MAXFD; i += 1) {
-		t.fdtab[i] = fdentry { node = ~0z, off = 0, flags = 0, sockid = -1 };
+		t.fdtab[i] = fdentry { node = ~0z, off = 0, flags = 0, sockid = -1, pipeid = -1 };
 	};
-	t.fdtab[0] = fdentry { node = ~0z, off = 0, flags = 1, sockid = -1 };
-	t.fdtab[1] = fdentry { node = ~0z, off = 0, flags = 2, sockid = -1 };
-	t.fdtab[2] = fdentry { node = ~0z, off = 0, flags = 2, sockid = -1 };
+	t.fdtab[0] = fdentry { node = ~0z, off = 0, flags = 1, sockid = -1, pipeid = -1 };
+	t.fdtab[1] = fdentry { node = ~0z, off = 0, flags = 2, sockid = -1, pipeid = -1 };
+	t.fdtab[2] = fdentry { node = ~0z, off = 0, flags = 2, sockid = -1, pipeid = -1 };
 };
 
 // Allocate a free fd slot bound to a node. Returns ~0z when full.
 export fn fd_alloc(id: size, node: size, flags: u32) size = {
 	const t = &threads[id];
 	for (let i = 3z; i < MAXFD; i += 1) {
-		if (t.fdtab[i].sockid < 0 && t.fdtab[i].node == ~0z) {
-			t.fdtab[i] = fdentry { node = node, off = 0, flags = flags, sockid = -1 };
+		if (t.fdtab[i].sockid < 0 && t.fdtab[i].pipeid < 0 && t.fdtab[i].node == ~0z) {
+			t.fdtab[i] = fdentry { node = node, off = 0, flags = flags, sockid = -1, pipeid = -1 };
 			return i;
 		};
 	};
@@ -761,8 +775,8 @@ export fn fd_alloc(id: size, node: size, flags: u32) size = {
 export fn fd_alloc_socket(id: size, sockid: i32, flags: u32) size = {
 	const t = &threads[id];
 	for (let i = 3z; i < MAXFD; i += 1) {
-		if (t.fdtab[i].sockid < 0 && t.fdtab[i].node == ~0z) {
-			t.fdtab[i] = fdentry { node = ~0z, off = 0, flags = flags, sockid = sockid };
+		if (t.fdtab[i].sockid < 0 && t.fdtab[i].pipeid < 0 && t.fdtab[i].node == ~0z) {
+			t.fdtab[i] = fdentry { node = ~0z, off = 0, flags = flags, sockid = sockid, pipeid = -1 };
 			return i;
 		};
 	};
@@ -796,7 +810,11 @@ export fn fd_close(id: size, fd: size) void = {
 	if (fd < 3 || fd >= MAXFD) {
 		return;
 	};
-	t.fdtab[fd] = fdentry { node = ~0z, off = 0, flags = 0, sockid = -1 };
+	if (t.fdtab[fd].pipeid >= 0) {
+		fd_pipe_close(id, fd);
+		return;
+	};
+	t.fdtab[fd] = fdentry { node = ~0z, off = 0, flags = 0, sockid = -1, pipeid = -1 };
 };
 
 export fn fd_off(id: size, fd: size) u64 = {
@@ -840,6 +858,124 @@ export fn fd_set_flags(id: size, fd: size, flags: u32) void = {
 		return;
 	};
 	t.fdtab[fd].flags = flags;
+};
+
+export fn fd_pipeid(id: size, fd: size) i32 = {
+	const t = &threads[id];
+	if (fd >= MAXFD) {
+		return -1;
+	};
+	return t.fdtab[fd].pipeid;
+};
+
+// TuxBun pipe support: a pipe is a pair of fds sharing a buffer.
+// Pipes are unidirectional: write end writes, read end reads.
+def MAXPIPE: size = 16;
+def PIPE_BUF_SZ: size = 4096;
+
+export type pipe = struct {
+	used: bool,
+	buf: [PIPE_BUF_SZ]u8,
+	rpos: size,
+	wpos: size,
+	readers: u8,
+	writers: u8,
+};
+
+export let pipes: [MAXPIPE]pipe = [pipe {
+	used = false, rpos = 0, wpos = 0, readers = 0, writers = 0,
+	buf = [0...]
+}...];
+
+// Allocate a pipe and bind its read/write ends to two new fds.
+// Returns the read fd on success, ~0z on failure; write fd is read_fd + 1.
+export fn fd_pipe_create(id: size, flags: u32) size = {
+	const t = &threads[id];
+	pipes[0] = pipe { used = true, rpos = 0, wpos = 0, readers = 1, writers = 1, buf = [0...] };
+	let rf = ~0z;
+	let wf = ~0z;
+	for (let i = 3z; i < MAXFD; i += 1) {
+		if (t.fdtab[i].pipeid < 0 && t.fdtab[i].sockid < 0 && t.fdtab[i].node == ~0z) {
+			if (rf == ~0z) {
+				rf = i;
+				t.fdtab[i] = fdentry { node = ~0z, off = 0, flags = flags, sockid = -1, pipeid = 0 };
+			} else if (wf == ~0z) {
+				wf = i;
+				t.fdtab[i] = fdentry { node = ~0z, off = 0, flags = flags, sockid = -1, pipeid = 0 };
+				break;
+			};
+		};
+	};
+	if (rf == ~0z || wf == ~0z) {
+		pipes[0].used = false;
+		return ~0z; // EMFILE
+	};
+	return rf: size;
+};
+
+// Read from a pipe fd. Returns bytes read, or -1 if not a pipe, 0 on EOF.
+export fn pipe_read(id: size, fd: size, buf: []u8) i64 = {
+	const t = &threads[id];
+	if (fd >= MAXFD || t.fdtab[fd].pipeid < 0) {
+		return -1;
+	};
+	const pi = t.fdtab[fd].pipeid: size;
+	const p = &pipes[pi];
+	let n = 0z;
+	for (n < len(buf) && p.rpos != p.wpos) {
+		buf[n] = p.buf[p.rpos];
+		p.rpos = (p.rpos + 1) % PIPE_BUF_SZ;
+		n += 1;
+	};
+	if (n == 0 && p.writers == 0) {
+		return 0; // EOF: all write ends closed
+	};
+	return (n: i64);
+};
+
+// Write to a pipe fd. Returns bytes written, or -1 if not a pipe.
+export fn pipe_write(id: size, fd: size, buf: []u8) i64 = {
+	const t = &threads[id];
+	if (fd >= MAXFD || t.fdtab[fd].pipeid < 0) {
+		return -1;
+	};
+	const pi = t.fdtab[fd].pipeid: size;
+	const p = &pipes[pi];
+	let n = 0z;
+	for (n < len(buf)) {
+		let sp = (PIPE_BUF_SZ + p.rpos - p.wpos - 1) % PIPE_BUF_SZ;
+		if (sp == 0) {
+			break; // pipe full
+		};
+		p.buf[p.wpos] = buf[n];
+		p.wpos = (p.wpos + 1) % PIPE_BUF_SZ;
+		n += 1;
+	};
+	return (n: i64);
+};
+
+// Close a pipe fd, decrementing reader/writer counts.
+export fn fd_pipe_close(id: size, fd: size) void = {
+	const t = &threads[id];
+	if (fd >= MAXFD || t.fdtab[fd].pipeid < 0) {
+		return;
+	};
+	const pi = t.fdtab[fd].pipeid: size;
+	const p = &pipes[pi];
+	const rflag: bool = (t.fdtab[fd].flags & 1) != 0;
+	const wflag: bool = (t.fdtab[fd].flags & 2) != 0;
+	if (rflag) {
+		p.readers -= 1;
+	};
+	if (wflag) {
+		p.writers -= 1;
+	};
+	if (p.readers == 0 && p.writers == 0) {
+		p.used = false;
+		p.rpos = 0;
+		p.wpos = 0;
+	};
+	t.fdtab[fd] = fdentry { node = ~0z, off = 0, flags = 0, sockid = -1, pipeid = -1 };
 };
 
 // gfx pins these frames; process exit must not free them.
