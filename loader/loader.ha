@@ -327,12 +327,24 @@ fn run_elf(path: []u8, payload: []u8) size = {
 	let lo = ~0u64;
 	let hi = 0u64;
 	let interp = false;
+	let interp_path: [256]u8 = [0...];
+	let interp_len: size = 0;
 	let phdr_va = 0u64;
 	for (let i = 0u16; i < phnum; i += 1) {
 		const ph = bytes + (phoff + (i: u64) * phent: u64): uintptr;
 		const ptype = *((ph): *u32);
 		if (ptype == 3) {
+			// PT_INTERP: dynamic linker path
 			interp = true;
+			const poff = *((ph + 8: uintptr): *u64);
+			const filesz = *((ph + 32: uintptr): *u64);
+			if (poff + filesz <= st.length && filesz < 255) {
+				for (let j = 0z; j < filesz: size; j += 1) {
+					interp_path[j] = *((bytes + (poff + j: u64): uintptr): *u8);
+				};
+				interp_len = filesz: size;
+				interp_path[interp_len] = 0;
+			};
 			continue;
 		};
 		if (ptype == 6) {
@@ -408,11 +420,13 @@ fn run_elf(path: []u8, payload: []u8) size = {
 		};
 	};
 	// No .entry section: a Linux binary. Dynamic ones need an interp
-	// loader (a later TuxBun milestone); static ones run now.
+	// loader; static ones run now.
 	const tuxbun = !has_entry_section(bytes, st.length);
 	if (tuxbun && interp) {
 		mem::release(bytes);
-		return sched::NOID;
+		// Load the dynamic linker (interpreter) instead
+		const interp_str = interp_path[..interp_len];
+		return run_elf(interp_str, path);
 	};
 	mem::release(bytes);
 	if (tuxbun) {
