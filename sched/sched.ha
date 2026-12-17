@@ -46,8 +46,10 @@ fn futex_find(uaddr: uintptr) size = {
 };
 
 // Block the current thread on futex address uaddr, expecting value val.
-// Returns 0 when woken, or -EAGAIN if *uaddr != val.
-export fn futex_wait(uaddr: uintptr, val: u32) i64 = {
+// ms is the timeout in milliseconds (0 = block forever).
+// Returns 0 when blocked (caller should call tick), -EAGAIN if *uaddr != val,
+// -ENOMEM if no futex slot available.
+export fn futex_wait(uaddr: uintptr, val: u32, ms: u64) i64 = {
 	const id = current;
 	// Check current value
 	const cur = *((uaddr): *u32);
@@ -66,8 +68,7 @@ export fn futex_wait(uaddr: uintptr, val: u32) i64 = {
 	fe.waiters[fe.nwaiters] = id;
 	fe.nwaiters += 1;
 	fe.val = val;
-	// Block forever
-	sleep_start(0);
+	sleep_start(ms);
 	return 0;
 };
 
@@ -161,6 +162,10 @@ export type thread = struct {
 	// TuxBun: signal handling (Linux rt_sigaction/rt_sigprocmask)
 	tuxbun_sighand: [32]uintptr,
 	tuxbun_sigblock: u64,
+	// TuxBun: saved user context for signal delivery (rt_sigreturn)
+	tuxbun_saved_rip: u64,
+	tuxbun_saved_rsp: u64,
+	tuxbun_saved_rflags: u64,
 };
 
 // FPU/SSE state must survive switches; fxsave faults on unaligned buffers, so
@@ -200,6 +205,9 @@ let threads: [MAXTHREADS]thread = [thread {
 	tuxbun_argbuf = 0,
 	tuxbun_sighand = [0...],
 	tuxbun_sigblock = 0,
+	tuxbun_saved_rip = 0,
+	tuxbun_saved_rsp = 0,
+	tuxbun_saved_rflags = 0,
 }...];
 
 let nthreads: size = 0;
@@ -267,6 +275,9 @@ export fn start() void = {
 		tuxbun_argbuf = 0,
 		tuxbun_sighand = [0...],
 		tuxbun_sigblock = 0,
+		tuxbun_saved_rip = 0,
+		tuxbun_saved_rsp = 0,
+		tuxbun_saved_rflags = 0,
 	};
 	nthreads = 1;
 	current = 0;
@@ -727,6 +738,9 @@ export fn enter(id: size, stack: uintptr, fp: uintptr, space: uintptr) void = {
 		tuxbun_argbuf = 0,
 		tuxbun_sighand = [0...],
 		tuxbun_sigblock = 0,
+		tuxbun_saved_rip = 0,
+		tuxbun_saved_rsp = 0,
+		tuxbun_saved_rflags = 0,
 	};
 	threads[id].kcell[0] = threads[id].kernel;
 	if (w < MAXSES) {
@@ -1175,7 +1189,7 @@ fn wake_expired() void = {
 			finish_wait(i, ~0u64);
 		};
 		if (sleeping[i] && waituntil[i] != 0 && now >= waituntil[i]) {
-			finish_wait(i, 0);
+			finish_wait(i, (-110: i64): u64); // ETIMEDOUT
 		};
 		if (alarmat[i] != 0 && now >= alarmat[i]) {
 			alarmat[i] = 0;

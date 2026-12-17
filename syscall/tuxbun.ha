@@ -290,8 +290,59 @@ fn tb_rt_sigreturn(regs: *architecture::registers) u64 = {
 	case null => return errno(-3);
 	case let p: *sched::thread => yield p;
 	};
+	regs.rip = t.tuxbun_saved_rip;
+	regs.rsp = t.tuxbun_saved_rsp;
+	regs.rflags = t.tuxbun_saved_rflags;
 	t.tuxbun_sigblock = 0;
 	return 0;
+};
+
+// Deliver one pending unblocked signal to its handler, if any.
+// Saves user context, redirects rip to handler, sets rdi=signum.
+// Returns regs for chaining before return to userspace.
+fn tb_signal_deliver(regs: *architecture::registers) uintptr = {
+	const id = sched::tuxbun_id();
+	const t = match (sched::get_thread(id)) {
+	case null => return regs: uintptr;
+	case let p: *sched::thread => yield p;
+	};
+	const pending = t.sigpend & ~t.tuxbun_sigblock;
+	if (pending == 0) {
+		return regs: uintptr;
+	};
+	// Find lowest-numbered signal with a handler installed
+	let sig: u64 = 0;
+	let p: u64 = pending;
+	let handler: uintptr = 0;
+	for (sig < 32) {
+		if ((p & 1u64) != 0) {
+			handler = t.tuxbun_sighand[sig: size];
+			if (handler != 0) {
+				break;
+			};
+		};
+		p >>= 1;
+		sig += 1;
+	};
+	if (handler == 0) {
+		return regs: uintptr;
+	};
+	// Save user context for rt_sigreturn
+	t.tuxbun_saved_rip = regs.rip;
+	t.tuxbun_saved_rsp = regs.rsp;
+	t.tuxbun_saved_rflags = regs.rflags;
+	// Clear pending bit for this signal
+	t.sigpend &= ~(1u64 << sig);
+	// Set up a minimal signal frame on the user stack
+	const newrsp: uintptr = (regs.rsp - 128): uintptr;
+	*((newrsp): *u64) = regs.rip; // return slot
+	regs.rip = handler;
+	regs.rsp = newrsp;
+	regs.rflags = 0x202;
+	regs.rdi = sig: u64; // signum
+	regs.rsi = 0; // siginfo
+	regs.rdx = 0; // ucontext
+	return regs: uintptr;
 };
 
 fn tb_rt_sigpending(regs: *architecture::registers) u64 = {
@@ -398,7 +449,7 @@ fn tb_tkill(regs: *architecture::registers) u64 = {
 	return errno(-3);
 };
 
-fn tb_futex(regs: *architecture::registers) u64 = {
+fn tb_futex(regs: *architecture::registers) bool = {
 	const uaddr = regs.rdi: uintptr;
 	const op = regs.rsi: u32;
 	const val = regs.rdx: u32;
@@ -406,16 +457,36 @@ fn tb_futex(regs: *architecture::registers) u64 = {
 	const uaddr2 = regs.r8: uintptr;
 	const val3 = regs.r9: u32;
 	if (op == 0) { // FUTEX_WAIT
-		const r = sched::futex_wait(uaddr, val);
-		return if (r < 0) (r: u64) else 0;
+		const cur = *((uaddr): *u32);
+		if (cur != val) {
+			regs.rax = errno(-11); // EAGAIN
+			return false;
+		};
+		// Parse timeout (timespec: sec at +0, nsec at +8)
+		let ms: u64 = 0;
+		if (timeout != 0) {
+			const sec = *((timeout): *u64);
+			const nsec = *((timeout + 8: uintptr): *u64);
+			ms = sec * 1000 + nsec / 1000000;
+		};
+		const r = sched::futex_wait(uaddr, val, ms);
+		if (r < 0) {
+			regs.rax = (r: u64);
+			return false;
+		};
+		// Blocked: set placeholder rax, caller will call tick()
+		regs.rax = 0;
+		return true;
 	};
 	if (op == 1) { // FUTEX_WAKE
 		const r = sched::futex_wake(uaddr, val);
-		return (r: u64);
+		regs.rax = (r: u64);
+		return false;
 	};
 	// FUTEX_REQUEUE(3), FUTEX_CMP_REQUEUE(4), FUTEX_WAIT_BITSET(9),
 	// FUTEX_WAKE_BITSET(10): not implemented.
-	return errno(-38); // ENOSYS
+	regs.rax = errno(-38); // ENOSYS
+	return false;
 };
 
 fn tb_ioctl(regs: *architecture::registers) u64 = {
@@ -1020,9 +1091,19 @@ fn tb_pread(regs: *architecture::registers) u64 = {
 		if (pipeid >= 0) {
 			return errno(-29); // ESPIPE
 		};
+		const sockid = sched::fd_sockid(id, fd: size);
+		if (sockid >= 0) {
+			return errno(-29); // ESPIPE
+		};
+		const node = sched::fd_node(id, fd);
+		if (node == ~0z) {
+			return errno(-9); // EBADF
+		};
+		const buf = asbuf(regs.rsi: uintptr, count);
+		const n = fs::read_at(*(&node: *str), off, buf);
+		return if (n == 0z) errno(-9) else n: u64;
 	};
-	// Proper pread needs fdtable offset tracking; ENOSYS for now.
-	return errno(-38);
+	return errno(-9); // EBADF
 };
 
 fn tb_pwrite(regs: *architecture::registers) u64 = {
@@ -1036,8 +1117,19 @@ fn tb_pwrite(regs: *architecture::registers) u64 = {
 		if (pipeid >= 0) {
 			return errno(-29); // ESPIPE
 		};
+		const sockid = sched::fd_sockid(id, fd: size);
+		if (sockid >= 0) {
+			return errno(-29); // ESPIPE
+		};
+		const node = sched::fd_node(id, fd);
+		if (node == ~0z) {
+			return errno(-9); // EBADF
+		};
+		const data = asbuf(regs.rsi: uintptr, count);
+		const n = fs::write_at(*(&node: *str), data, off);
+		return if (n == 0z) errno(-9) else n: u64;
 	};
-	return errno(-38);
+	return errno(-9); // EBADF
 };
 
 fn tb_llseek(regs: *architecture::registers) u64 = {
@@ -1745,7 +1837,9 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		regs.rax = if (regs.rax == 273) 0 else errno(-38);
 		return regs: uintptr;
 	case 202 => // futex
-		regs.rax = tb_futex(regs);
+		if (tb_futex(regs)) {
+			return sched::tick(regs);
+		};
 		return regs: uintptr;
 	case 17 => // pread64
 		regs.rax = tb_pread(regs);
