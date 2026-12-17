@@ -421,7 +421,7 @@ fn run_elf(path: []u8, payload: []u8) size = {
 	return finish(space, entry, hi, payload, false, path);
 };
 
-fn run_with(arg: str, fresh: bool) size = {
+export fn run_with(arg: str, fresh: bool) size = {
 	const b = *(&arg: *[]u8);
 
 	// Check filesystem paths before built-ins: pick() matches the last element.

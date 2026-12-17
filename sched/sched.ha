@@ -5,14 +5,24 @@ use paging;
 use gfx;
 
 def MAXTHREADS: size = 16;
-def STACK_PAGES: u64 = 4;
-def FRAME: uintptr = 176;
-def MAXFD: size = 16;
+export def STACK_PAGES: u64 = 4;
+export def FRAME: uintptr = 176;
+export def MAXFD: size = 16;
 
 export def NOID: size = ~0z;
+export def RING3_CODE: u64 = 0x1B;
+export def RING3_DATA: u64 = 0x23;
 
-const RING3_CODE: u64 = 0x1B;
-const RING3_DATA: u64 = 0x23;
+fn slice_of(addr: uintptr, n: size) []u8 = {
+	const h = hdr { data = addr, length = n, capacity = n };
+	return *(&h: *[]u8);
+};
+
+type hdr = struct {
+	data: uintptr,
+	length: size,
+	capacity: size,
+};
 
 // TuxBun file descriptor entry: node id (~0z = unused), byte offset, flags.
 // sockid >= 0 means this fd is a network socket; pipeid >= 0 means a pipe;
@@ -64,6 +74,8 @@ export type thread = struct {
 	// TuxBun file descriptor table: node id, offset, flags (1=read,2=write,4=append).
 	// node == NOCHILD means unused. fds 0/1/2 are pre-opened to the console.
 	fdtab: [MAXFD]fdentry,
+	// TuxBun: argument buffer for execve.
+	tuxbun_argbuf: uintptr,
 };
 
 // FPU/SSE state must survive switches; fxsave faults on unaligned buffers, so
@@ -99,7 +111,8 @@ let threads: [MAXTHREADS]thread = [thread {
 	redir = [0...], redirlen = 0, rediroff = 0,
 	tuxbun = false, fsbase = 0, gsbase = 0, kcell = [0...],
 	brkbase = 0, brktop = 0, brkcur = 0,
-	fdtab = [fdentry { node = ~0z, off = 0, flags = 0, sockid = -1, pipeid = -1 }...]
+	fdtab = [fdentry { node = ~0z, off = 0, flags = 0, sockid = -1, pipeid = -1 }...],
+	tuxbun_argbuf = 0,
 }...];
 
 let nthreads: size = 0;
@@ -163,7 +176,8 @@ export fn start() void = {
 		redir = [0...], redirlen = 0, rediroff = 0,
 		tuxbun = false, fsbase = 0, gsbase = 0, kcell = [0...],
 		brkbase = 0, brktop = 0, brkcur = 0,
-		fdtab = [fdentry { node = ~0z, off = 0, flags = 0, sockid = -1, pipeid = -1 }...]
+		fdtab = [fdentry { node = ~0z, off = 0, flags = 0, sockid = -1, pipeid = -1 }...],
+		tuxbun_argbuf = 0,
 	};
 	nthreads = 1;
 	current = 0;
@@ -482,7 +496,33 @@ export fn retire_with(code: u64) void = {
 	notify_parent(current);
 };
 
-// The exit code of a dead thread, or ~0 while it runs or never existed.
+// Retire a specific thread by id (used for execve where old thread exits).
+export fn retire_id(id: size) void = {
+	if (id >= nthreads || !threads[id].alive) {
+		return;
+	};
+	threads[id].code = 0;
+	const wi = threads[id].ses;
+	threads[id].alive = false;
+	if (wi < MAXSES && ses_fg[wi] == id) {
+		ses_fg[wi] = MAXSES;
+	};
+	cleanup(id);
+	notify_parent(id);
+};
+
+// Per-thread argument buffer for TuxBun execve.
+export fn tuxbun_argbuf(id: size) []u8 = {
+	const t = &threads[id];
+	if (t.tuxbun_argbuf == 0) {
+		const frames = mem::frames_alloc(1);
+		if (frames == 0) {
+			return [0u8...];
+		};
+		t.tuxbun_argbuf = frames;
+	};
+	return slice_of(t.tuxbun_argbuf, 4096);
+};
 export fn status(id: size) u64 = {
 	if (id >= nthreads || threads[id].alive) {
 		return ~0u64;
@@ -526,19 +566,7 @@ export fn peek_focus() u8 = {
 	return inq[t * INQ + inhead[t]];
 };
 
-fn put(fp: uintptr, off: uintptr, v: u64) void = {
-	const p = (fp + off): *u64;
-	*p = v;
-};
-
-fn blank(fp: uintptr) void = {
-	for (let i = 0u64; i < FRAME: u64; i += 1) {
-		const p = (fp + (i: uintptr)): *u8;
-		*p = 0;
-	};
-};
-
-fn free_slot() size = {
+export fn free_slot() size = {
 	for (let i = 1z; i < nthreads; i += 1) {
 		if (!threads[i].alive) {
 			return i;
@@ -552,7 +580,24 @@ fn free_slot() size = {
 	return NOID;
 };
 
-fn enter(id: size, stack: uintptr, fp: uintptr, space: uintptr) void = {
+export fn get_thread(id: size) nullable *thread = {
+	if (id >= nthreads) {
+		return null;
+	};
+	return &threads[id];
+};
+
+export fn blank(fp: uintptr) void = {
+	for (let i = 0z; i < FRAME; i += 1) {
+		*((fp + (i: uintptr)): *u8) = 0;
+	};
+};
+
+export fn put(fp: uintptr, off: uintptr, v: u64) void = {
+	*((fp + off): *u64) = v;
+};
+
+export fn enter(id: size, stack: uintptr, fp: uintptr, space: uintptr) void = {
 	clear_input(id);
 	waiting[id] = false;
 	waitses[id] = 0;
@@ -589,7 +634,8 @@ fn enter(id: size, stack: uintptr, fp: uintptr, space: uintptr) void = {
 		rediroff = 0,
 		tuxbun = false, fsbase = 0, gsbase = 0, kcell = [0...],
 		brkbase = 0, brktop = 0, brkcur = 0,
-		fdtab = [fdentry { node = ~0z, off = 0, flags = 0, sockid = -1, pipeid = -1 }...]
+		fdtab = [fdentry { node = ~0z, off = 0, flags = 0, sockid = -1, pipeid = -1 }...],
+		tuxbun_argbuf = 0,
 	};
 	threads[id].kcell[0] = threads[id].kernel;
 	if (w < MAXSES) {

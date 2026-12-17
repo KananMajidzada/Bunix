@@ -175,3 +175,50 @@ export fn space_free(space: uintptr) void = {
 	mem::release(pdpt);
 	mem::release(pml4);
 };
+
+// Copy an address space for fork(). Allocates new frames for user pages
+// and maps them identically in the new space. Kernel mappings (above
+// WIN0+WINS) are shared. Returns 0 on failure.
+export fn space_copy(src: uintptr) uintptr = {
+	const dst = space_new();
+	if (dst == 0) {
+		return 0;
+	};
+	const src_pdpt = (get(src, 0) & ~0xFFF): uintptr;
+	const dst_pdpt = (get(dst, 0) & ~0xFFF): uintptr;
+	const src_pd = (get(src_pdpt, 0) & ~0xFFF): uintptr;
+	const dst_pd = (get(dst_pdpt, 0) & ~0xFFF): uintptr;
+	// Copy user page table pointers (slots WIN0..WIN0+WINS-1)
+	for (let slot = WIN0; slot < WIN0 + WINS; slot += 1) {
+		const src_pt = (get(src_pd, slot) & ~0xFFF): uintptr;
+		if (src_pt == 0) {
+			continue;
+		};
+		const dst_pt = mem::frames_alloc(1);
+		if (dst_pt == 0) {
+			return 0;
+		};
+		// Copy page table entries, allocating new frames for user pages
+		for (let i = 0u64; i < 512; i += 1) {
+			const e = get(src_pt, i);
+			if ((e & ENTRY_P) != 0 && (e & ENTRY_U) != 0) {
+				if ((e & ENTRY_SH) != 0) {
+					// Shared frames: map same physical frame
+					set(dst_pt, i, e);
+				} else {
+					// Private frame: allocate new frame and copy content
+					const src_frame = (e & ~0xFFF): uintptr;
+					const dst_frame = mem::frames_alloc(1);
+					if (dst_frame == 0) {
+						return 0;
+					};
+					architecture::memcpy(dst_frame, src_frame, 4096);
+					set(dst_pt, i, (dst_frame: u64) | (e & 0xFFF));
+				};
+			};
+		};
+		set(dst_pd, slot, (dst_pt: u64) | ENTRY_P | ENTRY_W | ENTRY_U);
+	};
+	// Kernel mappings are already set up by space_new (identity + mmio)
+	return dst;
+};

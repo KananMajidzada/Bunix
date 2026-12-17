@@ -1,7 +1,10 @@
 use architecture;
 use console;
 use fs;
+use loader;
+use mem;
 use net;
+use paging;
 use sched;
 use sys;
 
@@ -311,6 +314,185 @@ fn tb_access(regs: *architecture::registers) u64 = {
 	const p = cstr(regs.rdi: uintptr);
 	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
 	return if (fs::stat(*(&p: *str), &st)) 0 else errno(-2);
+};
+
+// TuxBun process creation: fork, vfork, clone, execve.
+// These use the native scheduler's process model with copied address spaces.
+
+fn tb_fork(regs: *architecture::registers) u64 = {
+	const parent_id = sched::tuxbun_id();
+	const parent_opt = sched::get_thread(parent_id);
+	const parent: *sched::thread = match (parent_opt) {
+	case null => return errno(-3);
+	case let p: *sched::thread => yield p;
+	};
+	const child_id = sched::free_slot();
+	if (child_id == sched::NOID) {
+		return errno(-11); // EAGAIN
+	};
+	// Copy address space
+	const child_space = paging::space_copy(parent.space);
+	if (child_space == 0) {
+		return errno(-12); // ENOMEM
+	};
+	// Allocate kernel stack
+	const stack = mem::frames_alloc(sched::STACK_PAGES);
+	if (stack == 0) {
+		paging::space_free(child_space);
+		return errno(-12);
+	};
+	// Copy fd table
+	const child_opt = sched::get_thread(child_id);
+	const child: *sched::thread = match (child_opt) {
+	case null => {
+		paging::space_free(child_space);
+		return errno(-3);
+	};
+	case let c: *sched::thread => yield c;
+	};
+	child.fdtab = parent.fdtab;
+	// Copy TuxBun state
+	child.tuxbun = true;
+	child.heap = parent.heap;
+	child.heap_end = parent.heap_end;
+	child.brkbase = parent.brkbase;
+	child.brktop = parent.brktop;
+	child.brkcur = parent.brkcur;
+	child.parent = parent_id: u64;
+	// Set up child's register frame to return 0
+	child.brkcur = parent.brkcur;
+	child.parent = parent_id: u64;
+	// Set up child's register frame to return 0
+	const top = stack + (sched::STACK_PAGES * 4096): uintptr;
+	const fp = top - sched::FRAME;
+	sched::blank(fp);
+	sched::put(fp, 72, 0); // argptr = 0 (return value)
+	sched::put(fp, 80, 0); // arglen
+	sched::put(fp, 136, regs.rip); // rip = return to user after fork
+	sched::put(fp, 144, sched::RING3_CODE);
+	sched::put(fp, 152, 0x202);
+	sched::put(fp, 160, regs.rsp); // rsp
+	sched::put(fp, 168, sched::RING3_DATA);
+	sched::enter(child_id, stack, fp, child_space);
+	// Return child PID to parent
+	return (child_id: u64);
+};
+
+fn tb_vfork(regs: *architecture::registers) u64 = {
+	// vfork: share address space, parent waits for child to exec/exit
+	// For now, treat as fork (conservative)
+	return tb_fork(regs);
+};
+
+fn tb_clone(regs: *architecture::registers) u64 = {
+	// clone flags in regs.rdi, stack in regs.rsi, ptid in regs.rdx, tls in regs.r10, ctid in regs.r8
+	// Simplified: if CLONE_VM (0x100) is set, share address space; else fork
+	const flags = regs.rdi: u32;
+	if ((flags & 0x100) != 0) {
+		// CLONE_VM: share address space (thread-like)
+		return errno(-38); // ENOSYS for now
+	};
+	return tb_fork(regs);
+};
+
+fn tb_execve(regs: *architecture::registers) u64 = {
+	const path_ptr = regs.rdi: uintptr;
+	const argv_ptr = regs.rsi: uintptr;
+	const envp_ptr = regs.rdx: uintptr;
+	const id = sched::tuxbun_id();
+	const t: *sched::thread = match (sched::get_thread(id)) {
+	case null => return errno(-3);
+	case let p: *sched::thread => yield p;
+	};
+	// Read program path from userspace
+	let path_buf: [256]u8 = [0...];
+	let path_len = 0z;
+	for (path_len < 255) {
+		const c = *((path_ptr + path_len): *u8);
+		if (c == 0) {
+			break;
+		};
+		path_buf[path_len] = c;
+		path_len += 1;
+	};
+	path_buf[path_len] = 0;
+	const path = path_buf[..path_len];
+	// Count argc
+	let argc = 0z;
+	for (argc < 64) {
+		const p = *((argv_ptr + (argc * 8): uintptr): *uintptr);
+		if (p == 0) {
+			break;
+		};
+		argc += 1;
+	};
+	// Build argument string for run_with
+	const argbuf = sched::tuxbun_argbuf(id);
+	let pos = 0z;
+	// Copy program name (argv[0])
+	if (argc > 0) {
+		const arg0_ptr = *((argv_ptr): *uintptr);
+		for (let i = 0z; i < 255; i += 1) {
+			const c = *((arg0_ptr + i): *u8);
+			if (c == 0) {
+				break;
+			};
+			if (pos >= 4095) {
+				break;
+			};
+			argbuf[pos] = c;
+			pos += 1;
+		};
+	};
+	// Copy remaining arguments
+	for (let i = 1z; i < argc; i += 1) {
+		if (pos >= 4095) {
+			break;
+		};
+		argbuf[pos] = ' ': u8;
+		pos += 1;
+		const arg_ptr = *((argv_ptr + (i * 8): uintptr): *uintptr);
+		for (let j = 0z; j < 255; j += 1) {
+			const c = *((arg_ptr + j): *u8);
+			if (c == 0) {
+				break;
+			};
+			if (pos >= 4095) {
+				break;
+			};
+			argbuf[pos] = c;
+			pos += 1;
+		};
+	};
+	argbuf[pos] = 0;
+	// Use the native run_with which handles ELF loading
+	const new_id = loader::run_with(*(&argbuf[..pos]: *str), false);
+	if (new_id == sched::NOID) {
+		return errno(-2); // ENOENT
+	};
+	// Transfer TuxBun state to new thread
+	const new_t: *sched::thread = match (sched::get_thread(new_id)) {
+	case null => return errno(-3);
+	case let p: *sched::thread => yield p;
+	};
+	new_t.tuxbun = true;
+	new_t.parent = t.parent;
+	// Close old thread's fds except 0/1/2
+	for (let fd = 3z; fd < sched::MAXFD; fd += 1) {
+		if (t.fdtab[fd].sockid >= 0) {
+			net::sock_close(t.fdtab[fd].sockid);
+			net::sock_free(t.fdtab[fd].sockid);
+		};
+		if (t.fdtab[fd].pipeid >= 0) {
+			sched::fd_pipe_close(id, fd);
+		};
+		// Clear fd entry (fs files don't need explicit close)
+		t.fdtab[fd] = sched::fdentry { node = ~0z, off = 0, flags = 0, sockid = -1, pipeid = -1 };
+	};
+	// Retire old thread
+	sched::retire_id(id);
+	// Never returns - new thread starts
+	return 0;
 };
 
 fn tb_pipe(regs: *architecture::registers) u64 = {
@@ -1009,6 +1191,18 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 	case 60, 231 => // exit, exit_group
 		sched::retire_with(regs.rdi & 0xFF);
 		return sched::tick(regs);
+	case 56 => // clone
+		regs.rax = tb_clone(regs);
+		return regs: uintptr;
+	case 57 => // fork
+		regs.rax = tb_fork(regs);
+		return regs: uintptr;
+	case 58 => // vfork
+		regs.rax = tb_vfork(regs);
+		return regs: uintptr;
+	case 59 => // execve
+		regs.rax = tb_execve(regs);
+		return regs: uintptr;
 	case 63 =>
 		regs.rax = tb_uname(regs);
 		return regs: uintptr;
