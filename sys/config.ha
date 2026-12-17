@@ -19,6 +19,14 @@ let wmbuf: [64]u8 = [0...];
 let wmlen: size = 0;
 let wmset = false;
 
+let shellbuf: [64]u8 = [0...];
+let shelllen: size = 0;
+let shellset = false;
+
+let editbuf: [64]u8 = [0...];
+let editlen: size = 0;
+let editsset = false;
+
 fn eq(a: []u8, b: str) bool = {
 	const w = *(&b: *[]u8);
 	if (len(a) != len(w)) {
@@ -101,6 +109,16 @@ fn apply(key: []u8, val: []u8, override: bool) void = {
 			wmlen = copy_str(wmbuf[..], val);
 			wmset = true;
 		};
+	} else if (eq(key, "shell")) {
+		if ((override || !shellset) && len(val) > 0) {
+			shelllen = copy_str(shellbuf[..], val);
+			shellset = true;
+		};
+	} else if (eq(key, "editor")) {
+		if ((override || !editsset) && len(val) > 0) {
+			editlen = copy_str(editbuf[..], val);
+			editsset = true;
+		};
 	};
 };
 
@@ -142,6 +160,22 @@ export fn config_hostname() []u8 = {
 };
 
 export fn config_wm() []u8 = wmbuf[..wmlen];
+
+export fn config_shell() []u8 = {
+	if (shelllen == 0) {
+		const d = "/bin/sh";
+		return *(&d: *[]u8);
+	};
+	return shellbuf[..shelllen];
+};
+
+export fn config_editor() []u8 = {
+	if (editlen == 0) {
+		const d = "mei";
+		return *(&d: *[]u8);
+	};
+	return editbuf[..editlen];
+};
 
 fn put_str(buf: []u8, at: *size, s: str) void = {
 	const b = *(&s: *[]u8);
@@ -188,6 +222,10 @@ export fn config_text(buf: []u8) size = {
 	put_bytes(buf, &at, config_hostname());
 	put_str(buf, &at, "\nwm=");
 	put_bytes(buf, &at, config_wm());
+	put_str(buf, &at, "\nshell=");
+	put_bytes(buf, &at, config_shell());
+	put_str(buf, &at, "\neditor=");
+	put_bytes(buf, &at, config_editor());
 	put_str(buf, &at, "\n");
 	return at;
 };
