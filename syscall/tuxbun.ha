@@ -930,6 +930,62 @@ fn tb_dup2(regs: *architecture::registers) u64 = {
 	return fd: u64;
 };
 
+fn tb_dup3(regs: *architecture::registers) u64 = {
+	// dup3: like dup2 but with flags (O_CLOEXEC=1). Ignore flags for now.
+	const id = sched::tuxbun_id();
+	const oldfd = regs.rdi: size;
+	const newfd = regs.rsi: size;
+	if (oldfd >= 16 || newfd >= 16) {
+		return errno(-9);
+	};
+	if (oldfd == newfd) {
+		return errno(-22); // EINVAL
+	};
+	const node = sched::fd_node(id, oldfd);
+	if (node == ~0z && oldfd != 0 && oldfd != 1 && oldfd != 2) {
+		return errno(-9);
+	};
+	if (newfd >= 3) {
+		sched::fd_close(id, newfd);
+	};
+	const fd = sched::fd_alloc(id, node, sched::fd_flags(id, oldfd));
+	if (fd == ~0z) {
+		return errno(-23);
+	};
+	return fd: u64;
+};
+
+fn tb_pread(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const fd = regs.rdi: size;
+	const count = regs.rdx: size;
+	const off = regs.r10: u64;
+	// Pipe fds don't support pread
+	if (fd >= 3) {
+		const pipeid = sched::fd_pipeid(id, fd: size);
+		if (pipeid >= 0) {
+			return errno(-29); // ESPIPE
+		};
+	};
+	// Proper pread needs fdtable offset tracking; ENOSYS for now.
+	return errno(-38);
+};
+
+fn tb_pwrite(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const fd = regs.rdi: size;
+	const count = regs.rdx: size;
+	const off = regs.r10: u64;
+	// Pipe fds don't support pwrite
+	if (fd >= 3) {
+		const pipeid = sched::fd_pipeid(id, fd: size);
+		if (pipeid >= 0) {
+			return errno(-29); // ESPIPE
+		};
+	};
+	return errno(-38);
+};
+
 fn tb_llseek(regs: *architecture::registers) u64 = {
 	// 64-bit lseek: offset in rdx:rsi (high:low), whence in r10.
 	const id = sched::tuxbun_id();
@@ -1637,16 +1693,37 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 	case 202 => // futex
 		regs.rax = tb_futex(regs);
 		return regs: uintptr;
-	case 290 => // eventfd2
+	case 17 => // pread64
+		regs.rax = tb_pread(regs);
+		return regs: uintptr;
+	case 18 => // pwrite64
+		regs.rax = tb_pwrite(regs);
+		return regs: uintptr;
+	case 40 => // sendfile
+		regs.rax = errno(-38); // ENOSYS
+		return regs: uintptr;
+	case 285 => // fallocate
 		regs.rax = 0;
 		return regs: uintptr;
+	case 292 => // dup3
+		regs.rax = tb_dup3(regs);
+		return regs: uintptr;
+	case 293 => // pipe2
+		regs.rax = tb_pipe(regs);
+		return regs: uintptr;
+	case 294 => // inotify_init1
+		regs.rax = errno(-38);
+		return regs: uintptr;
+	case 295 => // inotify_add_watch
+		regs.rax = errno(-38);
+		return regs: uintptr;
+	case 296 => // inotify_rm_watch
+		regs.rax = errno(-38);
+		return regs: uintptr;
+	case 290 => // eventfd2
+		regs.rax = errno(-38);
+		return regs: uintptr;
 	case 291 => // timerfd_create
-		regs.rax = errno(-38);
-		return regs: uintptr;
-	case 293 => // inotify_add_watch
-		regs.rax = errno(-38);
-		return regs: uintptr;
-	case 294 => // inotify_rm_watch
 		regs.rax = errno(-38);
 		return regs: uintptr;
 	case 172 => // prctl
