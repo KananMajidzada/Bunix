@@ -1,4 +1,4 @@
-# Bunix — Bunny's Unix
+Jio# Bunix — Bunny's Unix
 
 Bunix is a small Unix-like operating system written in Hare. It boots on x86-64,
 comes with its own shell, window manager, C compiler, editor, filesystem and
@@ -499,8 +499,6 @@ downloaded DOOM WAD.
 
 Bunix is GPL-3.0.
 
-## !! IMPORTANT !!
-This README.md and comment from my code edited by ai because of my bad english,if you found and mistake or sentence that dont make any sense please put it to issues!
 
 ## SPECIAL THANKS!
 ```
