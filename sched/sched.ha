@@ -76,6 +76,9 @@ export type thread = struct {
 	fdtab: [MAXFD]fdentry,
 	// TuxBun: argument buffer for execve.
 	tuxbun_argbuf: uintptr,
+	// TuxBun: signal handling (Linux rt_sigaction/rt_sigprocmask)
+	tuxbun_sighand: [32]uintptr,
+	tuxbun_sigblock: u64,
 };
 
 // FPU/SSE state must survive switches; fxsave faults on unaligned buffers, so
@@ -113,6 +116,8 @@ let threads: [MAXTHREADS]thread = [thread {
 	brkbase = 0, brktop = 0, brkcur = 0,
 	fdtab = [fdentry { node = ~0z, off = 0, flags = 0, sockid = -1, pipeid = -1 }...],
 	tuxbun_argbuf = 0,
+	tuxbun_sighand = [0...],
+	tuxbun_sigblock = 0,
 }...];
 
 let nthreads: size = 0;
@@ -178,6 +183,8 @@ export fn start() void = {
 		brkbase = 0, brktop = 0, brkcur = 0,
 		fdtab = [fdentry { node = ~0z, off = 0, flags = 0, sockid = -1, pipeid = -1 }...],
 		tuxbun_argbuf = 0,
+		tuxbun_sighand = [0...],
+		tuxbun_sigblock = 0,
 	};
 	nthreads = 1;
 	current = 0;
@@ -636,6 +643,8 @@ export fn enter(id: size, stack: uintptr, fp: uintptr, space: uintptr) void = {
 		brkbase = 0, brktop = 0, brkcur = 0,
 		fdtab = [fdentry { node = ~0z, off = 0, flags = 0, sockid = -1, pipeid = -1 }...],
 		tuxbun_argbuf = 0,
+		tuxbun_sighand = [0...],
+		tuxbun_sigblock = 0,
 	};
 	threads[id].kcell[0] = threads[id].kernel;
 	if (w < MAXSES) {

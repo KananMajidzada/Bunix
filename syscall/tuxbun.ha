@@ -233,6 +233,171 @@ fn tb_arch_prctl(regs: *architecture::registers) u64 = {
 	};
 };
 
+fn tb_rt_sigaction(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const t = match (sched::get_thread(id)) {
+	case null => return errno(-3);
+	case let p: *sched::thread => yield p;
+	};
+	const sig = regs.rdi: int;
+	if (sig < 1 || sig > 31) {
+		return errno(-22);
+	};
+	const act = regs.rsi: uintptr;
+	const oldact = regs.rdx: uintptr;
+	// Read new handler if provided
+	if (act != 0) {
+		const handler = *((act): *uintptr);
+		t.tuxbun_sighand[sig: size] = handler;
+	};
+	// Return old handler if requested
+	if (oldact != 0) {
+		*((oldact): *uintptr) = t.tuxbun_sighand[sig: size];
+	};
+	return 0;
+};
+
+fn tb_rt_sigprocmask(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const t = match (sched::get_thread(id)) {
+	case null => return errno(-3);
+	case let p: *sched::thread => yield p;
+	};
+	const how = regs.rdi: int;
+	const set = regs.rsi: uintptr;
+	const oldset = regs.rdx: uintptr;
+	if (oldset != 0) {
+		*((oldset): *u64) = t.tuxbun_sigblock;
+	};
+	if (set != 0) {
+		const newmask = *((set): *u64);
+		if (how == 0) { // SIG_BLOCK
+			t.tuxbun_sigblock |= newmask;
+		} else if (how == 1) { // SIG_UNBLOCK
+			t.tuxbun_sigblock &= ~newmask;
+		} else if (how == 2) { // SIG_SETMASK
+			t.tuxbun_sigblock = newmask;
+		} else {
+			return errno(-22);
+		};
+	};
+	return 0;
+};
+
+fn tb_rt_sigreturn(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const t = match (sched::get_thread(id)) {
+	case null => return errno(-3);
+	case let p: *sched::thread => yield p;
+	};
+	t.tuxbun_sigblock = 0;
+	return 0;
+};
+
+fn tb_rt_sigpending(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const t = match (sched::get_thread(id)) {
+	case null => return errno(-3);
+	case let p: *sched::thread => yield p;
+	};
+	const set = regs.rdi: uintptr;
+	if (set != 0) {
+		const pending = t.sigpend & ~t.tuxbun_sigblock;
+		put_u64(set, pending);
+	};
+	return 0;
+};
+
+fn tb_rt_sigtimedwait(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const t = match (sched::get_thread(id)) {
+	case null => return errno(-3);
+	case let p: *sched::thread => yield p;
+	};
+	const set = regs.rdi: uintptr;
+	const info = regs.rsi: uintptr;
+	const timeout = regs.rdx: uintptr;
+	const mask = if (set != 0) *((set): *u64) else ~0u64;
+	const pending = t.sigpend & mask & ~t.tuxbun_sigblock;
+	if (pending != 0) {
+		// Find least significant set bit (signal number)
+		let sig: u64 = 0;
+		let p = pending;
+		for (p != 0) {
+			p >>= 1;
+			sig += 1;
+		};
+		if (info != 0) {
+			zero_bytes(info, 128);
+			*((info): *u32) = sig: u32;
+		};
+		t.sigpend &= ~(1u64 << sig);
+		return sig;
+	};
+	return errno(-11);
+};
+
+fn tb_rt_sigsuspend(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const t = match (sched::get_thread(id)) {
+	case null => return errno(-3);
+	case let p: *sched::thread => yield p;
+	};
+	const mask = regs.rdi: uintptr;
+	if (mask != 0) {
+		t.tuxbun_sigblock = *((mask): *u64);
+	};
+	return errno(-4);
+};
+
+fn tb_sigaltstack(regs: *architecture::registers) u64 = {
+	const ssp = regs.rsi: uintptr;
+	if (ssp != 0) {
+		zero_bytes(ssp, 24);
+	};
+	return 0;
+};
+
+fn tb_kill(regs: *architecture::registers) u64 = {
+	const pid = regs.rdi: int;
+	const sig = regs.rsi: int;
+	if (sig < 0 || sig > 31) {
+		return errno(-22);
+	};
+	if (pid > 0) {
+		if (sched::sigsend(pid: size, sig: u64)) {
+			return 0;
+		};
+		return errno(-3);
+	};
+	return errno(-38);
+};
+
+fn tb_tgkill(regs: *architecture::registers) u64 = {
+	const tgid = regs.rdi: int;
+	const tid = regs.rsi: int;
+	const sig = regs.rdx: int;
+	if (sig < 0 || sig > 31) {
+		return errno(-22);
+	};
+	if (sched::sigsend(tid: size, sig: u64)) {
+		return 0;
+	};
+	return errno(-3);
+};
+
+fn tb_tkill(regs: *architecture::registers) u64 = {
+	const tid = regs.rdi: int;
+	const sig = regs.rsi: int;
+	if (sig < 0 || sig > 31) {
+		return errno(-22);
+	};
+	if (sched::sigsend(tid: size, sig: u64)) {
+		return 0;
+	};
+	return errno(-3);
+};
+
 fn tb_ioctl(regs: *architecture::registers) u64 = {
 	const id = sched::tuxbun_id();
 	if (regs.rdi > 2) {
@@ -1102,14 +1267,34 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		regs.rax = sched::tux_brk(regs.rdi: uintptr): u64;
 		return regs: uintptr;
 	case 13 =>
-		// rt_sigaction: pretend installed; delivery is not wired up.
-		regs.rax = 0;
+		regs.rax = tb_rt_sigaction(regs);
 		return regs: uintptr;
 	case 14 =>
-		if (regs.rsi != 0) {
-			zero_bytes(regs.rsi: uintptr, 8);
-		};
-		regs.rax = 0;
+		regs.rax = tb_rt_sigprocmask(regs);
+		return regs: uintptr;
+	case 15 =>
+		regs.rax = tb_rt_sigreturn(regs);
+		return regs: uintptr;
+	case 62 => // kill
+		regs.rax = tb_kill(regs);
+		return regs: uintptr;
+	case 127 => // rt_sigpending
+		regs.rax = tb_rt_sigpending(regs);
+		return regs: uintptr;
+	case 129 => // rt_sigtimedwait
+		regs.rax = tb_rt_sigtimedwait(regs);
+		return regs: uintptr;
+	case 130 => // rt_sigsuspend
+		regs.rax = tb_rt_sigsuspend(regs);
+		return regs: uintptr;
+	case 131 => // sigaltstack
+		regs.rax = tb_sigaltstack(regs);
+		return regs: uintptr;
+	case 234 => // tgkill
+		regs.rax = tb_tgkill(regs);
+		return regs: uintptr;
+	case 238 => // tkill
+		regs.rax = tb_tkill(regs);
 		return regs: uintptr;
 	case 16 =>
 		regs.rax = tb_ioctl(regs);
