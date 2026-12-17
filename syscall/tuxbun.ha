@@ -398,6 +398,26 @@ fn tb_tkill(regs: *architecture::registers) u64 = {
 	return errno(-3);
 };
 
+fn tb_futex(regs: *architecture::registers) u64 = {
+	const uaddr = regs.rdi: uintptr;
+	const op = regs.rsi: u32;
+	const val = regs.rdx: u32;
+	const timeout = regs.r10: uintptr;
+	const uaddr2 = regs.r8: uintptr;
+	const val3 = regs.r9: u32;
+	if (op == 0) { // FUTEX_WAIT
+		const r = sched::futex_wait(uaddr, val);
+		return if (r < 0) (r: u64) else 0;
+	};
+	if (op == 1) { // FUTEX_WAKE
+		const r = sched::futex_wake(uaddr, val);
+		return (r: u64);
+	};
+	// FUTEX_REQUEUE(3), FUTEX_CMP_REQUEUE(4), FUTEX_WAIT_BITSET(9),
+	// FUTEX_WAKE_BITSET(10): not implemented.
+	return errno(-38); // ENOSYS
+};
+
 fn tb_ioctl(regs: *architecture::registers) u64 = {
 	const id = sched::tuxbun_id();
 	if (regs.rdi > 2) {
@@ -1613,6 +1633,24 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		return regs: uintptr;
 	case 273, 334 => // set_robust_list ok; rseq unsupported
 		regs.rax = if (regs.rax == 273) 0 else errno(-38);
+		return regs: uintptr;
+	case 202 => // futex
+		regs.rax = tb_futex(regs);
+		return regs: uintptr;
+	case 290 => // eventfd2
+		regs.rax = 0;
+		return regs: uintptr;
+	case 291 => // timerfd_create
+		regs.rax = errno(-38);
+		return regs: uintptr;
+	case 293 => // inotify_add_watch
+		regs.rax = errno(-38);
+		return regs: uintptr;
+	case 294 => // inotify_rm_watch
+		regs.rax = errno(-38);
+		return regs: uintptr;
+	case 172 => // prctl
+		regs.rax = 0;
 		return regs: uintptr;
 	case 318 =>
 		regs.rax = tb_getrandom(regs);

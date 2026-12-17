@@ -13,6 +13,88 @@ export def NOID: size = ~0z;
 export def RING3_CODE: u64 = 0x1B;
 export def RING3_DATA: u64 = 0x23;
 
+// Futex wait queue: fixed set of futex addresses that threads can block on.
+// FUTEX_WAIT blocks the caller on the address; FUTEX_WAKE wakes waiters.
+def MAXFUTEX: size = 64;
+
+export type futex_entry = struct {
+	uaddr: uintptr,
+	val: u32,
+	waiters: [MAXTHREADS]size,
+	nwaiters: size,
+};
+
+let futexes: [MAXFUTEX]futex_entry = [futex_entry { uaddr = 0, val = 0, waiters = [0...], nwaiters = 0 }...];
+
+// Find or allocate a futex entry for uaddr. Returns index or NOID.
+fn futex_find(uaddr: uintptr) size = {
+	for (let i = 0z; i < MAXFUTEX; i += 1) {
+		if (futexes[i].uaddr == uaddr && futexes[i].nwaiters > 0) {
+			return i;
+		};
+	};
+	// Allocate a free slot
+	for (let i = 0z; i < MAXFUTEX; i += 1) {
+		if (futexes[i].nwaiters == 0) {
+			futexes[i].uaddr = uaddr;
+			futexes[i].val = 0;
+			futexes[i].nwaiters = 0;
+			return i;
+		};
+	};
+	return NOID;
+};
+
+// Block the current thread on futex address uaddr, expecting value val.
+// Returns 0 when woken, or -EAGAIN if *uaddr != val.
+export fn futex_wait(uaddr: uintptr, val: u32) i64 = {
+	const id = current;
+	// Check current value
+	const cur = *((uaddr): *u32);
+	if (cur != val) {
+		return -11; // EAGAIN
+	};
+	// Register waiter
+	const fi = futex_find(uaddr);
+	if (fi == NOID) {
+		return -12; // ENOMEM
+	};
+	const fe = &futexes[fi];
+	if (fe.nwaiters >= MAXTHREADS) {
+		return -12;
+	};
+	fe.waiters[fe.nwaiters] = id;
+	fe.nwaiters += 1;
+	fe.val = val;
+	// Block forever
+	sleep_start(0);
+	return 0;
+};
+
+// Wake up to n waiters on futex address uaddr. Returns number woken.
+export fn futex_wake(uaddr: uintptr, n: u32) i64 = {
+	const fi = futex_find(uaddr);
+	if (fi == NOID) {
+		return 0;
+	};
+	const fe = &futexes[fi];
+	let woken: size = 0;
+	let i = 0z;
+	for (i < fe.nwaiters && woken < (n: size)) {
+		const wid = fe.waiters[i];
+		finish_wait(wid, 0);
+		// Remove from list (swap with last)
+		fe.waiters[i] = fe.waiters[fe.nwaiters - 1];
+		fe.nwaiters -= 1;
+		woken += 1;
+	};
+	if (fe.nwaiters == 0) {
+		fe.uaddr = 0;
+		fe.val = 0;
+	};
+	return (woken: i64);
+};
+
 fn slice_of(addr: uintptr, n: size) []u8 = {
 	const h = hdr { data = addr, length = n, capacity = n };
 	return *(&h: *[]u8);
