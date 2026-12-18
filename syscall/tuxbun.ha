@@ -152,7 +152,8 @@ fn tb_read(regs: *architecture::registers) u64 = {
 		const buf = asbuf(regs.rsi: uintptr, regs.rdx: size);
 		const n = fs::read_at(fs::path_of(node), sched::fd_off(id, regs.rdi: size), buf);
 		sched::fd_set_off(id, regs.rdi: size, sched::fd_off(id, regs.rdi: size) + (n: u64));
-		return if (n == 0z) errno(-9) else n: u64;
+		// Zero bytes read is EOF, not an error.
+		return n: u64;
 	};
 	const pipeid = sched::fd_pipeid(id, regs.rdi: size);
 	if (pipeid >= 0) {
