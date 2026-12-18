@@ -97,6 +97,9 @@ fn tb_write(regs: *architecture::registers) u64 = {
 		if (node == ~0z) {
 			return errno(-9);
 		};
+		if (regs.rdx == 0) {
+			return 0;
+		};
 		const buf = asbuf(regs.rsi: uintptr, regs.rdx: size);
 		let off = sched::fd_off(id, regs.rdi: size);
 		let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
