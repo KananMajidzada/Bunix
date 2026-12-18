@@ -1,4 +1,4 @@
-Jio# Bunix — Bunny's Unix
+Bunix — Bunny's Unix
 
 Bunix is a small Unix-like operating system written in Hare. It boots on x86-64,
 comes with its own shell, window manager, C compiler, editor, filesystem and
