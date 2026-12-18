@@ -483,6 +483,31 @@ fn tb_openat(regs: *architecture::registers) u64 = {
 	return fd: u64;
 };
 
+// mkdir by path: -EEXIST when something is already there.
+fn tb_mkdir_path(p: []u8) u64 = {
+	if (fs::exists(*(&p: *str))) {
+		return errno(-17);
+	};
+	return if (fs::create(*(&p: *str), true)) 0 else errno(-2);
+};
+
+fn tb_mkdir(regs: *architecture::registers) u64 = {
+	if (regs.rdi == 0) {
+		return errno(-2);
+	};
+	return tb_mkdir_path(cstr(regs.rdi: uintptr));
+};
+
+fn tb_mkdirat(regs: *architecture::registers) u64 = {
+	if ((regs.rdi: i64) != -100) {
+		return errno(-9);
+	};
+	if (regs.rsi == 0) {
+		return errno(-2);
+	};
+	return tb_mkdir_path(cstr(regs.rsi: uintptr));
+};
+
 fn tb_dup(regs: *architecture::registers) u64 = {
 	const id = sched::tuxbun_id();
 	const oldfd = regs.rdi: size;
@@ -987,6 +1012,12 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		return regs: uintptr;
 	case 257 => // openat
 		regs.rax = tb_openat(regs);
+		return regs: uintptr;
+	case 83 =>
+		regs.rax = tb_mkdir(regs);
+		return regs: uintptr;
+	case 258 =>
+		regs.rax = tb_mkdirat(regs);
 		return regs: uintptr;
 	case 24 =>
 		regs.rax = 0;
