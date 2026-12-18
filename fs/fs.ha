@@ -2207,7 +2207,7 @@ let linkpath: [1024]u8 = [0...];
 let linktgt: [256]u8 = [0...];
 
 // Parent lookup scans the tree; paths are asked for rarely.
-fn path_of(id: size) str = {
+export fn path_of(id: size) str = {
 	if (id >= MAXNODE) {
 		return "/";
 	};
