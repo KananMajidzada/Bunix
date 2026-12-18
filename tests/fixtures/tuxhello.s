@@ -307,6 +307,68 @@ _start:
 	test %rax, %rax
 	jnz fail9j
 
+	# openat(AT_FDCWD, "/tuxcreated", O_WRONLY|O_CREAT=65, 0644) must return fd >= 3.
+	mov $257, %rax
+	mov $-100, %rdi
+	lea createdpath(%rip), %rsi
+	mov $65, %rdx
+	mov $420, %r10
+	syscall
+	cmp $3, %rax
+	jb fail9l
+	mov %rax, %rbx
+
+	# write(fd, "DATA", 4) must return 4.
+	mov $1, %rax
+	mov %rbx, %rdi
+	lea createdata(%rip), %rsi
+	mov $4, %rdx
+	syscall
+	cmp $4, %rax
+	jne fail9l
+
+	# close(fd) must return 0.
+	mov $3, %rax
+	mov %rbx, %rdi
+	syscall
+	test %rax, %rax
+	jnz fail9l
+
+	# openat(O_WRONLY|O_CREAT|O_EXCL=193) on the existing file must return -EEXIST (-17).
+	mov $257, %rax
+	mov $-100, %rdi
+	lea createdpath(%rip), %rsi
+	mov $193, %rdx
+	mov $420, %r10
+	syscall
+	cmp $-17, %rax
+	jne fail9l
+
+	# openat(O_RDONLY) reopens it; read must return 4 and "DATA".
+	mov $257, %rax
+	mov $-100, %rdi
+	lea createdpath(%rip), %rsi
+	xor %rdx, %rdx
+	syscall
+	cmp $3, %rax
+	jb fail9l
+	mov %rax, %rbx
+	mov $0, %rax
+	mov %rbx, %rdi
+	lea readbuf(%rip), %rsi
+	mov $64, %rdx
+	syscall
+	cmp $4, %rax
+	jne fail9l
+	mov readbuf(%rip), %eax
+	cmp $0x41544144, %eax
+	jne fail9l
+	mov $3, %rax
+	mov %rbx, %rdi
+	syscall
+	test %rax, %rax
+	jnz fail9l
+
 	# openat(AT_FDCWD, "/nonexistent", O_RDONLY) must return -ENOENT (-2).
 	mov $257, %rax
 	mov $-100, %rdi
@@ -385,6 +447,9 @@ fail9j:
 fail9k:
 	lea failmsg9k(%rip), %rsi
 	jmp failout
+fail9l:
+	lea failmsg9l(%rip), %rsi
+	jmp failout
 fail9n:
 	lea failmsg9n(%rip), %rsi
 	jmp failout
@@ -460,6 +525,12 @@ failmsg9i:
 	.ascii "FAIL9I_C2\n"
 failmsg9j:
 	.ascii "FAIL9J_SK\n"
+failmsg9l:
+	.ascii "FAIL9L_CR\n"
+createdpath:
+	.asciz "/tuxcreated"
+createdata:
+	.ascii "DATA"
 pathstr:
 	.asciz "/tuxhello"
 badpath:
