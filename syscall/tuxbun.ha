@@ -445,6 +445,8 @@ fn tb_openat(regs: *architecture::registers) u64 = {
 		if (id == ~0z) {
 			return errno(-2);
 		};
+	} else if ((linuxflags & 0xC0) == 0xC0) {
+		return errno(-17); // O_CREAT|O_EXCL on an existing file
 	};
 	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
 	if (!fs::stat(*(&p: *str), &st)) {
