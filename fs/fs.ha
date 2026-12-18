@@ -2597,6 +2597,25 @@ export fn write_file(path: str, data: []u8) size = {
 	return len(data);
 };
 
+// Empty a regular writable file in place. Device nodes keep their
+// writers and are refused.
+export fn truncate(path: str) bool = {
+	const id = lookup(*(&path: *[]u8));
+	if (id == NOCHILD) {
+		return false;
+	};
+	const nd = &nodes[id];
+	if (nd.isdir || nd.wdev != null || nd.wdsk != null || !nd.writable) {
+		return false;
+	};
+	nd.wlen = 0;
+	nd.mtime = now_unix();
+	if (nd.disk) {
+		_ = dstore(id);
+	};
+	return true;
+};
+
 export fn write_at(path: str, data: []u8, off: u64) size = {
 	const id = lookup(*(&path: *[]u8));
 	if (id == NOCHILD) {
