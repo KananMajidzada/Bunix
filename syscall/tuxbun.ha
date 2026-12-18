@@ -452,19 +452,20 @@ fn tb_openat(regs: *architecture::registers) u64 = {
 	if (!fs::stat(*(&p: *str), &st)) {
 		return errno(-2);
 	};
-	let flags: u32 = 0;
-	if ((regs.rdx & 0x40) != 0 || (regs.rdx & 1) == 0 && (regs.rdx & 2) == 0) {
-		// O_CREAT not supported: file must exist; default to read-only.
-		flags = 1;
+	// O_TRUNC empties a regular file being opened for writing. The mode
+	// argument (r10) is ignored: Bunix nodes carry no create mode.
+	if ((linuxflags & 0x200) != 0 && (linuxflags & 3) != 0 && !st.isdir) {
+		_ = fs::truncate(*(&p: *str));
 	};
-	if ((regs.rdx & 2) != 0) {
+	let flags: u32 = 0;
+	if ((linuxflags & 3) == 2) {
 		flags = 3; // O_RDWR
-	} else if ((regs.rdx & 1) != 0) {
+	} else if ((linuxflags & 3) == 1) {
 		flags = 2; // O_WRONLY
 	} else {
 		flags = 1; // O_RDONLY
 	};
-	if ((regs.rdx & 0x400) != 0) {
+	if ((linuxflags & 0x400) != 0) {
 		flags |= 4; // O_APPEND
 	};
 	if (st.isdir && (flags & 2) != 0) {
