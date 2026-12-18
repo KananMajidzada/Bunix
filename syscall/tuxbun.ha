@@ -508,6 +508,49 @@ fn tb_mkdirat(regs: *architecture::registers) u64 = {
 	return tb_mkdir_path(cstr(regs.rsi: uintptr));
 };
 
+// unlink by path; wantdir is rmdir semantics (AT_REMOVEDIR likewise).
+fn tb_unlink_path(p: []u8, wantdir: bool) u64 = {
+	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
+	if (!fs::stat(*(&p: *str), &st)) {
+		return errno(-2);
+	};
+	if (st.isdir && !wantdir) {
+		return errno(-21); // EISDIR
+	};
+	if (!st.isdir && wantdir) {
+		return errno(-20); // ENOTDIR
+	};
+	if (!fs::remove(*(&p: *str))) {
+		return errno(if (st.isdir) -39 else -2); // ENOTEMPTY
+	};
+	return 0;
+};
+
+fn tb_unlink(regs: *architecture::registers) u64 = {
+	if (regs.rdi == 0) {
+		return errno(-2);
+	};
+	return tb_unlink_path(cstr(regs.rdi: uintptr), false);
+};
+
+fn tb_rmdir(regs: *architecture::registers) u64 = {
+	if (regs.rdi == 0) {
+		return errno(-2);
+	};
+	return tb_unlink_path(cstr(regs.rdi: uintptr), true);
+};
+
+fn tb_unlinkat(regs: *architecture::registers) u64 = {
+	if ((regs.rdi: i64) != -100) {
+		return errno(-9);
+	};
+	if (regs.rsi == 0) {
+		return errno(-2);
+	};
+	// AT_REMOVEDIR is 0x200.
+	return tb_unlink_path(cstr(regs.rsi: uintptr), (regs.rdx & 0x200) != 0);
+};
+
 fn tb_dup(regs: *architecture::registers) u64 = {
 	const id = sched::tuxbun_id();
 	const oldfd = regs.rdi: size;
@@ -1018,6 +1061,15 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		return regs: uintptr;
 	case 258 =>
 		regs.rax = tb_mkdirat(regs);
+		return regs: uintptr;
+	case 84 =>
+		regs.rax = tb_rmdir(regs);
+		return regs: uintptr;
+	case 87 =>
+		regs.rax = tb_unlink(regs);
+		return regs: uintptr;
+	case 265 =>
+		regs.rax = tb_unlinkat(regs);
 		return regs: uintptr;
 	case 24 =>
 		regs.rax = 0;
