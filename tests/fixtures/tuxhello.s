@@ -369,6 +369,92 @@ _start:
 	test %rax, %rax
 	jnz fail9l
 
+	# openat(O_WRONLY|O_TRUNC=513) empties it; a read then returns 0 (EOF).
+	mov $257, %rax
+	mov $-100, %rdi
+	lea createdpath(%rip), %rsi
+	mov $513, %rdx
+	syscall
+	cmp $3, %rax
+	jb fail9m
+	mov %rax, %rbx
+	mov $3, %rax
+	mov %rbx, %rdi
+	syscall
+	test %rax, %rax
+	jnz fail9m
+	mov $257, %rax
+	mov $-100, %rdi
+	lea createdpath(%rip), %rsi
+	xor %rdx, %rdx
+	syscall
+	cmp $3, %rax
+	jb fail9m
+	mov %rax, %rbx
+	mov $0, %rax
+	mov %rbx, %rdi
+	lea readbuf(%rip), %rsi
+	mov $64, %rdx
+	syscall
+	test %rax, %rax
+	jnz fail9m
+	mov $3, %rax
+	mov %rbx, %rdi
+	syscall
+	test %rax, %rax
+	jnz fail9m
+
+	# mkdir("/tuxdir", 0755) must return 0; a second one -EEXIST (-17).
+	mov $83, %rax
+	lea createdir(%rip), %rdi
+	mov $493, %rsi
+	syscall
+	test %rax, %rax
+	jnz fail9o
+	mov $83, %rax
+	lea createdir(%rip), %rdi
+	mov $493, %rsi
+	syscall
+	cmp $-17, %rax
+	jne fail9o
+
+	# mkdirat(AT_FDCWD, "/tuxdir2", 0755) must return 0.
+	mov $258, %rax
+	mov $-100, %rdi
+	lea createdir2(%rip), %rsi
+	mov $493, %rdx
+	syscall
+	test %rax, %rax
+	jnz fail9p
+
+	# unlink("/tuxcreated") must return 0; a second one -ENOENT (-2).
+	mov $87, %rax
+	lea createdpath(%rip), %rdi
+	syscall
+	test %rax, %rax
+	jnz fail9p
+	mov $87, %rax
+	lea createdpath(%rip), %rdi
+	syscall
+	cmp $-2, %rax
+	jne fail9p
+
+	# unlinkat(AT_FDCWD, "/tuxdir2", AT_REMOVEDIR=0x200) must return 0.
+	mov $265, %rax
+	mov $-100, %rdi
+	lea createdir2(%rip), %rsi
+	mov $0x200, %rdx
+	syscall
+	test %rax, %rax
+	jnz fail9p
+
+	# rmdir("/tuxdir") must return 0.
+	mov $84, %rax
+	lea createdir(%rip), %rdi
+	syscall
+	test %rax, %rax
+	jnz fail9p
+
 	# openat(AT_FDCWD, "/nonexistent", O_RDONLY) must return -ENOENT (-2).
 	mov $257, %rax
 	mov $-100, %rdi
@@ -450,6 +536,15 @@ fail9k:
 fail9l:
 	lea failmsg9l(%rip), %rsi
 	jmp failout
+fail9m:
+	lea failmsg9m(%rip), %rsi
+	jmp failout
+fail9o:
+	lea failmsg9o(%rip), %rsi
+	jmp failout
+fail9p:
+	lea failmsg9p(%rip), %rsi
+	jmp failout
 fail9n:
 	lea failmsg9n(%rip), %rsi
 	jmp failout
@@ -527,10 +622,20 @@ failmsg9j:
 	.ascii "FAIL9J_SK\n"
 failmsg9l:
 	.ascii "FAIL9L_CR\n"
+failmsg9m:
+	.ascii "FAIL9M_TR\n"
+failmsg9o:
+	.ascii "FAIL9O_MK\n"
+failmsg9p:
+	.ascii "FAIL9P_RM\n"
 createdpath:
 	.asciz "/tuxcreated"
 createdata:
 	.ascii "DATA"
+createdir:
+	.asciz "/tuxdir"
+createdir2:
+	.asciz "/tuxdir2"
 pathstr:
 	.asciz "/tuxhello"
 badpath:
