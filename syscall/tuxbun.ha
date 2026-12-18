@@ -432,9 +432,19 @@ fn tb_openat(regs: *architecture::registers) u64 = {
 		return errno(-2);
 	};
 	const p = cstr(regs.rsi: uintptr);
-	const id = fs::id_of(*(&p: *str));
+	const linuxflags = regs.rdx: u32;
+	let id = fs::id_of(*(&p: *str));
 	if (id == ~0z) {
-		return errno(-2);
+		if ((linuxflags & 0x40) == 0) { // O_CREAT not given
+			return errno(-2);
+		};
+		if (!fs::create(*(&p: *str), false)) {
+			return errno(-2);
+		};
+		id = fs::id_of(*(&p: *str));
+		if (id == ~0z) {
+			return errno(-2);
+		};
 	};
 	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
 	if (!fs::stat(*(&p: *str), &st)) {
