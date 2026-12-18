@@ -31,6 +31,9 @@ fn tcp_out(s: *sock, seq: u32, flags: u8, payload: []u8, with_mss: bool) bool = 
 	if (src == 0) {
 		src = myip;
 	};
+	if (s.rip == 0x7F000001) {
+		src = 0x7F000001;
+	};
 	const hdrlen: size = if (with_mss) 24 else 20;
 	wr16(seg[..], 0, s.lport);
 	wr16(seg[..], 2, s.rport);
@@ -443,7 +446,7 @@ export fn sock_shutdown(i: i32, how: i32) bool = {
 	return false;
 };
 
-export fn tcp_input(src: u32, p: []u8) void = {
+export fn tcp_input(src: u32, dst: u32, p: []u8) void = {
 	if (len(p) < 20) {
 		return;
 	};
@@ -468,7 +471,7 @@ export fn tcp_input(src: u32, p: []u8) void = {
 				const ci = sock_alloc(SK_STREAM, owner);
 				if (ci >= 0) {
 					const cs = &socks[ci: size];
-					cs.lip = myip;
+					cs.lip = dst;
 					cs.lport = dport;
 					cs.bound = true;
 					cs.rip = src;

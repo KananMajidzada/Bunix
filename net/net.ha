@@ -318,11 +318,19 @@ export fn ip_send(dst: u32, proto: u8, payload: []u8) bool = {
 	wr16(outbuf[14..], 6, 0x4000); // DF
 	outbuf[14 + 8] = 64;
 	outbuf[14 + 9] = proto;
-	wr32(outbuf[14..], 12, myip);
+	let ipsrc = myip;
+	if (dst == 0x7F000001) {
+		ipsrc = 0x7F000001;
+	};
+	wr32(outbuf[14..], 12, ipsrc);
 	wr32(outbuf[14..], 16, dst);
 	wr16(outbuf[14..], 10, csum_done(csum(outbuf[14..14 + 20], 0)));
 	for (let i = 0z; i < len(payload); i += 1) {
 		outbuf[14 + 20 + i] = payload[i];
+	};
+	if (dst == myip || dst == 0x7F000001) {
+		ip_input(outbuf[14..14 + tot]);
+		return true;
 	};
 	if (dst == 0xFFFFFFFF || dst == (myip | ~mymask)) {
 		let bcast: [6]u8 = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];

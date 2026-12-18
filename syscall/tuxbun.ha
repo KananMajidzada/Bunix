@@ -19,6 +19,12 @@ use sys;
 
 fn errno(e: i64) u64 = e: u64;
 
+// Epoll registration bitmask: epoll_watch[tid * MAXFD + epfd] is a u32 bitmask
+// of watched fd indices (MAXFD=16 fits in u32). Indexed by thread-local epoll
+// fd number (the fd entry itself marks pipeid=-2 as an epoll instance).
+def EPOLL_WATCH_SIZE: size = 256;
+let epoll_watch: [EPOLL_WATCH_SIZE]u32 = [0...];
+
 fn cstr(ptr: uintptr) []u8 = {
 	let n = 0z;
 	for (n < 4096 && *((ptr + (n: uintptr)): *u8) != 0) {
@@ -103,10 +109,10 @@ fn tb_write(regs: *architecture::registers) u64 = {
 		const buf = asbuf(regs.rsi: uintptr, regs.rdx: size);
 		let off = sched::fd_off(id, regs.rdi: size);
 		let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
-		if (fs::stat(*(&node: *str), &st)) {
+		if (fs::stat_node(node, &st)) {
 			off = st.length;
 		};
-		const n = fs::write_at(*(&node: *str), buf, off);
+		const n = fs::write_at_node(node, buf, off);
 		sched::fd_set_off(id, regs.rdi: size, off + (n: u64));
 		return if (n == 0z) errno(-9) else n: u64;
 	};
@@ -153,7 +159,7 @@ fn tb_read(regs: *architecture::registers) u64 = {
 			return errno(-9);
 		};
 		const buf = asbuf(regs.rsi: uintptr, regs.rdx: size);
-		const n = fs::read_at(*(&node: *str), sched::fd_off(id, regs.rdi: size), buf);
+		const n = fs::read_at_node(node, sched::fd_off(id, regs.rdi: size), buf);
 		sched::fd_set_off(id, regs.rdi: size, sched::fd_off(id, regs.rdi: size) + (n: u64));
 		return if (n == 0z) errno(-9) else n: u64;
 	};
@@ -200,7 +206,160 @@ fn tb_mmap(regs: *architecture::registers) u64 = {
 	for (let i = 0z; i < (pages * 4096): size; i += 1) {
 		*((base + (i: uintptr)): *u8) = 0;
 	};
+	// Track mapping
+	const id = sched::tuxbun_id();
+	const t = match (sched::get_thread(id)) {
+	case null => return base: u64;
+	case let p: *sched::thread => yield p;
+	};
+	for (let i = 0z; i < 32; i += 1) {
+		if (!t.tuxbun_mmaps[i].valid) {
+			t.tuxbun_mmaps[i] = sched::mmmap {
+				addr = base,
+				length = pages * 4096,
+				prot = regs.rdx: u32,
+				flags = regs.r10: u32,
+				valid = true,
+			};
+			break;
+		};
+	};
 	return base: u64;
+};
+
+fn tb_mprotect(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const t = match (sched::get_thread(id)) {
+	case null => return errno(-3);
+	case let p: *sched::thread => yield p;
+	};
+	const addr = regs.rdi: uintptr;
+	const sz = regs.rsi: size;
+	const prot = regs.rdx: u32;
+	if (addr == 0 || sz == 0) {
+		return errno(-22);
+	};
+	if ((addr & 0xFFF) != 0) {
+		return errno(-22);
+	};
+	// Linux prot bits: PROT_READ=1, PROT_WRITE=2, PROT_EXEC=4
+	// We don't enforce page permissions in this simple impl, just track.
+	for (let i = 0z; i < 32; i += 1) {
+		if (t.tuxbun_mmaps[i].valid && t.tuxbun_mmaps[i].addr <= addr &&
+				t.tuxbun_mmaps[i].addr + t.tuxbun_mmaps[i].length >= addr + sz) {
+			t.tuxbun_mmaps[i].prot = prot;
+			return 0;
+		};
+	};
+	// No matching mapping - Linux would return ENOMEM
+	return errno(-12);
+};
+
+fn tb_munmap(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const t = match (sched::get_thread(id)) {
+	case null => return errno(-3);
+	case let p: *sched::thread => yield p;
+	};
+	const addr = regs.rdi: uintptr;
+	const sz = regs.rsi: size;
+	if (addr == 0 || sz == 0) {
+		return errno(-22);
+	};
+	if ((addr & 0xFFF) != 0) {
+		return errno(-22);
+	};
+	// Find and invalidate matching mmap entries
+	for (let i = 0z; i < 32; i += 1) {
+		if (t.tuxbun_mmaps[i].valid && t.tuxbun_mmaps[i].addr == addr &&
+				t.tuxbun_mmaps[i].length == sz) {
+			t.tuxbun_mmaps[i].valid = false;
+			return 0;
+		};
+	};
+	// Not found - Linux returns EINVAL
+	return errno(-22);
+};
+
+fn tb_mremap(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const t = match (sched::get_thread(id)) {
+	case null => return errno(-3);
+	case let p: *sched::thread => yield p;
+	};
+	const old_addr = regs.rdi: uintptr;
+	const old_size = regs.rsi: size;
+	const new_size = regs.rdx: size;
+	const flags = regs.r10: u32;
+	if (old_addr == 0 || old_size == 0 || new_size == 0) {
+		return errno(-22);
+	};
+	if ((old_addr & 0xFFF) != 0) {
+		return errno(-22);
+	};
+	// Find old mapping
+	let idx: size = ~0z;
+	for (let i = 0z; i < 32; i += 1) {
+		if (t.tuxbun_mmaps[i].valid && t.tuxbun_mmaps[i].addr == old_addr &&
+				t.tuxbun_mmaps[i].length == old_size) {
+			idx = i;
+			break;
+		};
+	};
+	if (idx == ~0z) {
+		return errno(-22);
+	};
+	const entry = t.tuxbun_mmaps[idx];
+	if ((flags & 0x1) != 0) { // MREMAP_MAYMOVE
+		// Allocate new region
+		let pages = (new_size + 4095) / 4096;
+		if (pages == 0) { pages = 1; };
+		const new_addr = sched::user_alloc(pages);
+		if (new_addr == 0) {
+			return errno(-12);
+		};
+		for (let i = 0z; i < (pages * 4096): size; i += 1) {
+			*((new_addr + (i: uintptr)): *u8) = 0;
+		};
+		// Update entry
+		t.tuxbun_mmaps[idx].addr = new_addr;
+		t.tuxbun_mmaps[idx].length = new_size;
+		return new_addr: u64;
+	};
+	// Without MREMAP_MAYMOVE, can't move - fail if size differs
+	if (new_size != old_size) {
+		return errno(-12);
+	};
+	return old_addr: u64;
+};
+
+fn tb_madvise(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const t = match (sched::get_thread(id)) {
+	case null => return errno(-3);
+	case let p: *sched::thread => yield p;
+	};
+	const addr = regs.rdi: uintptr;
+	const sz = regs.rsi: size;
+	const advice = regs.rdx: u32;
+	if (addr == 0 || sz == 0) {
+		return errno(-22);
+	};
+	if ((addr & 0xFFF) != 0) {
+		return errno(-22);
+	};
+	// We don't implement actual advice; just validate mapping exists.
+	for (let i = 0z; i < 32; i += 1) {
+		if (t.tuxbun_mmaps[i].valid && t.tuxbun_mmaps[i].addr <= addr &&
+				t.tuxbun_mmaps[i].addr + t.tuxbun_mmaps[i].length >= addr + sz) {
+			return 0;
+		};
+	};
+	// Also accept if it's in the heap (brk) region
+	if (addr >= t.heap && addr + sz <= t.brkcur) {
+		return 0;
+	};
+	return errno(-22);
 };
 
 fn tb_uname(regs: *architecture::registers) u64 = {
@@ -333,11 +492,10 @@ fn tb_signal_deliver(regs: *architecture::registers) uintptr = {
 	t.tuxbun_saved_rflags = regs.rflags;
 	// Clear pending bit for this signal
 	t.sigpend &= ~(1u64 << sig);
-	// Set up a minimal signal frame on the user stack
-	const newrsp: uintptr = (regs.rsp - 128): uintptr;
-	*((newrsp): *u64) = regs.rip; // return slot
+	// Redirect rip to the signal handler with signum in rdi. The handler
+	// returns via the rt_sigreturn syscall (15), which restores the saved
+	// user context. Leave rsp unchanged so the handler's stack is intact.
 	regs.rip = handler;
-	regs.rsp = newrsp;
 	regs.rflags = 0x202;
 	regs.rdi = sig: u64; // signum
 	regs.rsi = 0; // siginfo
@@ -504,12 +662,20 @@ fn tb_futex(regs: *architecture::registers) bool = {
 			regs.rax = errno(-11); // EAGAIN
 			return false;
 		};
-		// Parse timeout (timespec: sec at +0, nsec at +8)
+		// Parse absolute timeout (timespec: sec at +0, nsec at +8) and
+		// convert to a relative ms deadline for sched::futex_wait.
 		let ms: u64 = 0;
 		if (timeout != 0) {
 			const sec = *((timeout): *u64);
 			const nsec = *((timeout + 8: uintptr): *u64);
-			ms = sec * 1000 + nsec / 1000000;
+			const abs_ms = sec * 1000 + nsec / 1000000;
+			const now_ms = architecture::millis();
+			if (abs_ms <= now_ms) {
+				// Timeout already in the past.
+				regs.rax = errno(-110); // ETIMEDOUT
+				return false;
+			};
+			ms = abs_ms - now_ms;
 		};
 		const r = sched::futex_wait(uaddr, val, ms);
 		if (r < 0) {
@@ -818,7 +984,7 @@ fn tb_execve(regs: *architecture::registers) u64 = {
 	};
 	argbuf[pos] = 0;
 	// Use the native run_with which handles ELF loading
-	const new_id = loader::run_with(*(&argbuf[..pos]: *str), false);
+	const new_id = loader::run_with(*(&argbuf[..pos]: *str), false, true);
 	if (new_id == sched::NOID) {
 		return errno(-2); // ENOENT
 	};
@@ -850,6 +1016,9 @@ fn tb_execve(regs: *architecture::registers) u64 = {
 fn tb_pipe(regs: *architecture::registers) u64 = {
 	const id = sched::tuxbun_id();
 	const fd = sched::fd_pipe_create(id, 0);
+	const pipefd = regs.rdi: uintptr;
+	*((pipefd): *u64) = (fd: u64);
+	*((pipefd + 8): *u64) = ((fd + 1): u64);
 	if (fd == ~0z) {
 		return errno(-23); // EMFILE
 	};
@@ -896,6 +1065,19 @@ fn tb_poll(regs: *architecture::registers) u64 = {
 					revents |= 0x10; // POLLHUP
 				};
 			};
+			const sockid = sched::fd_sockid(id, fd: size);
+			if (sockid >= 0) {
+				if ((events & 1) != 0) { // POLLIN
+					if (net::sock_poll(sockid, false)) {
+						revents |= 1;
+					};
+				};
+				if ((events & 4) != 0) { // POLLOUT
+					if (net::sock_poll(sockid, true)) {
+						revents |= 4;
+					};
+				};
+			};
 		};
 
 		*((pfd + 6): *i16) = revents;
@@ -926,36 +1108,173 @@ fn tb_epoll_create1(regs: *architecture::registers) u64 = {
 };
 
 fn tb_epoll_ctl(regs: *architecture::registers) u64 = {
+	// epoll_ctl: EPOLL_CTL_ADD=1, EPOLL_CTL_DEL=2, EPOLL_CTL_MOD=3
 	const id = sched::tuxbun_id();
 	const epfd = regs.rdi: size;
 	const op = regs.rsi: int;
 	const fd = regs.rdx: size;
-	const event = regs.r10: uintptr;
-	// epoll_ctl: EPOLL_CTL_ADD=1, EPOLL_CTL_DEL=2, EPOLL_CTL_MOD=3
-	// For now, just track in a simple way - return 0
+	if (epfd < 3 || epfd >= 16 || fd < 0 || fd >= 16) {
+		return errno(-9); // EBADF
+	};
+	const tid_off = (id: size) * 16;
+	const t = match (sched::get_thread(id)) {
+		case null => return errno(-3);
+		case let p: *sched::thread => yield p;
+	};
+	if (t.fdtab[epfd].pipeid != -2) {
+		return errno(-9); // EBADF (not an epoll instance)
+	};
+	const bit: u32 = (1u32 << (fd: size)): u32;
+	if (op == 1) { // EPOLL_CTL_ADD
+		epoll_watch[tid_off + epfd] |= bit;
+	} else if (op == 2) { // EPOLL_CTL_DEL
+		epoll_watch[tid_off + epfd] &= ~bit;
+	} else if (op == 3) { // EPOLL_CTL_MOD
+		epoll_watch[tid_off + epfd] |= bit;
+	} else {
+		return errno(-22); // EINVAL
+	};
 	return 0;
 };
 
-fn tb_epoll_wait(regs: *architecture::registers) u64 = {
+fn tb_epoll_wait(regs: *architecture::registers) bool = {
+	// Returns true when blocked (caller yields via sched::tick).
 	const id = sched::tuxbun_id();
 	const epfd = regs.rdi: size;
-	const events = regs.rsi: uintptr;
-	const maxevents = regs.rsi: int;
-	const timeout = regs.rdx: int;
-	// Stub: return 0 (no events)
-	return 0;
+	const events_ptr = regs.rsi: uintptr;
+	const maxevents = regs.rdx: i64;
+	const timeout_ms = regs.r10: i64;
+
+	if (epfd < 3 || epfd >= 16 || maxevents <= 0) {
+		regs.rax = errno(-9); // EBADF
+		return false;
+	};
+	const tid_off = (id: size) * 16;
+	const t = match (sched::get_thread(id)) {
+		case null => { regs.rax = errno(-3); return false; };
+		case let p: *sched::thread => yield p;
+	};
+	if (t.fdtab[epfd].pipeid != -2) {
+		regs.rax = errno(-9); // EBADF
+		return false;
+	};
+
+	let watched = epoll_watch[tid_off + epfd];
+	let count: i64 = 0;
+	for (let fd: u32 = 0u32; fd < 16u32 && count < maxevents; fd += 1) {
+			const mbit: u32 = (watched >> fd) & 1u32;
+			if (mbit != 0u32) {
+			let ready: bool = false;
+			const pipeid = sched::fd_pipeid(id, fd: size);
+			if (pipeid >= 0) {
+				const p = &sched::pipes[pipeid: size];
+				if (p.rpos != p.wpos || p.readers == 0) {
+					ready = true;
+				};
+			};
+			const sockid = sched::fd_sockid(id, fd: size);
+			if (sockid >= 0) {
+				if (net::sock_poll(sockid, false) || net::sock_poll(sockid, true)) {
+					ready = true;
+				};
+			};
+			if (ready) {
+				const entry = events_ptr + ((count * 16): uintptr);
+				*((entry): *u32) = 1u32; // POLLIN
+				*((entry + 8: uintptr): *u64) = (fd: u64);
+				count += 1;
+			};
+		};
+	};
+
+	if (count > 0) {
+		regs.rax = (count: u64);
+		return false;
+	};
+
+	// Nothing ready: block with timeout.
+	let ms: u64 = 0;
+	if (timeout_ms > 0) {
+		ms = (timeout_ms: u64);
+	} else if (timeout_ms == 0) {
+		regs.rax = 0;
+		return false;
+	} else {
+		ms = 30000;
+	};
+	sched::sleep_start(ms);
+	regs.rax = 0;
+	return true;
 };
 
-fn tb_epoll_pwait(regs: *architecture::registers) u64 = {
-	// epoll_pwait: like epoll_wait but with sigmask
+fn tb_epoll_pwait(regs: *architecture::registers) bool = {
+	// epoll_pwait: like epoll_wait but with sigmask (regs.r8).
 	const id = sched::tuxbun_id();
 	const epfd = regs.rdi: size;
-	const events = regs.rsi: uintptr;
-	const maxevents = regs.rsi: int;
-	const timeout = regs.rdx: int;
-	const sigmask = regs.r10: uintptr;
-	// Stub: return 0
-	return 0;
+	const events_ptr = regs.rsi: uintptr;
+	const maxevents = regs.rdx: i64;
+	const timeout_ms = regs.r10: i64;
+	_ = regs.r8; // sigmask: not yet supported
+
+	if (epfd < 3 || epfd >= 16 || maxevents <= 0) {
+		regs.rax = errno(-9); // EBADF
+		return false;
+	};
+	const tid_off = (id: size) * 16;
+	const t = match (sched::get_thread(id)) {
+		case null => { regs.rax = errno(-3); return false; };
+		case let p: *sched::thread => yield p;
+	};
+	if (t.fdtab[epfd].pipeid != -2) {
+		regs.rax = errno(-9); // EBADF
+		return false;
+	};
+
+	let watched = epoll_watch[tid_off + epfd];
+	let count: i64 = 0;
+	for (let fd: u32 = 0u32; fd < 16u32 && count < maxevents; fd += 1) {
+			const mbit: u32 = (watched >> fd) & 1u32;
+			if (mbit != 0u32) {
+			let ready: bool = false;
+			const pipeid = sched::fd_pipeid(id, fd: size);
+			if (pipeid >= 0) {
+				const p = &sched::pipes[pipeid: size];
+				if (p.rpos != p.wpos || p.readers == 0) {
+					ready = true;
+				};
+			};
+			const sockid = sched::fd_sockid(id, fd: size);
+			if (sockid >= 0) {
+				if (net::sock_poll(sockid, false) || net::sock_poll(sockid, true)) {
+					ready = true;
+				};
+			};
+			if (ready) {
+				const entry = events_ptr + ((count * 16): uintptr);
+				*((entry): *u32) = 1u32; // POLLIN
+				*((entry + 8: uintptr): *u64) = (fd: u64);
+				count += 1;
+			};
+		};
+	};
+
+	if (count > 0) {
+		regs.rax = (count: u64);
+		return false;
+	};
+
+	let ms: u64 = 0;
+	if (timeout_ms > 0) {
+		ms = (timeout_ms: u64);
+	} else if (timeout_ms == 0) {
+		regs.rax = 0;
+		return false;
+	} else {
+		ms = 30000;
+	};
+	sched::sleep_start(ms);
+	regs.rax = 0;
+	return true;
 };
 
 fn tb_close(regs: *architecture::registers) u64 = {
@@ -987,7 +1306,7 @@ fn tb_lseek(regs: *architecture::registers) u64 = {
 	let end: i64 = 0;
 	if (node != ~0z) {
 		let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
-		if (!fs::stat(*(&node: *str), &st)) {
+		if (!fs::stat_node(node, &st)) {
 			return errno(-22);
 		};
 		end = (st.length: i64);
@@ -1142,7 +1461,7 @@ fn tb_pread(regs: *architecture::registers) u64 = {
 			return errno(-9); // EBADF
 		};
 		const buf = asbuf(regs.rsi: uintptr, count);
-		const n = fs::read_at(*(&node: *str), off, buf);
+		const n = fs::read_at_node(node, off, buf);
 		return if (n == 0z) errno(-9) else n: u64;
 	};
 	return errno(-9); // EBADF
@@ -1168,7 +1487,7 @@ fn tb_pwrite(regs: *architecture::registers) u64 = {
 			return errno(-9); // EBADF
 		};
 		const data = asbuf(regs.rsi: uintptr, count);
-		const n = fs::write_at(*(&node: *str), data, off);
+		const n = fs::write_at_node(node, data, off);
 		return if (n == 0z) errno(-9) else n: u64;
 	};
 	return errno(-9); // EBADF
@@ -1196,7 +1515,7 @@ fn tb_llseek(regs: *architecture::registers) u64 = {
 	let end: i64 = 0;
 	if (node != ~0z) {
 		let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
-		if (!fs::stat(*(&node: *str), &st)) {
+		if (!fs::stat_node(node, &st)) {
 			return errno(-22);
 		};
 		end = (st.length: i64);
@@ -1262,10 +1581,10 @@ fn tb_getdents64(regs: *architecture::registers) u64 = {
 			return errno(-9);
 		};
 		let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
-		if (!fs::stat(*(&node: *str), &st) || !st.isdir) {
+		if (!fs::stat_node(node, &st) || !st.isdir) {
 			return errno(-20);
 		};
-		const data = fs::list_path(*(&node: *str));
+		const data = fs::list_node(node);
 		const off = sched::fd_off(id, regs.rdi: size);
 		const start = if (off >= (len(data): u64)) len(data) else (off: size);
 		let n = len(data) - start;
@@ -1286,7 +1605,7 @@ fn tb_getdents64(regs: *architecture::registers) u64 = {
 			if (wrote + reclen > maxn) {
 				break;
 			};
-			put_u64(regs.rsi: uintptr + (wrote: uintptr), (fs::id_of(*(&node: *str)): u64) + 1);
+			put_u64(regs.rsi: uintptr + (wrote: uintptr), (node: u64) + 1);
 			put_u64(regs.rsi: uintptr + (wrote + 8: uintptr), (pos: u64) + 1);
 			put_u16(regs.rsi: uintptr + (wrote + 16: uintptr), reclen: u16);
 			*((regs.rsi: uintptr + (wrote + 18: uintptr)): *u8) = if (st.isdir) 4 else 8;
@@ -1357,33 +1676,51 @@ fn tb_listen(regs: *architecture::registers) u64 = {
 	return 0;
 };
 
-fn tb_accept(regs: *architecture::registers) u64 = {
+fn tb_accept(regs: *architecture::registers) bool = {
+	// Returns true when blocked (caller yields via sched::tick).
 	const id = sched::tuxbun_id();
 	const fd = regs.rdi: size;
 	const sid = sched::fd_sockid(id, fd);
 	if (sid < 0) {
-		return errno(-9); // EBADF
+		regs.rax = errno(-9); // EBADF
+		return false;
 	};
 	const aid = net::sock_accept(sid);
-	if (aid < 0) {
-		return errno(-11); // EAGAIN
+	if (aid >= 0) {
+		// Fill in client address if requested (stub: 0.0.0.0:0).
+		if (regs.rsi != 0) {
+			zero_bytes(regs.rsi: uintptr, 16);
+		};
+		if (regs.rdx != 0) {
+			put_u32off(regs.rdx: uintptr, 0, 16);
+		};
+		const nfd = sched::fd_alloc_socket(id, aid, 3);
+		if (nfd == ~0z) {
+			net::sock_close(aid);
+			net::sock_free(aid);
+			regs.rax = errno(-23); // EMFILE
+			return false;
+		};
+		regs.rax = nfd: u64;
+		return false;
 	};
-	// Fill in client address if requested.
-	if (regs.rsi != 0) {
-		// Stub: return 0.0.0.0:0 (no peer info tracked yet).
-		zero_bytes(regs.rsi: uintptr, 16);
-	};
-	if (regs.rdx != 0) {
-		put_u32off(regs.rdx: uintptr, 0, 16);
-	};
-	const nfd = sched::fd_alloc_socket(id, aid, 3);
-	if (nfd == ~0z) {
-		net::sock_close(aid);
-		net::sock_free(aid);
-		return errno(-23); // EMFILE
-	};
-	return nfd: u64;
+	// No queued connection: block with a timeout so we never hang forever.
+	sched::sleep_start(2000);
+	regs.rax = 0;
+	return true;
 };
+
+// Socket option constants
+def SOL_SOCKET: u32 = 1;
+def SO_ERROR: u32 = 4;
+def SO_TYPE: u32 = 3;
+def SO_SNDBUF: u32 = 7;
+def SO_RCVBUF: u32 = 8;
+def SO_KEEPALIVE: u32 = 9;
+def SO_REUSEADDR: u32 = 2;
+def IPPROTO_TCP: u32 = 6;
+def TCP_NODELAY: u32 = 1;
+def AF_INET: u16 = 2;
 
 fn tb_getsockopt(regs: *architecture::registers) u64 = {
 	const id = sched::tuxbun_id();
@@ -1392,13 +1729,53 @@ fn tb_getsockopt(regs: *architecture::registers) u64 = {
 	if (sid < 0) {
 		return errno(-9);
 	};
-	// level = regs.rsi, optname = regs.rdx, optval = regs.r10, optlen = regs.r8
-	// Stub: return 0 (success)
-	if (regs.r10 != 0 && regs.r8 != 0) {
-		put_u32off(regs.r10: uintptr, 0, 1);
-		put_u32off(regs.r8: uintptr, 0, 4);
+	const level = regs.rsi: u32;
+	const optname = regs.rdx: u32;
+	const optval = regs.r10: uintptr;
+	const optlen = regs.r8: uintptr;
+	if (optval == 0 || optlen == 0) {
+		return errno(-14); // EFAULT
 	};
-	return 0;
+	const s = net::sock_get(sid);
+	if (level == SOL_SOCKET) {
+		if (optname == SO_TYPE) {
+			put_u32off(optval, 0, (s.kind: u32));
+			*((optlen): *i32) = 4;
+			return 0;
+		};
+		if (optname == SO_ERROR) {
+			put_u32off(optval, 0, 0);
+			*((optlen): *i32) = 4;
+			return 0;
+		};
+		if (optname == SO_SNDBUF) {
+			put_u32off(optval, 0, 8192u32);
+			*((optlen): *i32) = 4;
+			return 0;
+		};
+		if (optname == SO_RCVBUF) {
+			put_u32off(optval, 0, 8192u32);
+			*((optlen): *i32) = 4;
+			return 0;
+		};
+		if (optname == SO_KEEPALIVE) {
+			put_u32off(optval, 0, 0);
+			*((optlen): *i32) = 4;
+			return 0;
+		};
+		if (optname == SO_REUSEADDR) {
+			put_u32off(optval, 0, 1);
+			*((optlen): *i32) = 4;
+			return 0;
+		};
+	} else if (level == IPPROTO_TCP) {
+		if (optname == TCP_NODELAY) {
+			put_u32off(optval, 0, 0);
+			*((optlen): *i32) = 4;
+			return 0;
+		};
+	};
+	return errno(-92); // ENOTSUP
 };
 
 fn tb_setsockopt(regs: *architecture::registers) u64 = {
@@ -1408,9 +1785,26 @@ fn tb_setsockopt(regs: *architecture::registers) u64 = {
 	if (sid < 0) {
 		return errno(-9);
 	};
-	// level = regs.rsi, optname = regs.rdx, optval = regs.r10, optlen = regs.r8
-	// Stub: return 0 (success)
-	return 0;
+	const level = regs.rsi: u32;
+	const optname = regs.rdx: u32;
+	const optval = regs.r10: uintptr;
+	const optlen = regs.r8: uintptr;
+	if (optval == 0 || optlen == 0) {
+		return errno(-14); // EFAULT
+	};
+	// Acknowledge known options; no state change needed in this simple stack.
+	if (level == SOL_SOCKET) {
+		if (optname == SO_ERROR || optname == SO_TYPE ||
+				optname == SO_SNDBUF || optname == SO_RCVBUF ||
+				optname == SO_KEEPALIVE || optname == SO_REUSEADDR) {
+			return 0;
+		};
+	} else if (level == IPPROTO_TCP) {
+		if (optname == TCP_NODELAY) {
+			return 0;
+		};
+	};
+	return errno(-92); // ENOTSUP
 };
 
 fn tb_getsockname(regs: *architecture::registers) u64 = {
@@ -1420,11 +1814,18 @@ fn tb_getsockname(regs: *architecture::registers) u64 = {
 	if (sid < 0) {
 		return errno(-9);
 	};
-	// addr = regs.rsi, addrlen = regs.rdx
-	// Stub: return 0.0.0.0:0
-	if (regs.rsi != 0 && regs.rdx != 0) {
-		zero_bytes(regs.rsi: uintptr, 16);
-		put_u32off(regs.rdx: uintptr, 0, 16);
+	const addr = regs.rsi: uintptr;
+	const addrlen = regs.rdx: uintptr;
+	if (addr == 0 || addrlen == 0) {
+		return errno(-14); // EFAULT
+	};
+	const s = net::sock_get(sid);
+	zero_bytes(addr: uintptr, 16);
+	put_u16(addr: uintptr, AF_INET); // sin_family
+	put_u16((addr + 2: uintptr), s.lport); // sin_port (host order)
+	put_u32off(addr: uintptr, 4, s.lip); // sin_addr
+	if (*((addrlen): *i32) > 16) {
+		*((addrlen): *i32) = 16;
 	};
 	return 0;
 };
@@ -1436,11 +1837,21 @@ fn tb_getpeername(regs: *architecture::registers) u64 = {
 	if (sid < 0) {
 		return errno(-9);
 	};
-	// addr = regs.rsi, addrlen = regs.rdx
-	// Stub: return 0.0.0.0:0
-	if (regs.rsi != 0 && regs.rdx != 0) {
-		zero_bytes(regs.rsi: uintptr, 16);
-		put_u32off(regs.rdx: uintptr, 0, 16);
+	const addr = regs.rsi: uintptr;
+	const addrlen = regs.rdx: uintptr;
+	if (addr == 0 || addrlen == 0) {
+		return errno(-14); // EFAULT
+	};
+	const s = net::sock_get(sid);
+	if (!s.connected) {
+		return errno(-107); // ENOTCONN
+	};
+	zero_bytes(addr: uintptr, 16);
+	put_u16(addr: uintptr, AF_INET); // sin_family
+	put_u16((addr + 2: uintptr), s.rport); // sin_port (host order)
+	put_u32off(addr: uintptr, 4, s.rip); // sin_addr
+	if (*((addrlen): *i32) > 16) {
+		*((addrlen): *i32) = 16;
 	};
 	return 0;
 };
@@ -1458,27 +1869,92 @@ fn tb_shutdown(regs: *architecture::registers) u64 = {
 };
 
 fn tb_sendmsg(regs: *architecture::registers) u64 = {
-	// sendmsg: not fully implemented, fall back to sendto
-	const fd = regs.rdi: size;
+	// sendmsg: read msghdr/iovec from userspace, send via sock_sendto
 	const id = sched::tuxbun_id();
+	const fd = regs.rdi: size;
 	const sid = sched::fd_sockid(id, fd);
 	if (sid < 0) {
-		return errno(-9);
+		return errno(-9); // EBADF
 	};
-	// msg = regs.rsi, flags = regs.rdx
-	// Stub: delegate to sendto if possible
-	return errno(-38); // ENOSYS
+	const msg_ptr = regs.rsi: uintptr;
+	// flags = regs.rdx (ignored)
+	// msghdr x86-64 layout: msg_name@0, msg_namelen@8, msg_iov@16, msg_iovlen@24
+	const msg_name = *((msg_ptr): *uintptr);
+	const msg_iov = *((msg_ptr + 16: uintptr): *uintptr);
+	const msg_iovlen = *((msg_ptr + 24: uintptr): *size);
+	if (msg_iov == 0 || msg_iovlen == 0) {
+		return errno(-14); // EFAULT
+	};
+	// Use first iovec entry
+	const iov_base = *((msg_iov): *uintptr);
+	const iov_len = *((msg_iov + 8: uintptr): *size);
+	if (iov_base == 0 || iov_len == 0) {
+		return 0;
+	};
+	const data = asbuf(iov_base, iov_len);
+	// Destination address from msg_name if provided
+	let ip: u32 = 0;
+	let port: u16 = 0;
+	if (msg_name != 0) {
+		if (!sockaddr_in(msg_name, &ip, &port)) {
+			return errno(-22); // EINVAL
+		};
+	};
+	const n = net::sock_sendto(sid, data, ip, port);
+	return if (n < 0) errno(-32) else n: u64; // EPIPE
 };
 
-fn tb_recvmsg(regs: *architecture::registers) u64 = {
-	// recvmsg: not fully implemented
-	return errno(-38); // ENOSYS
+fn tb_recvmsg(regs: *architecture::registers) bool = {
+	// recvmsg: receive data, copy to first iovec, fill in msg_name
+	// Returns true when blocked (caller yields via sched::tick).
+	const id = sched::tuxbun_id();
+	const fd = regs.rdi: size;
+	const sid = sched::fd_sockid(id, fd);
+	if (sid < 0) {
+		regs.rax = errno(-9); // EBADF
+		return false;
+	};
+	const msg_ptr = regs.rsi: uintptr;
+	// flags = regs.rdx (ignored)
+	const msg_name = *((msg_ptr): *uintptr);
+	const msg_iov = *((msg_ptr + 16: uintptr): *uintptr);
+	const msg_iovlen = *((msg_ptr + 24: uintptr): *size);
+	if (msg_iov == 0 || msg_iovlen == 0) {
+		regs.rax = errno(-14); // EFAULT
+		return false;
+	};
+	const iov_base = *((msg_iov): *uintptr);
+	const iov_len = *((msg_iov + 8: uintptr): *size);
+	if (iov_base == 0 || iov_len == 0) {
+		regs.rax = 0;
+		return false;
+	};
+	const buf = asbuf(iov_base, iov_len);
+	let rip: u32 = 0;
+	let rport: u16 = 0;
+	const got = net::sock_recvfrom(sid, buf, &rip, &rport);
+	if (got < 0) {
+		sched::sleep_start(2000);
+		regs.rax = 0;
+		return true;
+	};
+	// Fill in source address if requested
+	if (msg_name != 0) {
+		zero_bytes(msg_name, 16);
+		put_u16(msg_name, 2); // AF_INET
+		put_u16(msg_name + 2, rport);
+		put_u32off(msg_name, 4, rip);
+	};
+	regs.rax = got: u64;
+	return false;
 };
 
 fn tb_accept4(regs: *architecture::registers) u64 = {
-	// accept4: like accept but with flags
-	// flags in regs.r10
-	return tb_accept(regs);
+	// accept4: like accept but with flags (flags in regs.r10, ignored).
+	if (tb_accept(regs)) {
+		return sched::tick(regs);
+	};
+	return regs: uintptr;
 };
 
 fn tb_connect(regs: *architecture::registers) u64 = {
@@ -1518,19 +1994,24 @@ fn tb_sendto(regs: *architecture::registers) u64 = {
 	return if (n < 0) errno(-32) else n: u64;
 };
 
-fn tb_recvfrom(regs: *architecture::registers) u64 = {
+fn tb_recvfrom(regs: *architecture::registers) bool = {
+	// Returns true when blocked (caller yields via sched::tick).
 	const id = sched::tuxbun_id();
 	const fd = regs.rdi: size;
 	const sid = sched::fd_sockid(id, fd);
 	if (sid < 0) {
-		return errno(-9); // EBADF
+		regs.rax = errno(-9); // EBADF
+		return false;
 	};
 	const buf = asbuf(regs.rsi: uintptr, regs.rdx: size);
 	let rip: u32 = 0;
 	let rport: u16 = 0;
 	const got = net::sock_recvfrom(sid, buf, &rip, &rport);
 	if (got < 0) {
-		return errno(-11); // EAGAIN
+		// No data available: block with a timeout.
+		sched::sleep_start(2000);
+		regs.rax = 0;
+		return true;
 	};
 	// Fill in source address if requested.
 	if (regs.r8 != 0) {
@@ -1542,7 +2023,8 @@ fn tb_recvfrom(regs: *architecture::registers) u64 = {
 	if (regs.r9 != 0) {
 		put_u32off(regs.r9: uintptr, 0, 16);
 	};
-	return got: u64;
+	regs.rax = got: u64;
+	return false;
 };
 
 // Bunix node mode keeps permission bits in the low 12 bits and the owner
@@ -1588,7 +2070,7 @@ fn tb_fstat(regs: *architecture::registers) u64 = {
 			return errno(-9);
 		};
 		let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
-		if (!fs::stat(*(&node: *str), &st)) {
+		if (!fs::stat_node(node, &st)) {
 			return errno(-9);
 		};
 		const ino = (node: u64) + 1;
@@ -1672,10 +2154,14 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		regs.rax = tb_epoll_ctl(regs);
 		return regs: uintptr;
 	case 281 => // epoll_wait
-		regs.rax = tb_epoll_wait(regs);
+		if (tb_epoll_wait(regs)) {
+			return sched::tick(regs);
+		};
 		return regs: uintptr;
 	case 282 => // epoll_pwait
-		regs.rax = tb_epoll_pwait(regs);
+		if (tb_epoll_pwait(regs)) {
+			return sched::tick(regs);
+		};
 		return regs: uintptr;
 	case 32 => // dup
 		regs.rax = tb_dup(regs);
@@ -1689,12 +2175,17 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 	case 9 =>
 		regs.rax = tb_mmap(regs);
 		return regs: uintptr;
-	case 10, 11 =>
-		// mprotect/munmap: pages are always writable here; leak them.
-		regs.rax = 0;
+	case 10 =>
+		regs.rax = tb_mprotect(regs);
+		return regs: uintptr;
+	case 11 =>
+		regs.rax = tb_munmap(regs);
 		return regs: uintptr;
 	case 12 =>
-		regs.rax = sched::tux_brk(regs.rdi: uintptr): u64;
+		regs.rax = sched::tux_brk_on(sched::current_thread(regs), regs.rdi: uintptr): u64;
+		return regs: uintptr;
+	case 25 =>
+		regs.rax = tb_mremap(regs);
 		return regs: uintptr;
 	case 13 =>
 		regs.rax = tb_rt_sigaction(regs);
@@ -1792,13 +2283,17 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		regs.rax = tb_connect(regs);
 		return regs: uintptr;
 	case 43 => // accept
-		regs.rax = tb_accept(regs);
+		if (tb_accept(regs)) {
+			return sched::tick(regs);
+		};
 		return regs: uintptr;
 	case 44 => // sendto
 		regs.rax = tb_sendto(regs);
 		return regs: uintptr;
 	case 45 => // recvfrom
-		regs.rax = tb_recvfrom(regs);
+		if (tb_recvfrom(regs)) {
+			return sched::tick(regs);
+		};
 		return regs: uintptr;
 	case 49 => // bind
 		regs.rax = tb_bind(regs);
@@ -1825,7 +2320,9 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		regs.rax = tb_sendmsg(regs);
 		return regs: uintptr;
 	case 47 => // recvmsg
-		regs.rax = tb_recvmsg(regs);
+		if (tb_recvmsg(regs)) {
+			return sched::tick(regs);
+		};
 		return regs: uintptr;
 	case 288 => // accept4
 		regs.rax = tb_accept4(regs);
@@ -1932,7 +2429,7 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		regs.rax = tb_getrandom(regs);
 		return regs: uintptr;
 	case 28 => // madvise
-		regs.rax = 0;
+		regs.rax = tb_madvise(regs);
 		return regs: uintptr;
 	case 37, 38 => // mlock, munlock
 		regs.rax = 0;

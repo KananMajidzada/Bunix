@@ -11,10 +11,11 @@ fn ip_tot(p: []u8, ihl: size) size = {
 
 fn ip_dispatch(src: u32, proto: u8, p: []u8, ihl: size, tot: size) void = {
 	const payload = p[ihl..tot];
+	const dst = rd32(p, 16);
 	if (proto == 1) {
 		icmp_input(src, payload);
 	} else if (proto == 6) {
-		tcp_input(src, payload);
+		tcp_input(src, dst, payload);
 	} else if (proto == 17) {
 		udp_input(src, p[..tot], ihl);
 	};
@@ -109,7 +110,7 @@ export fn ip_input(p: []u8) void = {
 	const src = rd32(p, 12);
 	const dst = rd32(p, 16);
 	const on_us = dst == myip || dst == 0xFFFFFFFF || dst == 0
-		|| dst == (myip | ~mymask);
+		|| dst == (myip | ~mymask) || dst == 0x7F000001;
 	if (!on_us) {
 		// A DHCP reply may be unicast to the offered address before we
 		// own it; the client socket bound to port 68 will judge it.

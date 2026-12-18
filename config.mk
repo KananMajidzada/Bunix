@@ -19,6 +19,10 @@ ARCH = x86_64
 # Boot at the shell. The boot line can override with wm=/other, and make with BOOT_WM=/other.
 BOOT_WM = none
 
+# Enable TuxBun Linux ELF syscall translation layer. Set to 0 to build
+# Bunix without TuxBun (smaller kernel, no Linux binary support).
+TUXBUN ?= 1
+
 # The build in ~/.local/bin has only the "none" display and "wav" audio
 # backends, so it cannot open a window or play through the host's speakers.
 # The system QEMU has gtk/sdl and pulseaudio; use it for `make run`.

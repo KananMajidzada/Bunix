@@ -1749,15 +1749,67 @@ export fn init() void = {
 	link(root, dev);
 	link(root, proc);
 
-	const hello = mknode("hello", false);
-	let hellos: str = "hello from the Bunix File Protocol\n";
-	nodes[hello].content = *(&hellos: *[]u8);
-	link(root, hello);
-
 	// /tuxhello is the TuxBun smoke-test binary (a static Linux ELF).
 	const tux = mknode("tuxhello", false);
 	nodes[tux].content = user::tuxhellos[0].bytes;
 	link(root, tux);
+
+	// /sigtest is the TuxBun signal-delivery test binary (a static Linux ELF).
+	const sig = mknode("sigtest", false);
+	nodes[sig].content = user::sigtests[0].bytes;
+	link(root, sig);
+
+	// /futex_test is the TuxBun futex absolute-timeout test binary.
+	const fut = mknode("futex_test", false);
+	nodes[fut].content = user::futex_tests[0].bytes;
+	link(root, fut);
+
+	// /socktest is the TuxBun socket syscall test binary.
+	const sock = mknode("socktest", false);
+	nodes[sock].content = user::socktests[0].bytes;
+	link(root, sock);
+
+	// /sockopt is the TuxBun getsockopt/getsockname/getpeername test binary.
+	const sockopt = mknode("sockopt", false);
+	nodes[sockopt].content = user::sockopts[0].bytes;
+	link(root, sockopt);
+
+	// /polltest is the TuxBun poll/epoll test binary.
+	const poll = mknode("polltest", false);
+	nodes[poll].content = user::polltests[0].bytes;
+	link(root, poll);
+
+	// /hello is a real static Linux C application.
+	const hello = mknode("hello", false);
+	nodes[hello].content = user::hellos[0].bytes;
+	link(root, hello);
+
+	// /lib/ld-linux-x86-64.so.2 is the TuxBun dynamic linker.
+	const libdir = mknode("lib", true);
+	link(root, libdir);
+	const ldso = mknode("ld-linux-x86-64.so.2", false);
+	nodes[ldso].content = user::ldsos[0].bytes;
+	link(libdir, ldso);
+
+	// /dynhello is a dynamic ELF test binary.
+	const dh = mknode("dynhello", false);
+	nodes[dh].content = user::dynhellos[0].bytes;
+	link(root, dh);
+
+	// /httpd is a static Linux HTTP server (serves on port 8080).
+	const httpd = mknode("httpd", false);
+	nodes[httpd].content = user::httpds[0].bytes;
+	link(root, httpd);
+
+	// /httpserve is a self-contained static Linux HTTP server+client demo.
+	const httpserve = mknode("httpserve", false);
+	nodes[httpserve].content = user::httpserves[0].bytes;
+	link(root, httpserve);
+
+	// /test1 minimal ELF test
+	const test1 = mknode("test1", false);
+	nodes[test1].content = user::test1s[0].bytes;
+	link(root, test1);
 
 	// Ported programs expect /tmp to exist.
 	link(root, mknode("tmp", true));
@@ -2465,6 +2517,15 @@ export fn read_at(path: str, off: u64, dest: []u8) size = {
 	if (id == NOCHILD) {
 		return 0;
 	};
+	return read_at_node(id, off, dest);
+};
+
+// Read from an already-resolved node id (no path lookup). Used by fd-backed
+// reads, which hold a node id rather than a path.
+export fn read_at_node(id: size, off: u64, dest: []u8) size = {
+	if (id == NOCHILD || id >= MAXNODE) {
+		return 0;
+	};
 	const nd = &nodes[id];
 	match (nd.gdsk) {
 	case let g: *fn(buf: []u8, off: u64, n: size) size =>
@@ -2521,6 +2582,14 @@ export fn stat(path: str, out: *filestat) bool = {
 	if (id == NOCHILD) {
 		return false;
 	};
+	return stat_node(id, out);
+};
+
+// Stat an already-resolved node id (no path lookup).
+export fn stat_node(id: size, out: *filestat) bool = {
+	if (id == NOCHILD || id >= MAXNODE) {
+		return false;
+	};
 	const nd = &nodes[id];
 	out.isdir = nd.isdir;
 	out.mtime = nd.mtime: u64;
@@ -2542,6 +2611,23 @@ export fn stat(path: str, out: *filestat) bool = {
 
 export fn id_of(path: str) size = {
 	return lookup(*(&path: *[]u8));
+};
+
+// Resolve an already-known node id (no path lookup).
+export fn id_of_node(id: size) size = {
+	if (id == NOCHILD || id >= MAXNODE) {
+		return NOCHILD;
+	};
+	return id;
+};
+
+// List an already-resolved directory node id (no path lookup).
+export fn list_node(id: size) []u8 = {
+	if (id == NOCHILD || id >= MAXNODE) {
+		let empty: []u8 = [];
+		return empty;
+	};
+	return listdir(id);
 };
 
 export fn cat(path: str) []u8 = {
@@ -2600,6 +2686,15 @@ export fn write_file(path: str, data: []u8) size = {
 export fn write_at(path: str, data: []u8, off: u64) size = {
 	const id = lookup(*(&path: *[]u8));
 	if (id == NOCHILD) {
+		return 0;
+	};
+	return write_at_node(id, data, off);
+};
+
+// Write to an already-resolved node id (no path lookup). Used by fd-backed
+// writes, which hold a node id rather than a path.
+export fn write_at_node(id: size, data: []u8, off: u64) size = {
+	if (id == NOCHILD || id >= MAXNODE) {
 		return 0;
 	};
 	const nd = &nodes[id];

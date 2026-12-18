@@ -23,6 +23,10 @@ let shellbuf: [64]u8 = [0...];
 let shelllen: size = 0;
 let shellset = false;
 
+let tuxbuf: [8]u8 = [0...];
+let tuxlen: size = 0;
+let tuxset = false;
+
 let editbuf: [64]u8 = [0...];
 let editlen: size = 0;
 let editsset = false;
@@ -119,6 +123,11 @@ fn apply(key: []u8, val: []u8, override: bool) void = {
 			editlen = copy_str(editbuf[..], val);
 			editsset = true;
 		};
+	} else if (eq(key, "tuxbun")) {
+		if ((override || !tuxset) && len(val) > 0) {
+			tuxlen = copy_str(tuxbuf[..], val);
+			tuxset = true;
+		};
 	};
 };
 
@@ -177,6 +186,21 @@ export fn config_editor() []u8 = {
 	return editbuf[..editlen];
 };
 
+export fn config_tuxbun() []u8 = {
+	if (tuxlen == 0) {
+		const d = "1";
+		return *(&d: *[]u8);
+	};
+	return tuxbuf[..tuxlen];
+};
+
+export fn config_tuxbun_enabled() bool = {
+	if (tuxlen == 0) {
+		return true;
+	};
+	return tuxbuf[0] == ('1': u8);
+};
+
 fn put_str(buf: []u8, at: *size, s: str) void = {
 	const b = *(&s: *[]u8);
 	for (let i = 0z; i < len(b) && *at < len(buf); i += 1) {
@@ -226,6 +250,8 @@ export fn config_text(buf: []u8) size = {
 	put_bytes(buf, &at, config_shell());
 	put_str(buf, &at, "\neditor=");
 	put_bytes(buf, &at, config_editor());
+	put_str(buf, &at, "\ntuxbun=");
+	put_bytes(buf, &at, config_tuxbun());
 	put_str(buf, &at, "\n");
 	return at;
 };

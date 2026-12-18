@@ -1265,6 +1265,106 @@ def case_tuxbun(ctx, res):
         ask(b, res, "echo alive", "alive", 15, "tuxbun_shell_alive")
 
 
+def case_sigtest(ctx, res):
+    # /sigtest is a static Linux ELF (tests/fixtures/sigtest.s): it installs
+    # a signal handler via rt_sigaction, sends itself SIG(1) via kill, and
+    # verifies the handler ran before returning to userspace (prints SIG_OK).
+    with ctx.boot("tuxbun") as b:
+        if not booted(b, res, "sigtest_boot_prompt"):
+            return
+        ask(b, res, "/sigtest", "SIG_OK", 20, "sigtest_delivery")
+
+
+def case_futex(ctx, res):
+    # /futex_test is a static Linux ELF (tests/fixtures/futex_test.s): it
+    # verifies FUTEX_WAIT with an absolute timeout already in the past returns
+    # ETIMEDOUT (-110) immediately instead of blocking forever.
+    with ctx.boot("tuxbun") as b:
+        if not booted(b, res, "futex_test_boot_prompt"):
+            return
+        ask(b, res, "/futex_test", "FUTEX_OK", 20, "futex_abs_timeout")
+
+
+def case_socktest(ctx, res):
+    # /socktest is a static Linux ELF (tests/fixtures/socktest.s): it
+    # exercises socket/bind/listen/accept/connect/sendto/close through the
+    # TuxBun translation table onto the Bunix net stack.
+    with ctx.boot("tuxbun") as b:
+        if not booted(b, res, "socktest_boot_prompt"):
+            return
+        ask(b, res, "/socktest", "SOCK_OK", 25, "socktest_syscalls")
+
+
+def case_sockopt(ctx, res):
+    # /sockopt is a static Linux ELF (tests/fixtures/sockopt_test.s): it
+    # exercises getsockname/getpeername/getsockopt through the TuxBun
+    # translation table onto the Bunix net stack.
+    with ctx.boot("tuxbun") as b:
+        if not booted(b, res, "sockopt_boot_prompt"):
+            return
+        ask(b, res, "/sockopt", "SOCKOPT OK", 25, "sockopt_syscalls")
+
+
+def case_polltest(ctx, res):
+    # /polltest is a static Linux ELF (tests/fixtures/polltest.s): it
+    # exercises poll/epoll_create1/epoll_ctl/epoll_wait/epoll_pwait through
+    # the TuxBun translation table.
+    with ctx.boot("tuxbun") as b:
+        if not booted(b, res, "polltest_boot_prompt"):
+            return
+        ask(b, res, "/polltest", "POLL_OK", 25, "polltest_epoll")
+
+
+def case_hello_static(ctx, res):
+    # /hello is a real static Linux C application compiled with gcc -static.
+    # Tests argv handling, write, exit code.
+    with ctx.boot("tuxbun") as b:
+        if not booted(b, res, "hello_boot_prompt"):
+            return
+        ask(b, res, "/hello", ">>>HELLO_BASIC<<<", 20, "hello_basic")
+        ask(b, res, "/hello arg123", "arg123", 10, "hello_argv")
+
+
+def case_dynhello(ctx, res):
+    # /dynhello is a dynamic Linux ELF (tests/fixtures/dynhello.s) that
+    # uses /lib/ld-linux-x86-64.so.2 as its interpreter. Exercises ld.so
+    # segment loading + R_X86_64_RELATIVE relocations.
+    with ctx.boot("tuxbun") as b:
+        if not booted(b, res, "dynhello_boot_prompt"):
+            return
+        # First check if file is accessible by trying to execute it
+        # Use shell to capture output (may fail if ld.so fails)
+        b.send("ls -la /dynhello\n")
+        ok = b.wait_text("dynhello", 10)
+        res.check("dynhello_ls", ok)
+        # Also check if ld.so exists
+        b.send("ls -la /lib/ld-linux-x86-64.so.2\n")
+        ok = b.wait_text("ld-linux", 10)
+        res.check("ldso_exists", ok)
+        # Try executing with more detail
+        b.send("/dynhello\n")
+        # Wait for either success or error message
+        ok = b.wait_text("DYNHELLO_OK", 5)
+        res.check("dynhello_direct", ok)
+        if not ok:
+            # Check if "cannot run" was printed
+            b.send("\n")
+            b.wait_text(PROMPT, 5)
+            # Now check what error was printed - look for "cannot run"
+            ok2 = b.wait_text("cannot run", 2)
+            res.check("dynhello_cannot_run", ok2)
+            # Now check exit code
+            b.send("echo EXIT_CODE=$?\n")
+            ok3 = b.wait_text("EXIT_CODE", 5)
+            res.check("dynhello_exit_code", ok3)
+            # Try to capture the actual exit code value
+            b.send("echo $?\n")
+            b.wait_text(PROMPT, 5)
+        # Also check if ld.so exists
+        b.send("ls -la /lib/ld-linux-x86-64.so.2\n")
+        b.wait_text("ld-linux", 10)
+
+
 CASES = [
     ("shell", case_shell, False),
     ("perf", case_perf, False),
@@ -1286,6 +1386,13 @@ CASES = [
     ("net", case_net, False),
     ("cfg", case_cfg, False),
     ("tuxbun", case_tuxbun, False),
+    ("sigtest", case_sigtest, False),
+    ("futex", case_futex, False),
+    ("socktest", case_socktest, False),
+    ("sockopt", case_sockopt, False),
+    ("polltest", case_polltest, False),
+    ("hello_static", case_hello_static, False),
+    ("dynhello", case_dynhello, False),
     ("doom", case_doom, True),
 ]
 

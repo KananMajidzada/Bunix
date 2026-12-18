@@ -1,4 +1,6 @@
 use architecture;
+use console;
+use config_build;
 use fs;
 use mem;
 use paging;
@@ -35,9 +37,9 @@ export fn reserve() void = {
 	mem::reserve(BASE: uintptr, WINDOW);
 };
 
-export fn run(arg: str) size = run_with(arg, false);
+export fn run(arg: str) size = run_with(arg, false, false);
 
-export fn run_fresh(arg: str) size = run_with(arg, true);
+export fn run_fresh(arg: str) size = run_with(arg, true, false);
 
 // Program names match by last path element.
 fn pick(b: []u8) int = {
@@ -98,6 +100,7 @@ fn finish(
 	image_end: u64,
 	payload: []u8,
 	fresh: bool,
+	tuxbun: bool,
 	cmd: []u8,
 ) size = {
 	// Keep a byte for the C runtime's terminator.
@@ -128,6 +131,7 @@ fn finish(
 		space,
 		image_end: uintptr,
 		HEAP_END: uintptr,
+		tuxbun,
 	);
 	if (id != sched::NOID) {
 		fs::ns_install(id, fresh);
@@ -208,6 +212,7 @@ fn stk_u64(top: uintptr, va: u64, v: u64) void = {
 fn finish_tuxbun(
 	space: uintptr,
 	entry: u64,
+	main_entry: u64,
 	image_end: u64,
 	path: []u8,
 	phdr: u64,
@@ -238,15 +243,14 @@ fn finish_tuxbun(
 	stk_put(topframe, execva, path);
 	stk_u64(topframe, execva + (len(path): u64), 0);
 	// auxv pairs: PHDR PHENT PAGESZ HWCAP CLKTCK ENTRY UID EUID GID EGID
-	// RANDOM EXECFN NULL.
+	// RANDOM EXECFN NULL. (No envp - minimal ld.so expects auxv right after argv)
 	const naux = 13u64;
-	const vecbytes = (4 + naux * 2 + 1) * 8;
+	const vecbytes = (3 + naux * 2 + 1) * 8;
 	let vec = (cur - vecbytes) & ~15u64;
 	stk_u64(topframe, vec, 1);
 	stk_u64(topframe, vec + 8, execva);
 	stk_u64(topframe, vec + 16, 0);
-	stk_u64(topframe, vec + 24, 0);
-	let at = vec + 32;
+	let at = vec + 24;
 	for (let i = 0u64; i < naux; i += 1) {
 		let key = 0u64;
 		let val = 0u64;
@@ -256,7 +260,7 @@ fn finish_tuxbun(
 		case 2 => { key = 5; val = 4096; };
 		case 3 => { key = 6; val = 0; };
 		case 4 => { key = 7; val = 100; };
-		case 5 => { key = 9; val = entry; };
+		case 5 => { key = 9; val = main_entry; };
 		case 6 => { key = 11; val = 0; };
 		case 7 => { key = 12; val = 0; };
 		case 8 => { key = 13; val = 0; };
@@ -270,92 +274,89 @@ fn finish_tuxbun(
 		stk_u64(topframe, at + 8, val);
 		at += 16;
 	};
-	const id = sched::spawn_user(
-		entry: uintptr,
-		vec: uintptr,
-		0,
-		0,
-		space,
-		image_end: uintptr,
-		HEAP_END: uintptr,
-	);
+	const e: uintptr = (entry: uintptr);
+	const u: uintptr = (vec: uintptr);
+	const h: uintptr = (image_end: uintptr);
+	const he: uintptr = (HEAP_END: uintptr);
+	const id = sched::spawn_user(e, u, 0, 0, space, h, he, true);
 	if (id != sched::NOID) {
-		sched::set_tuxbun(id);
+		if (config_build::tuxbun_enabled) {
+			sched::set_tuxbun(id);
+		};
 		fs::ns_install(id, false);
 		sched::set_cmd(id, path);
 	};
 	return id;
 };
 
-// Flat x86-64 image linked at BASE, mapped from its program headers.
-fn run_elf(path: []u8, payload: []u8) size = {
+// Map an ELF file into a new address space.
+// Returns (space, entry, hi, phdr_va) or (0,0,0,0) on failure.
+fn map_elf_file(
+	path: str,
+	space: *uintptr,
+	entry: *u64,
+	hi: *u64,
+	phdr_va: *u64,
+	has_entry: *bool,
+) size = {
 	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
 	if (!fs::stat(*(&path: *str), &st) || st.isdir || st.length < 64) {
-		return sched::NOID;
+		console::print("DBG: stat failed\n");
+		return 0;
 	};
-	const bytes = mem::frames_alloc(roundup(st.length) / PAGE);
+	const pages = roundup(st.length) / PAGE;
+	const bytes = mem::frames_alloc(pages);
 	if (bytes == 0) {
-		return sched::NOID;
+		console::print("DBG: frames_alloc failed\n");
+		return 0;
 	};
 	const got = fs::read(*(&path: *str), slice_of(bytes, st.length: size));
 	if (got < 64) {
+		console::print("DBG: read too short\n");
 		mem::release(bytes);
-		return sched::NOID;
+		return 0;
 	};
 	if (*((bytes + 4: uintptr): *u8) != ELFCLASS64) {
+		console::print("DBG: not ELF64\n");
 		mem::release(bytes);
-		return sched::NOID;
+		return 0;
 	};
 	const etype = *((bytes + 16: uintptr): *u16);
 	if (etype != ETEXEC && etype != ETDYN) {
+		console::print("DBG: wrong ELF type\n");
 		mem::release(bytes);
-		return sched::NOID;
+		return 0;
 	};
-	const entry = *((bytes + 24: uintptr): *u64);
+	const ent = *((bytes + 24: uintptr): *u64);
 	const phoff = *((bytes + 32: uintptr): *u64);
 	const phnum = *((bytes + 56: uintptr): *u16);
 	const phent = *((bytes + 54: uintptr): *u16);
 	if (phent: u64 < PHENT || phnum == 0 || phnum > MAXPH) {
+		console::print("DBG: bad phdrs\n");
 		mem::release(bytes);
-		return sched::NOID;
+		return 0;
 	};
 	if (phoff + phnum: u64 * phent: u64 > st.length) {
+		console::print("DBG: phdrs beyond file\n");
 		mem::release(bytes);
-		return sched::NOID;
+		return 0;
 	};
 
 	let lo = ~0u64;
-	let hi = 0u64;
-	let interp = false;
-	let interp_path: [256]u8 = [0...];
-	let interp_len: size = 0;
-	let phdr_va = 0u64;
+	let h = 0u64;
+	let pdr = 0u64;
 	for (let i = 0u16; i < phnum; i += 1) {
 		const ph = bytes + (phoff + (i: u64) * phent: u64): uintptr;
 		const ptype = *((ph): *u32);
-		if (ptype == 3) {
-			// PT_INTERP: dynamic linker path
-			interp = true;
-			const poff = *((ph + 8: uintptr): *u64);
-			const filesz = *((ph + 32: uintptr): *u64);
-			if (poff + filesz <= st.length && filesz < 255) {
-				for (let j = 0z; j < filesz: size; j += 1) {
-					interp_path[j] = *((bytes + (poff + j: u64): uintptr): *u8);
-				};
-				interp_len = filesz: size;
-				interp_path[interp_len] = 0;
-			};
-			continue;
-		};
 		if (ptype == 6) {
-			phdr_va = *((ph + 16: uintptr): *u64);
+			pdr = *((ph + 16: uintptr): *u64);
 			continue;
 		};
 		if (ptype != PTLOAD) {
 			continue;
 		};
-		if (phdr_va == 0) {
-			phdr_va = *((ph + 16: uintptr): *u64)
+		if (pdr == 0) {
+			pdr = *((ph + 16: uintptr): *u64)
 				- *((ph + 8: uintptr): *u64) + phoff;
 		};
 		const start = *((ph + 16: uintptr): *u64) & ~(PAGE - 1);
@@ -363,31 +364,31 @@ fn run_elf(path: []u8, payload: []u8) size = {
 		if (start < lo) {
 			lo = start;
 		};
-		if (end > hi) {
-			hi = end;
+		if (end > h) {
+			h = end;
 		};
 	};
-	if (lo >= hi || lo < BASE || hi >= HEAP_END) {
+	if (lo >= h || lo < BASE || h >= HEAP_END) {
+		console::print("DBG: vaddr validation failed\n");
 		mem::release(bytes);
-		return sched::NOID;
+		return 0;
 	};
 
-	const span = hi - lo;
+	const span = h - lo;
 	const frames = mem::frames_alloc(span / PAGE);
 	if (frames == 0) {
 		mem::release(bytes);
-		return sched::NOID;
+		return 0;
 	};
-	const space = paging::space_new();
-	if (space == 0) {
+	const sp = paging::space_new();
+	if (sp == 0) {
 		mem::release(frames);
 		mem::release(bytes);
-		return sched::NOID;
+		return 0;
 	};
 	for (let i = 0u64; i < span / PAGE; i += 1) {
-		paging::map_user(space, lo + i * PAGE, frames + (i * PAGE): uintptr, true);
+		paging::map_user(sp, lo + i * PAGE, frames + (i * PAGE): uintptr, true);
 	};
-	// Fresh frames are not zeroed: clear the BSS gap.
 	const zero_words = span / 8;
 	if (zero_words > 0) {
 		architecture::store64(frames, 0, zero_words: size);
@@ -403,11 +404,11 @@ fn run_elf(path: []u8, payload: []u8) size = {
 		const poff = *((ph + 8: uintptr): *u64);
 		const vaddr = *((ph + 16: uintptr): *u64);
 		const filesz = *((ph + 32: uintptr): *u64);
-		if (vaddr < lo || vaddr > hi) {
+		if (vaddr < lo || vaddr > h) {
 			continue;
 		};
 		const dst = frames + (vaddr - lo): uintptr;
-		const room = hi - vaddr;
+		const room = h - vaddr;
 		let n = filesz;
 		if (n > room) {
 			n = room;
@@ -419,23 +420,128 @@ fn run_elf(path: []u8, payload: []u8) size = {
 			architecture::memcpy(dst, bytes + (poff: uintptr), n: size);
 		};
 	};
-	// No .entry section: a Linux binary. Dynamic ones need an interp
-	// loader; static ones run now.
-	const tuxbun = !has_entry_section(bytes, st.length);
-	if (tuxbun && interp) {
-		mem::release(bytes);
-		// Load the dynamic linker (interpreter) instead
-		const interp_str = interp_path[..interp_len];
-		return run_elf(interp_str, path);
-	};
+	*has_entry = has_entry_section(bytes, st.length);
 	mem::release(bytes);
-	if (tuxbun) {
-		return finish_tuxbun(space, entry, hi, path, phdr_va);
+	*space = sp;
+	*entry = ent;
+	*hi = h;
+	*phdr_va = pdr;
+	return 1;
+};
+// Flat x86-64 image linked at BASE, mapped from its program headers.
+fn run_elf(path: []u8, payload: []u8) size = {
+	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
+	if (!fs::stat(*(&path: *str), &st) || st.isdir || st.length < 64) {
+		return sched::NOID;
 	};
-	return finish(space, entry, hi, payload, false, path);
+	const hdr_pages = roundup(st.length) / PAGE;
+	const hdr_bytes = mem::frames_alloc(hdr_pages);
+	if (hdr_bytes == 0) {
+		return sched::NOID;
+	};
+	const got = fs::read(*(&path: *str), slice_of(hdr_bytes, st.length: size));
+	if (got < 64) {
+		mem::release(hdr_bytes);
+		return sched::NOID;
+	};
+	if (*((hdr_bytes + 4: uintptr): *u8) != ELFCLASS64) {
+		mem::release(hdr_bytes);
+		return sched::NOID;
+	};
+	const etype = *((hdr_bytes + 16: uintptr): *u16);
+	if (etype != ETEXEC && etype != ETDYN) {
+		mem::release(hdr_bytes);
+		return sched::NOID;
+	};
+	const m_entry = *((hdr_bytes + 24: uintptr): *u64);
+	const m_phoff = *((hdr_bytes + 32: uintptr): *u64);
+	const m_phnum = *((hdr_bytes + 56: uintptr): *u16);
+	const m_phent = *((hdr_bytes + 54: uintptr): *u16);
+	if (m_phent: u64 < PHENT || m_phnum == 0 || m_phnum > MAXPH) {
+		mem::release(hdr_bytes);
+		return sched::NOID;
+	};
+	if (m_phoff + m_phnum: u64 * m_phent: u64 > st.length) {
+		mem::release(hdr_bytes);
+		return sched::NOID;
+	};
+
+	let interp = false;
+	let interp_path: [256]u8 = [0...];
+	let interp_len: size = 0;
+	let m_phdr_va = 0u64;
+	for (let i = 0u16; i < m_phnum; i += 1) {
+		const ph = hdr_bytes + (m_phoff + (i: u64) * m_phent: u64): uintptr;
+		const ptype = *((ph): *u32);
+		if (ptype == 3) {
+			interp = true;
+			const poff = *((ph + 8: uintptr): *u64);
+			const filesz = *((ph + 32: uintptr): *u64);
+			if (poff + filesz <= st.length && filesz < 255) {
+				let n = filesz: size;
+				if (n > 0 && *((hdr_bytes + (poff + (n - 1): u64): uintptr): *u8) == 0) {
+					n -= 1;
+				};
+				for (let j = 0z; j < n; j += 1) {
+					interp_path[j] = *((hdr_bytes + (poff + j: u64): uintptr): *u8);
+				};
+				interp_len = n;
+				interp_path[interp_len] = 0;
+			};
+			continue;
+		};
+		if (ptype == 6) {
+			m_phdr_va = *((ph + 16: uintptr): *u64);
+			continue;
+		};
+		if (ptype != PTLOAD) {
+			continue;
+		};
+		if (m_phdr_va == 0) {
+			m_phdr_va = *((ph + 16: uintptr): *u64)
+				- *((ph + 8: uintptr): *u64) + m_phoff;
+		};
+	};
+	mem::release(hdr_bytes);
+
+	if (interp) {
+		// Dynamic ELF: load interpreter, pass main program info to finish_tuxbun.
+		const interp_str = interp_path[..interp_len];
+		let isp: uintptr = 0;
+		let ientry: u64 = 0;
+		let ihi: u64 = 0;
+		let iphdr: u64 = 0;
+		let _he: bool = false;
+		if (map_elf_file(*(&interp_str: *str), &isp, &ientry, &ihi, &iphdr, &_he) == 0) {
+			return sched::NOID;
+		};
+		if (isp == 0) {
+			return sched::NOID;
+		};
+		// For dynamic ELFs, main program is loaded by ld.so at runtime.
+		// Don't validate main program's virtual addresses against BASE/HEAP_END.
+		return finish_tuxbun(isp, ientry, m_entry, ihi, path, m_phdr_va);
+	};
+
+	let isp: uintptr = 0;
+	let ientry: u64 = 0;
+	let ihi: u64 = 0;
+	let iphdr: u64 = 0;
+	let he: bool = false;
+	if (map_elf_file(*(&path: *str), &isp, &ientry, &ihi, &iphdr, &he) == 0) {
+		return sched::NOID;
+	};
+	if (isp == 0) {
+		return sched::NOID;
+	};
+		if (he) {
+			return finish(isp, ientry, ihi, payload, false, true, path);
+		};
+	return finish_tuxbun(isp, ientry, ientry, ihi, path, iphdr);
 };
 
-export fn run_with(arg: str, fresh: bool) size = {
+
+export fn run_with(arg: str, fresh: bool, tuxbun: bool) size = {
 	const b = *(&arg: *[]u8);
 
 	// Check filesystem paths before built-ins: pick() matches the last element.
@@ -487,5 +593,5 @@ export fn run_with(arg: str, fresh: bool) size = {
 		*((frames + (i: uintptr)): *u8) = 0;
 	};
 
-	return finish(space, entry, BASE + image_bytes, payload, fresh, b);
+	return finish(space, entry, BASE + image_bytes, payload, fresh, tuxbun, b);
 };

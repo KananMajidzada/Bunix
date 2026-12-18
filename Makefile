@@ -28,9 +28,9 @@ PROG_BINS = $(addprefix build/prog_,$(addsuffix .bin,$(PROGS)))
 all: bunix.bin
 
 # HAREPATH=. keeps the build on this tree's runtime and modules.
-bunix: build/doom1.wad user/tuxhello.ha user/blob.ha user/progs.ha user/progs.s user/hdrs.ha \
+bunix: build/doom1.wad user/tuxhello.ha user/sigtest.ha user/futex_test.ha user/socktest.ha user/sockopt.ha user/polltest.ha user/ldso.ha user/dynhello.ha user/blob.ha user/progs.ha user/progs.s user/hdrs.ha \
 	       user/src.ha user/csrc.ha user/crt.ha user/libc.ha user/bootsec.ha \
-	       user/wad.ha user/bootwm.ha user/wad.s $(SRCS)
+	       user/wad.ha user/bootwm.ha config_build/config_build.ha user/wad.s $(SRCS)
 	HAREPATH=. $(HARE) build -F -a$(ARCH) -o $@
 
 # QEMU wants 32-bit ELF; pass a flat image and let rt/start.s go long.
@@ -61,6 +61,14 @@ user/bootwm.ha: FORCE
 	@cmp -s $@.tmp $@ || mv $@.tmp $@
 	@rm -f $@.tmp
 
+# Generated from TUXBUN make variable. Controls whether the TuxBun Linux
+# ELF syscall translation layer is compiled into the kernel.
+config_build/config_build.ha: FORCE
+	@mkdir -p config_build
+	@python3 -c 'import sys; open(sys.argv[2], "w").write("export const tuxbun_enabled: bool = %s;\n" % ("true" if sys.argv[1] == "1" else "false"))' '$(TUXBUN)' $@.tmp
+	@cmp -s $@.tmp $@ || mv $@.tmp $@
+	@rm -f $@.tmp
+
 # Define TCC_DIR early: later wildcard prerequisites need it at parse time.
 TCC_DIR = tools/tcc
 
@@ -82,10 +90,80 @@ user/tuxhello.ha: build/tuxhello.elf tools/embed.py
 	cp build/tuxhello.elf build/tuxstage/tuxhello
 	python3 tools/embed.py build/tuxstage $@ tuxhello
 
+user/sigtest.ha: build/sigtest.elf tools/embed.py
+	@mkdir -p build/sigstage
+	cp build/sigtest.elf build/sigstage/sigtest
+	python3 tools/embed.py build/sigstage $@ sigtest
+
+user/futex_test.ha: build/futex_test.elf tools/embed.py
+	@mkdir -p build/futexstage
+	cp build/futex_test.elf build/futexstage/futex_test
+	python3 tools/embed.py build/futexstage $@ futex_test
+
+build/futex_test.elf: tests/fixtures/futex_test.s
+	@mkdir -p build
+	as -o build/futex_test.o $<
+	ld -static -o $@ build/futex_test.o
+
+user/socktest.ha: build/socktest.elf tools/embed.py
+	@mkdir -p build/sockstage
+	cp build/socktest.elf build/sockstage/socktest
+	python3 tools/embed.py build/sockstage $@ socktest
+
+build/socktest.elf: tests/fixtures/socktest.s
+	@mkdir -p build
+	as -o build/socktest.o $<
+	ld -static -o $@ build/socktest.o
+
+user/sockopt.ha: build/sockopt.elf tools/embed.py
+	@mkdir -p build/sockoptstage
+	cp build/sockopt.elf build/sockoptstage/sockopt
+	python3 tools/embed.py build/sockoptstage $@ sockopt
+
+build/sockopt.elf: tests/fixtures/sockopt_test.s
+	@mkdir -p build
+	as -o build/sockopt.o $<
+	ld -static -o $@ build/sockopt.o
+
+user/polltest.ha: build/polltest.elf tools/embed.py
+	@mkdir -p build/pollstage
+	cp build/polltest.elf build/pollstage/polltest
+	python3 tools/embed.py build/pollstage $@ polltest
+
+build/polltest.elf: tests/fixtures/polltest.s
+	@mkdir -p build
+	as -o build/polltest.o $<
+	ld -static -o $@ build/polltest.o
+
 build/tuxhello.elf: tests/fixtures/tuxhello.s
 	@mkdir -p build
 	as -o build/tuxhello.o $<
 	ld -static -o $@ build/tuxhello.o
+
+build/sigtest.elf: tests/fixtures/sigtest.s
+	@mkdir -p build
+	as -o build/sigtest.o $<
+	ld -static -o $@ build/sigtest.o
+
+build/ldso.elf: tests/fixtures/ldso.s
+	@mkdir -p build
+	as -o build/ldso.o $<
+	ld -static -o $@ build/ldso.o
+
+user/ldso.ha: build/ldso.elf tools/embed.py
+	@mkdir -p build/ldsostage
+	cp build/ldso.elf build/ldsostage/ld-linux-x86-64.so.2
+	python3 tools/embed.py build/ldsostage $@ ldso
+
+build/dynhello.elf: tests/fixtures/dynhello.s
+	@mkdir -p build
+	as -o build/dynhello.o $<
+	ld -pie -dynamic-linker /lib/ld-linux-x86-64.so.2 -nostdlib -o $@ build/dynhello.o
+
+user/dynhello.ha: build/dynhello.elf tools/embed.py
+	@mkdir -p build/dynstg
+	cp build/dynhello.elf build/dynstg/dynhello
+	python3 tools/embed.py build/dynstg $@ dynhello
 
 user/src.ha: $(wildcard $(TCC_DIR)/examples/*.c) tools/embed.py
 	python3 tools/embed.py $(TCC_DIR)/examples $@ src

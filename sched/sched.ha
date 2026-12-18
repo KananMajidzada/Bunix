@@ -190,6 +190,8 @@ export type thread = struct {
 	tuxbun_saved_rip: u64,
 	tuxbun_saved_rsp: u64,
 	tuxbun_saved_rflags: u64,
+	// TuxBun: memory mapping tracking for mprotect/munmap/mremap
+	tuxbun_mmaps: [32]mmmap,
 	// Scheduler priority (0 = idle, higher = more important).
 	// pick_next() selects the highest-priority runnable thread.
 	prio: u8,
@@ -203,6 +205,16 @@ export type thread = struct {
 // each area is aligned by hand. 512 bytes of state, 64 bytes of slack.
 def FPU_SZ: size = 1024;
 def FPU_ALIGN: uintptr = 64;
+
+// TuxBun memory mapping entry for mprotect/munmap/mremap
+export type mmmap = struct {
+	addr: uintptr,
+	length: size,
+	prot: u32,
+	flags: u32,
+	valid: bool,
+};
+
 let fpuareas: [MAXTHREADS][FPU_SZ]u8 = [[0...], [0...], [0...], [0...],
 	[0...], [0...], [0...], [0...], [0...], [0...], [0...], [0...],
 	[0...], [0...], [0...], [0...]];
@@ -239,6 +251,7 @@ export let threads: [MAXTHREADS]thread = [thread {
 	tuxbun_saved_rip = 0,
 	tuxbun_saved_rsp = 0,
 	tuxbun_saved_rflags = 0,
+	tuxbun_mmaps = [mmmap { addr = 0, length = 0, prot = 0, flags = 0, valid = false }...],
 	prio = 128,
 	base_prio = 128,
 	futex_waiting = ~0u64,
@@ -246,6 +259,11 @@ export let threads: [MAXTHREADS]thread = [thread {
 
 export let nthreads: size = 0;
 let current: size = 0;
+
+// Thread owning the active syscall cell; set together with syscall_cell at
+// every switch so the syscall handler can route tuxbun vs native by the real
+// caller even when Hare's `current` is stale in the handler.
+let syscall_thread: size = 0;
 
 export let reap_hook: nullable *fn(id: size) void = null;
 export let key_hook: nullable *fn(ch: u8, mods: u8) bool = null;
@@ -312,6 +330,7 @@ export fn start() void = {
 		tuxbun_saved_rip = 0,
 		tuxbun_saved_rsp = 0,
 		tuxbun_saved_rflags = 0,
+		tuxbun_mmaps = [mmmap { addr = 0, length = 0, prot = 0, flags = 0, valid = false }...],
 		prio = 128,
 		base_prio = 128,
 		futex_waiting = ~0u64,
@@ -530,6 +549,23 @@ export fn redirect_advance(id: size, n: u64) void = {
 };
 
 export fn current_id() size = {
+	return current;
+};
+
+// Resolve the thread that owns the active syscall frame. The handler runs on
+// the interrupted thread's kernel stack, so the frame pointer lies within that
+// thread's stack range. Hare's global `current` can lag behind the thread the
+// CPU actually switched to, which would route a TuxBun syscall to the native
+// table; derive the owner from the frame instead.
+export fn current_thread(regs: *architecture::registers) size = {
+	const p = regs: uintptr;
+	const lo = (STACK_PAGES * 4096): uintptr;
+	for (let i = 0z; i < nthreads; i += 1) {
+		const k = threads[i].kernel: uintptr;
+		if (k != 0 && p >= (k - lo) && p < k) {
+			return i;
+		};
+	};
 	return current;
 };
 
@@ -778,6 +814,7 @@ export fn enter(id: size, stack: uintptr, fp: uintptr, space: uintptr) void = {
 		tuxbun_saved_rip = 0,
 		tuxbun_saved_rsp = 0,
 		tuxbun_saved_rflags = 0,
+		tuxbun_mmaps = [mmmap { addr = 0, length = 0, prot = 0, flags = 0, valid = false }...],
 		prio = 128,
 		base_prio = 128,
 		futex_waiting = ~0u64,
@@ -822,6 +859,7 @@ export fn spawn_user(
 	space: uintptr,
 	heap: uintptr,
 	heap_end: uintptr,
+	tuxbun: bool,
 ) size = {
 	const id = free_slot();
 	if (id == NOID) {
@@ -842,8 +880,14 @@ export fn spawn_user(
 	put(fp, 160, ustack);
 	put(fp, 168, RING3_DATA);
 	enter(id, stack, fp, space);
+	// enter() rebuilds the thread struct with zeroed heap; set the
+	// TuxBun heap after it so the loader's brk base survives.
+	threads[id].tuxbun = tuxbun;
 	threads[id].heap = heap;
 	threads[id].heap_end = heap_end;
+	threads[id].brkbase = heap;
+	threads[id].brktop = heap;
+	threads[id].brkcur = heap;
 	return id;
 };
 
@@ -913,8 +957,37 @@ export fn gsbase_of() u64 = threads[current].gsbase;
 
 // Linux brk over the same bump heap user_alloc serves: the break only
 // grows through user_alloc, so a competing allocation makes it refuse.
+export fn dbg_heap(id: size) uintptr = {
+	if (id >= MAXTHREADS) {
+		return 0;
+	};
+	return threads[id].heap;
+};
+
+export fn dbg_brk(id: size) uintptr = {
+	if (id >= MAXTHREADS) {
+		return 0;
+	};
+	return threads[id].brkcur;
+};
+
+export fn dbg_tid() size = {
+	return tuxbun_id();
+};
+
+export fn dbg_theap(id: size) uintptr = {
+	if (id >= MAXTHREADS) {
+		return 0;
+	};
+	return threads[id].heap;
+};
+
 export fn tux_brk(addr: uintptr) uintptr = {
-	const t = &threads[current];
+	return tux_brk_on(current, addr);
+};
+
+export fn tux_brk_on(id: size, addr: uintptr) uintptr = {
+	const t = &threads[id];
 	if (t.brkbase == 0) {
 		t.brkbase = t.heap;
 		t.brktop = t.heap;
@@ -928,9 +1001,15 @@ export fn tux_brk(addr: uintptr) uintptr = {
 	};
 	const top = (addr + 4095) & ~0xFFF;
 	if (top > t.brktop) {
-		const base = user_alloc((top - t.brktop) / 4096);
-		if (base == 0 || base != t.brktop) {
-			return t.brkcur;
+		const npages = ((top - t.brktop) / 4096): u64;
+		for (let i = 0u64; i < npages; i += 1) {
+			const frame = mem::frames_alloc(1);
+			if (frame == 0) {
+				return t.brkcur;
+			};
+			const va = t.brktop + (i * 4096): uintptr;
+			paging::map_user(t.space, va: u64, frame, true);
+			paging::flush(va: u64);
 		};
 		t.brktop = top;
 	};
@@ -972,6 +1051,32 @@ export fn fd_alloc_socket(id: size, sockid: i32, flags: u32) size = {
 		};
 	};
 	return ~0z;
+};
+
+// Allocate a SPECIFIC fd slot (for dup2/dup3). Returns ~0z if slot in use or out of range.
+export fn fd_alloc_at(id: size, fd: size, node: size, flags: u32) size = {
+	if (fd < 3 || fd >= MAXFD) {
+		return ~0z;
+	};
+	const t = &threads[id];
+	if (t.fdtab[fd].sockid >= 0 || t.fdtab[fd].pipeid >= 0 || t.fdtab[fd].node != ~0z) {
+		return ~0z;
+	};
+	t.fdtab[fd] = fdentry { node = node, off = 0, flags = flags, sockid = -1, pipeid = -1 };
+	return fd;
+};
+
+// Allocate a SPECIFIC fd slot for a socket (for dup2/dup3). Returns ~0z if slot in use or out of range.
+export fn fd_alloc_socket_at(id: size, fd: size, sockid: i32, flags: u32) size = {
+	if (fd < 3 || fd >= MAXFD) {
+		return ~0z;
+	};
+	const t = &threads[id];
+	if (t.fdtab[fd].sockid >= 0 || t.fdtab[fd].pipeid >= 0 || t.fdtab[fd].node != ~0z) {
+		return ~0z;
+	};
+	t.fdtab[fd] = fdentry { node = ~0z, off = 0, flags = flags, sockid = sockid, pipeid = -1 };
+	return fd;
 };
 
 // Look up an fd entry's node id. Returns ~0z when invalid (or socket).

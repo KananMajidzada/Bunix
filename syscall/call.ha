@@ -1,6 +1,7 @@
 use architecture;
 use block;
 use console;
+use config_build;
 use debug;
 use fs;
 use session;
@@ -337,38 +338,70 @@ fn sleepcall(regs: *architecture::registers) uintptr = {
 
 fn handle(regs: *architecture::registers) uintptr = {
 	// TuxBun processes speak the Linux syscall ABI, not this table.
-	const id = sched::current_id();
-	if (sched::is_tuxbun(id)) {
-		return tuxbun_handle(regs);
+	const id = sched::current_thread(regs);
+	if (config_build::tuxbun_enabled && sched::is_tuxbun(id)) {
+		const switched = tuxbun_handle(regs);
+		// Deliver one pending unblocked signal before returning to userspace,
+		// unless tuxbun_handle already requested a context switch (exit/block).
+		if (switched == regs: uintptr) {
+			return tb_signal_deliver(regs): uintptr;
+		};
+		return switched: uintptr;
+	};
+	// Handle poll (7) for native processes before the switch to avoid
+	// duplicate case conflict with tuxbun.ha in the same package.
+	if (regs.rax == 7) { // poll
+		// Minimal native poll: check pipes for readability
+		const pid = sched::current_id();
+		const fds = regs.rdi: uintptr;
+		const nfds = regs.rsi: size;
+
+		if (nfds == 0) {
+			regs.rax = 0;
+			return regs: uintptr;
+		};
+
+		let ready_count: i64 = 0;
+		for (let i = 0z; i < nfds; i += 1) {
+			const pfd = fds + (i * 8: uintptr);
+			const fd = *((pfd): *i32);
+			let events = *((pfd + 4): *i16);
+			let revents: i16 = 0;
+
+			if (fd < 0 || fd >= 16) {
+				revents = 0x20; // POLLNVAL
+			} else {
+				const pipeid = sched::fd_pipeid(pid, fd: size);
+				if (pipeid >= 0) {
+					const p = &sched::pipes[pipeid: size];
+					if ((events & 1) != 0) { // POLLIN
+						if (p.rpos != p.wpos) {
+							revents |= 1;
+						};
+					};
+					if ((events & 4) != 0) { // POLLOUT
+						let sp = (4096 + p.wpos - p.rpos) % 4096;
+						if (sp > 0 || p.readers == 0) {
+							revents |= 4;
+						};
+					};
+					if (p.readers == 0) {
+						revents |= 0x10; // POLLHUP
+					};
+				};
+			};
+
+			*((pfd + 6): *i16) = revents;
+			if (revents != 0) {
+				ready_count += 1;
+			};
+		};
+		regs.rax = (ready_count: u64);
+		return regs: uintptr;
 	};
 	switch (regs.rax) {
 	case EXIT =>
 		sched::retire_with(regs.rdi & 0xFF);
-		return sched::tick(regs);
-	case WRITE =>
-		regs.rax = writeout(regs);
-		return regs: uintptr;
-	case READFILE =>
-		regs.rax = readfile(regs);
-		return regs: uintptr;
-	case ALLOC =>
-		regs.rax = sched::user_alloc(regs.rdi);
-		return regs: uintptr;
-	case WRITEFILE =>
-		regs.rax = writefile(regs);
-		return regs: uintptr;
-	case APPEND =>
-		regs.rax = appendfile(regs);
-		return regs: uintptr;
-	case REDIRECT =>
-		regs.rax = redirectpath(regs);
-		return regs: uintptr;
-	case READCHR =>
-		// Input was routed when it arrived; late readers do not steal it.
-		regs.rax = sched::deliver(console::pollch()): u64;
-		return regs: uintptr;
-	case YIELD =>
-		regs.rax = 0;
 		return sched::tick(regs);
 	case CREATE =>
 		regs.rax = createpath(regs);
@@ -427,6 +460,9 @@ fn handle(regs: *architecture::registers) uintptr = {
 		return regs: uintptr;
 	case READAT =>
 		regs.rax = readat(regs);
+		return regs: uintptr;
+	case WRITE =>
+		regs.rax = console::write(asbuf(regs.rdi: uintptr, regs.rsi: size)): u64;
 		return regs: uintptr;
 	case WRITEAT =>
 		regs.rax = writeat(regs);
@@ -552,6 +588,68 @@ fn handle(regs: *architecture::registers) uintptr = {
 		net::set_cfg(regs.rdi: u32, regs.rsi: u32, regs.rdx: u32,
 			regs.rcx: u32);
 		regs.rax = 1;
+		return regs: uintptr;
+	case 59 => // execve
+		{
+			const path_ptr = regs.rdi: uintptr;
+			const argv_ptr = regs.rsi: uintptr;
+			const envp_ptr = regs.rdx: uintptr;
+			// Read program path from userspace
+			let path_buf: [256]u8 = [0...];
+			let path_len = 0z;
+			for (path_len < 255) {
+				const c = *((path_ptr + path_len): *u8);
+				if (c == 0) {
+					break;
+				};
+				path_buf[path_len] = c;
+				path_len += 1;
+			};
+			path_buf[path_len] = 0;
+			const path = path_buf[..path_len];
+			// Build argument string
+			const argbuf = sched::tuxbun_argbuf(sched::current_id());
+			let pos = 0z;
+			let argc = 0z;
+			for (argc < 64) {
+				const p = *((argv_ptr + (argc * 8): uintptr): *uintptr);
+				if (p == 0) {
+					break;
+				};
+				argc += 1;
+			};
+			for (let i = 0z; i < argc; i += 1) {
+				if (pos >= 4095) {
+					break;
+				};
+				if (i > 0) {
+					argbuf[pos] = ' ': u8;
+					pos += 1;
+				};
+				const arg_ptr = *((argv_ptr + (i * 8): uintptr): *uintptr);
+				for (let j = 0z; j < 255; j += 1) {
+					const c = *((arg_ptr + j): *u8);
+					if (c == 0) {
+						break;
+					};
+					if (pos >= 4095) {
+						break;
+					};
+					argbuf[pos] = c;
+					pos += 1;
+				};
+			};
+			argbuf[pos] = 0;
+			const new_id = loader::run_with(*(&argbuf[..pos]: *str), false, true);
+			if (new_id == sched::NOID) {
+				regs.rax = 0xFFFFFFFFFFFFFFFE; // ENOENT
+				return regs: uintptr;
+			};
+			regs.rax = 0;
+			return sched::tick(regs);
+		};
+	case READCHR =>
+		regs.rax = console::getch(): u64;
 		return regs: uintptr;
 	case =>
 		regs.rax = 0xFFFFFFFFFFFFFFFF;

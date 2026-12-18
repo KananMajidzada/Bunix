@@ -9,6 +9,7 @@ export @symbol("main") fn main() void = {
 	let words: [lib::MAXWORDS][]u8 = [[]...];
 	const n = lib::split(line, &words);
 	let long = false;
+	let all = false;
 	let deep = false;
 	let rev = false;
 	let paths: [lib::MAXWORDS][]u8 = [[]...];
@@ -22,6 +23,8 @@ export @symbol("main") fn main() void = {
 			for (let j = 1z; j < len(w); j += 1) {
 				if (w[j] == ('l': u8)) {
 					long = true;
+				} else if (w[j] == ('a': u8)) {
+					all = true;
 				} else if (w[j] == ('R': u8)) {
 					deep = true;
 				} else if (w[j] == ('r': u8)) {
@@ -49,6 +52,7 @@ export @symbol("main") fn main() void = {
 	for (let i = 0z; i < npath; i += 1) {
 		list(paths[i], long, npath > 1, deep, rev);
 	};
+	rt::exit();
 };
 
 let fullbuf: [512]u8 = [0...];

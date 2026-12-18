@@ -447,7 +447,73 @@ ping -c 3 example.com
 httpget http://example.com/
 ```
 
+## Running Linux programs (TuxBun)
+
+Bunix can run real, static Linux x86-64 ELF binaries through **TuxBun** — a
+syscall translation layer that maps Linux syscalls onto the Bunix kernel.
+TuxBun is built in by default (`make TUXBUN=1`); set `TUXBUN=0` to build a
+smaller kernel without it.
+
+A few Linux binaries are embedded in the image and show up at `/`:
+
+```text
+ush> /hello          hello
+ush> /tuxhello       TUXBUN_OK
+ush> /sockopt        SOCKOPT OK   (getsockopt/getsockname/getpeername)
+ush> /socktest       SOCK_OK      (socket/bind/listen/accept/connect)
+ush> /dynhello       DYNHELLO_OK  (dynamic ELF via /lib/ld-linux-x86-64.so.2)
+ush> /test1          HELLO FROM START
+```
+
+TuxBun translates these Linux syscalls:
+
+```
+read write close socket bind listen accept connect shutdown sendto recvfrom
+sendmsg recvmsg poll epoll_create1 epoll_ctl epoll_wait epoll_pwait accept4
+mmap brk pread64 pwrite64 futex rt_sigaction rt_sigprocmask rt_sigreturn
+sigaltstack kill tkill tgkill exit exit_group clone fork vfork execve
+openat stat fstat lstat newfstatat statx getdents64 getpid gettid
+setsockopt getsockopt getsockname getpeername ioctl fcntl pipe2 dup dup2 dup3
+```
+
+Socket programs can talk on loopback (`127.0.0.1`) — run `/httpd` to serve,
+or `/httpserve` for a server+client demo. Everything else returns `-ENOSYS`.
+
+Build with TuxBun:
+
+```sh
+make          # TUXBUN=1 by default
+make TUXBUN=1
+```
+
+Or without it:
+
+```sh
+make TUXBUN=0
+```
+
+The runtime config key `tuxbun` shows up in `/dev/cfg` too, though the actual
+switch is the build-time `TUXBUN` variable in `config.mk`.
+
 ## Tests
+
+```sh
+make test
+make test-quick
+python3 tests/run.py --case disk --case fsck
+```
+
+`make test` boots the kernel you just built and runs the full regression suite
+from the shell prompt. It checks startup text, the help screen, C compilation,
+128 MB disk install and disk boot, GPT install, serial-only boot, filesystem
+damage and repair, embedded sources, the program registry, session events,
+file edge cases, the process viewer, desktop themes, sound, mouse, DOOM and
+shell behavior after it. It also records a small latency baseline for boot,
+shell builtins and program starts.
+
+Each case creates its own disks and sockets under `tests/work`. It does not
+touch disks outside that directory. The GPT case needs `parted` and is skipped
+if it is not installed. `make test-list` names every case.
 
 ```sh
 make test
