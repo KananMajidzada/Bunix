@@ -100,10 +100,10 @@ fn tb_write(regs: *architecture::registers) u64 = {
 		const buf = asbuf(regs.rsi: uintptr, regs.rdx: size);
 		let off = sched::fd_off(id, regs.rdi: size);
 		let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
-		if (fs::stat(*(&node: *str), &st)) {
+		if (fs::stat(fs::path_of(node), &st)) {
 			off = st.length;
 		};
-		const n = fs::write_at(*(&node: *str), buf, off);
+		const n = fs::write_at(fs::path_of(node), buf, off);
 		sched::fd_set_off(id, regs.rdi: size, off + (n: u64));
 		return if (n == 0z) errno(-9) else n: u64;
 	};
@@ -150,7 +150,7 @@ fn tb_read(regs: *architecture::registers) u64 = {
 			return errno(-9);
 		};
 		const buf = asbuf(regs.rsi: uintptr, regs.rdx: size);
-		const n = fs::read_at(*(&node: *str), sched::fd_off(id, regs.rdi: size), buf);
+		const n = fs::read_at(fs::path_of(node), sched::fd_off(id, regs.rdi: size), buf);
 		sched::fd_set_off(id, regs.rdi: size, sched::fd_off(id, regs.rdi: size) + (n: u64));
 		return if (n == 0z) errno(-9) else n: u64;
 	};
@@ -401,7 +401,7 @@ fn tb_lseek(regs: *architecture::registers) u64 = {
 	let end: i64 = 0;
 	if (node != ~0z) {
 		let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
-		if (!fs::stat(*(&node: *str), &st)) {
+		if (!fs::stat(fs::path_of(node), &st)) {
 			return errno(-22);
 		};
 		end = (st.length: i64);
@@ -546,7 +546,7 @@ fn tb_llseek(regs: *architecture::registers) u64 = {
 	let end: i64 = 0;
 	if (node != ~0z) {
 		let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
-		if (!fs::stat(*(&node: *str), &st)) {
+		if (!fs::stat(fs::path_of(node), &st)) {
 			return errno(-22);
 		};
 		end = (st.length: i64);
@@ -612,10 +612,10 @@ fn tb_getdents64(regs: *architecture::registers) u64 = {
 			return errno(-9);
 		};
 		let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
-		if (!fs::stat(*(&node: *str), &st) || !st.isdir) {
+		if (!fs::stat(fs::path_of(node), &st) || !st.isdir) {
 			return errno(-20);
 		};
-		const data = fs::list_path(*(&node: *str));
+		const data = fs::list_path(fs::path_of(node));
 		const off = sched::fd_off(id, regs.rdi: size);
 		const start = if (off >= (len(data): u64)) len(data) else (off: size);
 		let n = len(data) - start;
@@ -636,7 +636,7 @@ fn tb_getdents64(regs: *architecture::registers) u64 = {
 			if (wrote + reclen > maxn) {
 				break;
 			};
-			put_u64(regs.rsi: uintptr + (wrote: uintptr), (fs::id_of(*(&node: *str)): u64) + 1);
+			put_u64(regs.rsi: uintptr + (wrote: uintptr), (fs::id_of(fs::path_of(node)): u64) + 1);
 			put_u64(regs.rsi: uintptr + (wrote + 8: uintptr), (pos: u64) + 1);
 			put_u16(regs.rsi: uintptr + (wrote + 16: uintptr), reclen: u16);
 			*((regs.rsi: uintptr + (wrote + 18: uintptr)): *u8) = if (st.isdir) 4 else 8;
@@ -842,7 +842,7 @@ fn tb_fstat(regs: *architecture::registers) u64 = {
 			return errno(-9);
 		};
 		let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
-		if (!fs::stat(*(&node: *str), &st)) {
+		if (!fs::stat(fs::path_of(node), &st)) {
 			return errno(-9);
 		};
 		const ino = (node: u64) + 1;
