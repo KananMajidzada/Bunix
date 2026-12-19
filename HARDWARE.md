@@ -1,11 +1,11 @@
-# Hardware expectations
+Hardware expectations
 
 Bunix is an x86-64 kernel. This is a record of what the drivers expect and
 which limits are still deliberate. It is written so that a machine that does
 not match can be recognised quickly, without mistaking a driver assumption
 for a kernel bug.
 
-## Boot and memory
+Boot and memory
 
 - The kernel is linked and loaded at `0x04000000`. The native boot sector
   opens A20 before reading it, with the `0x92` fast gate and a keyboard
@@ -29,7 +29,7 @@ for a kernel bug.
   above 2 TiB are out of range. GPT entries use 64-bit LBAs, but stage2 still
   boots through LBA28, so the kernel itself must remain below 2 TiB.
 
-## Storage and filesystem
+ Storage and filesystem
 
 - The on-disk filesystem is marked `BUNX3`. Older `BUNX2` disks have neither
   backup superblocks nor checksums and are not read as this format; install
@@ -51,7 +51,7 @@ for a kernel bug.
   special mount mode. It reports damage instead of guessing file contents;
   `--fix` only rewrites the superblock sector and asks for a reboot.
 
-## Compiler sources
+ Compiler sources
 
 - `/usr/src/tcc`, `/usr/src/libc` and `/usr/src/bunix` are byte tables in the
   kernel image, made from the host build's actual sources. They appear on every
@@ -70,7 +70,7 @@ for a kernel bug.
   so copying a guest-built executable is not limited by the kernel's scratch
   buffer size.
 
-## Display
+ Display
 
 - The kernel needs a 32-bpp RGB linear framebuffer. A Multiboot loader can
   provide one; the native stage2 asks VESA BIOS for mode `0x4118`
@@ -81,7 +81,7 @@ for a kernel bug.
 - The console also writes VGA text memory. It is used for early output and as
   the text fallback when no linear framebuffer is active.
 
-## Input
+ Input
 
 - The keyboard is PS/2. Initialization asks for scancode set 1, which is the
   set the translation tables understand, and enables IRQ1 only after the IDT
@@ -93,7 +93,7 @@ for a kernel bug.
 - USB HID devices are not supported. On USB-only machines, use a USB-to-PS/2
   adapter or a BIOS that emulates PS/2 devices.
 
-## Timers and interrupts
+ Timers and interrupts
 
 - One CPU only. There is no local APIC, no SMP startup, and no TSC-based
   timekeeping.
@@ -101,7 +101,7 @@ for a kernel bug.
   moves in 10 ms steps. Kernel stacks are four pages and user stacks are 16
   pages; deep recursion or heavy interrupt nesting can overflow them.
 
-## Sessions and waiting
+ Sessions and waiting
 
 - A session is still an opaque number. The kernel records only a short tag and
   a generation counter for it; windows, focus and names stay in the userland
@@ -118,7 +118,7 @@ for a kernel bug.
   selects the caller's own session. Nothing here adds a shell command or a
   special path for a particular program.
 
-## Audio
+ Audio
 
 - Sound is SB16 only, probed at I/O bases `0x220`, `0x240`, `0x260` and
   `0x280`. It uses the ISA DMA channels reported by the SB16 mixer register;
@@ -129,7 +129,7 @@ for a kernel bug.
 - DOOM plays its samples through this interface. Its music track stays quiet
   by design.
 
-## Serial
+ Serial
 
 - COM1 is optional. The boot sectors and the kernel probe the 16550 scratch
   register before using it. Boot code has bounded transmit waits so that a
@@ -144,7 +144,7 @@ for a kernel bug.
   loader nor the VBE fallback can supply a framebuffer. `install`, `cc` and
   the rest of the shell work unchanged in this mode.
 
-## Regression suite
+ Regression suite
 
 `make test` runs the QEMU cases in `tests/`. They boot the built `bunix.bin`,
 use a 128 MB raw disk, and check both the normal graphical path and the serial
