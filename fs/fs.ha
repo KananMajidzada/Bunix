@@ -1,6 +1,7 @@
 use architecture;
 use block;
 use console;
+use config_build;
 use fb;
 use session;
 use gfx;
@@ -2034,6 +2035,22 @@ export fn init() void = {
 	const dsp = mknode("dsp", false);
 	nodes[dsp].wdsk = &sound::audio_write;
 	link_node(dev, dsp);
+
+	// /dev/fb0: framebuffer device for X11 and graphics programs.
+	if (config_build::x11_enabled) {
+		const fb0 = mknode("fb0", false);
+		nodes[fb0].gdsk = &fb::dev_read;
+		nodes[fb0].wdsk = &fb::dev_write;
+		nodes[fb0].gen = null;
+		link_node(dev, fb0);
+
+		// /dev/dri/card0: DRI device node (stub for X11 DRI).
+		const dri = mknode("dri", true);
+		link_node(dev, dri);
+		const card0 = mknode("card0", false);
+		nodes[card0].wdsk = &sound::audio_write;
+		link_node(dri, card0);
+	};
 
 	// /dev/audioctl: "rate channels bits" or "stop".
 	const actl = mknode("audioctl", false);

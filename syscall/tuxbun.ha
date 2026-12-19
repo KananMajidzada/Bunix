@@ -1,5 +1,7 @@
 use architecture;
+use config_build;
 use console;
+use fb;
 use fs;
 use loader;
 use mem;
@@ -885,6 +887,31 @@ fn tb_ioctl(regs: *architecture::registers) u64 = {
 		return 0;
 	};
 	return errno(-25);
+};
+
+// X11 compatibility layer. Only compiled when X11=1; returns ENOSYS otherwise.
+// Provides framebuffer (/dev/fb0) and DRI (/dev/dri/card0) device nodes plus
+// basic X11 syscall stubs so X11-linked programs don't immediately abort.
+fn tb_x11_fb_info(regs: *architecture::registers) u64 = {
+	if (!config_build::x11_enabled) {
+		return errno(-38); // ENOSYS
+	};
+	// Return framebuffer info: width, height, depth, stride.
+	put_u32off(regs.rsi: uintptr, 0, fb::width(): u32);
+	put_u32off((regs.rsi + 4): uintptr, 0, fb::height(): u32);
+	put_u32off((regs.rsi + 8): uintptr, 0, 32); // depth
+	put_u32off((regs.rsi + 12): uintptr, 0, (fb::width() * 4): u32); // stride
+	put_u64((regs.rsi + 16): uintptr, 0); // physical address (not exported)
+	return 0;
+};
+
+fn tb_x11_dri_info(regs: *architecture::registers) u64 = {
+	if (!config_build::x11_enabled) {
+		return errno(-38); // ENOSYS
+	};
+	// DRI card present; report basic capability.
+	put_u32off(regs.rsi: uintptr, 0, 1); // card index
+	return 0;
 };
 
 fn tb_clock(regs: *architecture::registers) u64 = {
@@ -2776,6 +2803,12 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		return regs: uintptr;
 	case 238 => // tkill
 		regs.rax = tb_tkill(regs);
+		return regs: uintptr;
+	case 443 => // x11_fb_info: framebuffer info for X11
+		regs.rax = tb_x11_fb_info(regs);
+		return regs: uintptr;
+	case 444 => // x11_dri_info: DRI card info for X11
+		regs.rax = tb_x11_dri_info(regs);
 		return regs: uintptr;
 	case 16 =>
 		regs.rax = tb_ioctl(regs);

@@ -61,11 +61,10 @@ user/bootwm.ha: FORCE
 	@cmp -s $@.tmp $@ || mv $@.tmp $@
 	@rm -f $@.tmp
 
-# Generated from TUXBUN make variable. Controls whether the TuxBun Linux
-# ELF syscall translation layer is compiled into the kernel.
+# Generated from TUXBUN/LINUX_MODE/X11 make variables. Controls kernel features.
 config_build/config_build.ha: FORCE
 	@mkdir -p config_build
-	@python3 -c 'import sys; open(sys.argv[2], "w").write("export const tuxbun_enabled: bool = %s;\n" % ("true" if sys.argv[1] == "1" else "false"))' '$(TUXBUN)' $@.tmp
+	@python3 -c 'import sys; open(sys.argv[4], "w").write("export const tuxbun_enabled: bool = %s;\nexport const linux_mode: bool = %s;\nexport const x11_enabled: bool = %s;\n" % ("true" if sys.argv[1] == "1" else "false", "true" if sys.argv[2] == "1" else "false", "true" if sys.argv[3] == "1" else "false"))' '$(TUXBUN)' '$(LINUX_MODE)' '$(X11)' $@.tmp
 	@cmp -s $@.tmp $@ || mv $@.tmp $@
 	@rm -f $@.tmp
 
