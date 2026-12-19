@@ -1,6 +1,6 @@
-# Design
+Design
 
-## The shape of the system
+The shape of the system
 
 Bunix is native first. The kernel offers its own system calls and models the
 machine as a set of file servers. It is not a Unix clone and does not try to be.
@@ -19,7 +19,7 @@ are all reached by walking a namespace that each process builds for itself out
 of mounts and binds. The kernel's job is to make that model fast and safe, not
 to guess what a POSIX program wants.
 
-## The Bunix File Protocol
+The Bunix File Protocol
 
 File servers are reached over the Bunix File Protocol (BFP), the system's own
 request/reply protocol. It is deliberately small: a fixed header, a handful of
@@ -31,7 +31,7 @@ The design borrows the general shape of earlier file protocols — typed
 messages, walkable names, handles — but the message set, numbering, and naming
 are ours. Nothing here is wire-compatible with another system.
 
-## Why a single kernel
+Why a single kernel
 
 Bunix is a single kernel image, not a microkernel. Drivers and file servers can
 move to userspace when there is a reason to, but the scheduling, memory, and
@@ -39,7 +39,7 @@ protocol plumbing live in the kernel where they can be simple. A microkernel
 here would trade a small amount of isolation for a large amount of IPC before
 any of it earned its keep.
 
-## Boot
+Boot
 
 The kernel is a Multiboot 1 image. The boot loader enters us in 32-bit
 protected mode; `rt/start.s` raises the CPU into long mode with an identity map
@@ -85,7 +85,7 @@ The disk layout is:
 The boot sector keeps a record of where the kernel and the filesystem are, so
 the kernel can find the filesystem on a disk it did not write itself.
 
-## Installing
+Installing
 
 Everything the installer needs is a file: `/dev/bootsec` holds the boot
 sector, `/dev/stage2` holds the second stage, and `/dev/kernel` holds the
@@ -103,7 +103,7 @@ one go. The `readat` and `writeat` calls move a file a piece at a time, from
 an offset, and the installer uses them to copy the kernel onto the disk
 without ever holding all of it.
 
-## Storage
+Storage
 
 An ATA PIO driver in `block/` talks to the primary IDE controller on the
 conventional ports, one sector at a time, polling for busy and data-ready
@@ -123,7 +123,7 @@ node is unfenced, so writing it can scribble on the format.
 QEMU backs the drive with a raw file, so a sector written today stays in the
 file and is still there on the next boot.
 
-## Graphics
+Graphics
 
 The boot header asks for a linear 1024x768x32 framebuffer. When the loader
 supplies one, `fb` maps it — it lives above 1 GiB — into every address space
@@ -190,7 +190,7 @@ builds with that program as the default, and a boot loader's `wm=/other`
 command line wins at run time. It still has to be in the built program image,
 like any other program.
 
-## Audio
+Audio
 
 Sound is a file like everything else. `/dev/audio` takes PCM samples and plays
 them; `/dev/audioctl` says and sets the format as `rate channels bits volume`,
@@ -227,7 +227,7 @@ against the same clock it runs on, so an effect is heard when it happens and
 not after the next frame. Music is still quiet: those lumps are MIDI for an
 OPL chip, and the module has a place to be filled in when that is wanted.
 
-## Processes and memory
+Processes and memory
 
 Kernel threads are scheduled round-robin by the timer. Each thread carries a
 stack and a saved register frame; the timer interrupt swaps frames to switch.
@@ -247,7 +247,7 @@ address is killed, and the rest of the system keeps running. When a process
 exits or is killed, its page tables, every frame mapped into its window, its
 kernel stack, and its private file nodes go back to their allocators.
 
-## Namespaces
+Namespaces
 
 Each process also carries a file namespace: its own handle table and its own
 flavor of the root directory. `init` and the kernel live on the shared root,
@@ -278,7 +278,7 @@ another can weave `/dock/name` wherever it wants it. A posted name belongs to
 the process that published it and goes away when that process leaves. The
 kernel holds names, never copies of the service's files.
 
-## The port environment
+#The port environment
 
 The kernel speaks its own calls; a POSIX layer shoved into it would be the
 wrong thing to put there. The shim lives in userspace instead, in
@@ -304,7 +304,7 @@ runs instead, so the built-ins and the single-image commands are unaffected.
 A `/bin` that programs are discovered through is there now, and so is a C
 compiler driver that compiles against the shim.
 
-## The shell
+The shell
 
 The shell is the userland program the kernel starts first, and it is the way
 into everything else. It keeps a working directory, a history of the commands
@@ -372,7 +372,7 @@ on the right starts — so this is not a pipe of two ends and something in the
 middle, but it is a real file, and the commands that take a path work through
 it. A command that does not take a path cannot stand on the right of a pipe.
 
-## Conventions
+Conventions
 
 The tree follows the upstream Hare style guide, with a few local habits kept
 consistent everywhere:
@@ -383,7 +383,7 @@ consistent everywhere:
 - One idea per module. The kernel talks to hardware through `arch`, learns
   where it is from `boot`, and speaks to the operator through `console`.
 
-## Status
+Status
 
 Done: the boot path, serial and VGA consoles, the Multiboot memory map, a
 physical frame allocator, timer interrupts with an IDT, a runtime heap, kernel
@@ -468,7 +468,7 @@ its own.
 
 Next: a C compiler driver for the port environment.
 
-## Roadmap
+Roadmap
 
 1. Console, memory map, and a physical page allocator. [done]
 2. Interrupts, a timer, and a scheduler. [done]
