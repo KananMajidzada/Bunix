@@ -21,7 +21,7 @@ powers off.
 Typing `wm` starts the window manager. It opens a terminal window with a fresh
 `ush>` prompt, and you can keep working there.
 
-## Try it quickly
+Try it quickly
 
 Build it:
 
@@ -52,7 +52,7 @@ built without GTK video support. If your system QEMU lives somewhere else, set
 The QEMU window shows the framebuffer. The terminal you started QEMU from is
 the serial line, so it also shows `ush>` and accepts typing.
 
-### Keyboard focus on Wayland
+Keyboard focus on Wayland
 
 On a Wayland desktop, GTK sometimes leaves keyboard focus with the terminal
 that launched QEMU. `make run` now forces X11 and grabs keys on hover. For a
@@ -66,7 +66,7 @@ On the Bunix development machine this is already set in the shell startup
 files, and a small autostart helper focuses new QEMU windows. This is a host
 display issue, not the Bunix keyboard driver.
 
-## Installing Bunix on a disk
+Installing Bunix on a disk
 
 The installer needs a disk of at least **128 MB**. A smaller disk is refused
 with:
@@ -141,7 +141,7 @@ ush> wm
 The desktop opens its own shell in the first terminal window. A boot line can
 still pass `wm=/wm` to start the desktop during boot.
 
-## The shell
+The shell
 
 `ush` keeps a working directory, a history and a few aliases. The up and down
 arrows walk the history, and the prompt stays in front of the command.
@@ -219,7 +219,7 @@ a line
 Type `man <command>` for one command, `help` for the list, and `tutorial 1`
 through `tutorial 5` for the long explanation.
 
-## Watching processes
+Watching processes
 
 `top` is a program, not a kernel feature. It reads the same process list that
 `ps` uses, adds uptime and free memory from `/proc`, and refreshes while it
@@ -237,7 +237,7 @@ Press `q` to get the prompt back. `top -n 1` prints one snapshot and leaves,
 which is handy when you only want to look once. Bunix does not keep
 per-process CPU or memory counters yet, so `top` does not guess them.
 
-## Compiling C inside Bunix
+Compiling C inside Bunix
 
 `/bin/cc` is an ordinary program. Write a source file with the shell, compile
 it, and run the result:
@@ -281,7 +281,7 @@ and Ctrl-Q leaves without saving after one warning. Escape clears the message.
 A file too large for the editor opens read-only instead of being cut short, and
 a save is checked before it replaces the original.
 
-## Desktop colors
+Desktop colors
 
 The desktop keeps its colors in a plain text file at `/usr/etc/theme`. Change
 one color with `theme set`, read one back with `theme get`, or put everything
@@ -299,7 +299,7 @@ window manager does not understand are ignored. A file that is empty or goes
 missing leaves the colors as they are, and `theme default` puts them back. The
 kernel console keeps its own colors either way.
 
-## Sound
+Sound
 
 Sound is file-based. There is no special sound syscall and nothing extra to
 link: if your program can write a file, it can make a noise.
@@ -327,7 +327,7 @@ system keeps working.
 `make run` adds QEMU's sound card. `make run-wav` records the output to
 `/tmp/bunix.wav` instead of playing it.
 
-## DOOM
+DOOM
 
 ![DOOM on Bunix](doc/readme-doom.png)
 
@@ -367,7 +367,7 @@ Sound effects work. Music is still quiet: the music data is MIDI for an OPL
 chip, not samples. When you quit from DOOM's menu, the process really ends and
 you get `ush>` back.
 
-## Filesystem and recovery
+Filesystem and recovery
 
 Bunix keeps two copies of its filesystem superblock, each with a generation
 and checksum. Directory blocks have their own checksums, and a write records
@@ -394,7 +394,7 @@ A disk can also be attached to QEMU for ordinary file storage; it appears at
 `/mnt`. Since it is a file on the host, copying `disk.img` copies everything on
 the disk.
 
-## Configuration
+Configuration
 
 Everything is a file: boot settings live in `bunix.cfg` (and are mirrored
 in `/dev/cfg`, readable and writable at runtime). The `make run` targets
@@ -412,7 +412,7 @@ Resolution changes made by writing `/dev/cfg` apply on the next boot;
 hostname and wm apply as soon as they are read. Boot command-line options
 (`console=`, `wm=`) override the file.
 
-## Serial-only boot
+Serial-only boot
 
 For a machine with no screen, add `console=serial` to the boot command line:
 
@@ -425,7 +425,7 @@ The log and then `ush>` come out on COM1 at 115200 baud, 8N1. The window
 manager, framebuffer and PS/2 devices are not started. The same path is chosen
 automatically when a disk boot finds no video device.
 
-## Networking
+Networking
 
 With an e1000 network card the kernel speaks IPv4: ARP, ICMP, UDP and TCP.
 `make run` attaches one through QEMU user networking, so the guest starts
@@ -447,7 +447,7 @@ ping -c 3 example.com
 httpget http://example.com/
 ```
 
-## Running Linux programs (TuxBun)
+Running Linux programs (TuxBun)
 
 Bunix can run real, static Linux x86-64 ELF binaries through **TuxBun** — a
 syscall translation layer that maps Linux syscalls onto the Bunix kernel.
@@ -495,7 +495,7 @@ make TUXBUN=0
 The runtime config key `tuxbun` shows up in `/dev/cfg` too, though the actual
 switch is the build-time `TUXBUN` variable in `config.mk`.
 
-## Tests
+Tests
 
 ```sh
 make test
@@ -550,7 +550,7 @@ ush> fault
 
 See [HARDWARE.md](HARDWARE.md) for supported real hardware and current limits.
 
-## Build from source
+Build from source
 
 You need `hare`, `qbe`, `as` and `ld` on your PATH.
 
@@ -561,12 +561,12 @@ make
 That produces `bunix.bin`. `make clean` removes build outputs, but keeps the
 downloaded DOOM WAD.
 
-## License
+License
 
 Bunix is GPL-3.0.
 
 
-## SPECIAL THANKS!
+SPECIAL THANKS!
 ```
 Arda Kaan Gobel
 ```
