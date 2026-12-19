@@ -9,6 +9,102 @@ export def STACK_PAGES: u64 = 4;
 export def FRAME: uintptr = 176;
 export def MAXFD: size = 16;
 
+// Inotify: watches tracked by (inode, fd) -> wd. inotify_init1 returns a
+// pipeid=-3 fd; add_watch/rm_watch use the wd as the fd index.
+export def INOTIFY_FD: i32 = -3;
+// Fake event-style fd marker (pipeid) used for eventfd/timerfd/signalfd stubs.
+// Reads/writes on these fds are not meaningful; callers just need a valid fd.
+export def EVENTFD_FD: i32 = -4;
+export def MAXWATCH: size = 64;
+
+export type watch_entry = struct {
+	inode: u64,
+	mask: u32,
+	wd: size,
+};
+
+let watches: [MAXWATCH]watch_entry = [watch_entry { inode = 0, mask = 0, wd = 0 }...];
+let nwatchers: size = 0;
+
+// Find a free watch slot.
+fn watch_alloc() size = {
+	for (let i = 0z; i < MAXWATCH; i += 1) {
+		if (watches[i].wd == 0 && watches[i].inode == 0 && watches[i].mask == 0) {
+			watches[i].wd = 1; // mark used (wd starts at 1)
+			watches[i].inode = ~0u64; // temporarily mark
+			watches[i].mask = ~0u32;
+			return i;
+		};
+	};
+	return ~0z;
+};
+
+// Allocate an inotify instance fd (pipeid = INOTIFY_FD).
+export fn fd_inotify_create(id: size, flags: u32) size = {
+	const t = &threads[id];
+	let fd = ~0z;
+	for (let i = 3z; i < MAXFD; i += 1) {
+		if (t.fdtab[i].pipeid < 0 && t.fdtab[i].sockid < 0 && t.fdtab[i].node == ~0z) {
+			fd = i;
+			t.fdtab[fd] = fdentry { node = ~0z, off = 0, flags = flags, sockid = -1, pipeid = INOTIFY_FD };
+			return fd;
+		};
+	};
+	return ~0z; // EMFILE
+};
+
+// Is fd an inotify instance?
+export fn fd_is_inotify(id: size, fd: size) bool = {
+	if (fd >= MAXFD) {
+		return false;
+	};
+	const t = &threads[id];
+	return t.fdtab[fd].pipeid == INOTIFY_FD;
+};
+
+// Add a watch on an inode. Returns wd or ~0z.
+export fn inotify_add_watch(fd: size, inode: u64, mask: u32) size = {
+	if (nwatchers >= MAXWATCH) {
+		return ~0z;
+	};
+	const idx = watch_alloc();
+	if (idx == ~0z) {
+		return ~0z;
+	};
+	const wd = nwatchers + 1;
+	watches[idx].wd = wd;
+	watches[idx].inode = inode;
+	watches[idx].mask = mask;
+	nwatchers += 1;
+	return wd;
+};
+
+// Remove a watch by wd.
+export fn inotify_rm_watch(wd: size) bool = {
+	if (wd == 0) {
+		return false;
+	};
+	for (let i = 0z; i < MAXWATCH; i += 1) {
+		if (watches[i].wd == wd) {
+			watches[i].wd = 0;
+			watches[i].inode = 0;
+			watches[i].mask = 0;
+			nwatchers -= 1;
+			return true;
+		};
+	};
+	return false;
+};
+
+// Read from an inotify fd: no events available, return 0 (EOF) so poll/epoll
+// report readable but read yields empty buffer.
+export fn inotify_read(fd: size, buf: []u8) i64 = {
+	if (len(buf) < 16) {
+		return -1;
+	};
+	return 0;
+};
+
 export def NOID: size = ~0z;
 export def RING3_CODE: u64 = 0x1B;
 export def RING3_DATA: u64 = 0x23;
@@ -161,6 +257,8 @@ export type thread = struct {
 	alive: bool,
 	// Set once the thread's resources have been released.
 	cleaned: bool,
+	// Set once a parent has reaped this dead child via waitpid.
+	reaped: bool,
 	// Exit code once dead: the plain code, or 128+signum when signaled
 	// or faulted. Read through the STATUS syscall until the slot is reused.
 	code: u64,
@@ -174,7 +272,7 @@ export type thread = struct {
 	gsbase: u64,
 	// Per-thread syscall entry cell: [kernel stack top, user rsp, user
 	// rip, user rflags, unused, user gs base mirror]. See idt.s.
-	kcell: [6]u64,
+	kcell: [7]u64,
 	brkbase: uintptr,
 	brktop: uintptr,
 	brkcur: uintptr,
@@ -221,11 +319,16 @@ let fpuareas: [MAXTHREADS][FPU_SZ]u8 = [[0...], [0...], [0...], [0...],
 let fpuready: [MAXTHREADS]bool = [false...];
 
 // Clear CR0.EM/TS or SSE gets #UD and x87 gets #NM; enable OS SSE in CR4.
+// Enable OSXSAVE (bit 18) so XSAVE/XRSTOR and AVX state management work.
 export fn fpu_init() void = {
 	const c0 = architecture::read_cr0();
 	architecture::write_cr0((c0 & ~((1 << 2) | (1 << 3))): uintptr);
 	const c4 = architecture::read_cr4();
-	architecture::write_cr4((c4 | (1 << 9) | (1 << 10)): uintptr);
+	architecture::write_cr4((c4 | (1 << 9) | (1 << 10) | (1 << 18)): uintptr);
+
+	// Enable AVX state in XCR0 (xsave state component bitmap).
+	// XCR0 bit 1 = AVX state, bit 0 = x87 state (always enabled).
+	architecture::xsetbv(0, 7);
 
 	architecture::fpu_init(thread_fpu(0));
 	fpuready[0] = true;
@@ -239,7 +342,7 @@ fn thread_fpu(i: size) uintptr = {
 export let threads: [MAXTHREADS]thread = [thread {
 	id = 0, stack = 0, kernel = 0, frame = 0,
 	space = 0, heap = 0, heap_end = 0, fpu = 0, ses = 0,
-	cmd = [0...], cmdlen = 0, alive = false, cleaned = false,
+	cmd = [0...], cmdlen = 0, alive = false, cleaned = false, reaped = false,
 	code = 0, sigpend = 0, parent = ~0u64,
 	redir = [0...], redirlen = 0, rediroff = 0,
 	tuxbun = false, fsbase = 0, gsbase = 0, kcell = [0...],
@@ -298,6 +401,11 @@ fn cleanup(id: size) void = {
 	reap(threads[id].id: size);
 };
 
+// Reap a dead child thread: mark reaped and release its resources.
+export fn reap_child(id: size) void = {
+	cleanup(id);
+};
+
 fn free_user(id: size) void = {
 	const t = &threads[id];
 	if (t.space == 0) {
@@ -318,7 +426,7 @@ export fn start() void = {
 		id = 0, stack = 0, kernel = 0, frame = 0,
 		space = 0, heap = 0, heap_end = 0,
 		fpu = thread_fpu(0), ses = 0,
-		cmd = [0...], cmdlen = 0, alive = true, cleaned = false,
+		cmd = [0...], cmdlen = 0, alive = true, cleaned = false, reaped = false,
 		code = 0, sigpend = 0, parent = ~0u64,
 		redir = [0...], redirlen = 0, rediroff = 0,
 		tuxbun = false, fsbase = 0, gsbase = 0, kcell = [0...],
@@ -703,6 +811,49 @@ export fn status(id: size) u64 = {
 	return threads[id].code;
 };
 
+// TuxBun waitpid: wait for a child process to exit.
+// pid > 0: wait for that specific child.
+// pid == -1: wait for any child.
+// pid == 0: wait for any child in the same process group (not implemented: any child).
+// pid < -1: not implemented.
+// options: WNOHANG (1) = don't block.
+// Returns child pid on success, 0 if WNOHANG and no child ready, -1 on error.
+export fn waitpid(pid: i64, status_ptr: uintptr, options: i32) i64 = {
+	const id = current_id();
+	let found: bool = false;
+	let target: size = 0;
+	let target_code: u64 = 0;
+	let i: size = 0;
+	for (i < nthreads) {
+		if (threads[i].parent == (id: u64) && !threads[i].alive && !threads[i].reaped) {
+			if (pid > 0 && (i: i64) != pid) {
+				i += 1;
+				continue;
+			};
+			found = true;
+			target = i;
+			target_code = threads[i].code;
+			break;
+		};
+		i += 1;
+	};
+	if (found) {
+		if (status_ptr != 0) {
+			// Encode exit status: (exit_code << 8) | signal info
+			*((status_ptr): *i32) = ((target_code: u32) << 8): i32;
+		};
+		threads[target].reaped = true;
+		reap_child(target);
+		return (target: i64);
+	};
+	if ((options & 1) != 0) {
+		// WNOHANG: no child ready.
+		return 0;
+	};
+	// Blocking not yet implemented: return EAGAIN so callers can retry.
+		return -11: i64; // EAGAIN
+};
+
 // Queues a signal for a thread. Delivery is the caller's shim's business:
 // the SIGPEND syscall hands the mask over and clears it.
 export fn sigsend(id: size, sig: u64) bool = {
@@ -799,6 +950,7 @@ export fn enter(id: size, stack: uintptr, fp: uintptr, space: uintptr) void = {
 		cmdlen = 0,
 		alive = true,
 		cleaned = false,
+		reaped = false,
 		code = 0,
 		sigpend = 0,
 		parent = current: u64,
@@ -888,6 +1040,29 @@ export fn spawn_user(
 	threads[id].brkbase = heap;
 	threads[id].brktop = heap;
 	threads[id].brkcur = heap;
+	if (tuxbun) {
+		// Set FS_BASE to a mapped user stack page so glibc's stack canary
+		// (fs:0x28) and TLS reads all work without extra page mappings.
+		// Stack page at 0x23FE000 is mapped in every user space; write TCB
+		// pointers through capp's own space (current table is the shell's).
+		const fb = 0x23FE000: uintptr;
+		const prev = paging::current();
+		if (space != prev) {
+			paging::leave(space);
+		};
+		for (let i = 0z; i < 4096; i += 1) {
+			*((fb + (i: uintptr)): *u8) = 0;
+		};
+		*((fb: uintptr): *u64) = fb;        // fs:0x0 TCB self
+		*((fb + 8: uintptr): *u64) = fb;    // fs:0x8 DTV ptr
+		*((fb + 16: uintptr): *u64) = fb;   // fs:0x10 thread desc
+		*((fb - 0x30: uintptr): *u64) = fb; // fs:-0x30 DTV entry
+		*((fb - 0x50: uintptr): *u64) = fb; // fs:-0x50 DTV entry
+		threads[id].fsbase = fb;
+		if (space != prev) {
+			paging::leave(prev);
+		};
+	};
 	return id;
 };
 
@@ -943,6 +1118,7 @@ export fn tuxbun_id() size = {
 
 export fn set_fsbase(v: u64) void = {
 	threads[current].fsbase = v;
+	threads[current].kcell[6] = v;
 	architecture::write_msr(0xC0000100, v);
 };
 
@@ -1451,6 +1627,7 @@ fn pick_next() uintptr = {
 	// Segment bases for the syscall entry: the kernel GS points at this
 	// thread's cell, the user GS/FS come from the thread's saved values.
 	threads[current].kcell[5] = threads[current].gsbase;
+	threads[current].kcell[6] = threads[current].fsbase;
 	architecture::syscall_cell = &threads[current].kcell[0]: uintptr;
 	architecture::write_msr(0xC0000102,
 		&threads[current].kcell[0]: uintptr: u64);

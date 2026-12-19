@@ -245,12 +245,14 @@ fn finish_tuxbun(
 	// auxv pairs: PHDR PHENT PAGESZ HWCAP CLKTCK ENTRY UID EUID GID EGID
 	// RANDOM EXECFN NULL. (No envp - minimal ld.so expects auxv right after argv)
 	const naux = 13u64;
-	const vecbytes = (3 + naux * 2 + 1) * 8;
+	// SysV ABI stack: argc, argv[0], NULL, envp NULL, then auxv pairs.
+	const vecbytes = (4 + naux * 2 + 1) * 8;
 	let vec = (cur - vecbytes) & ~15u64;
-	stk_u64(topframe, vec, 1);
-	stk_u64(topframe, vec + 8, execva);
-	stk_u64(topframe, vec + 16, 0);
-	let at = vec + 24;
+	stk_u64(topframe, vec, 1);              // argc = 1
+	stk_u64(topframe, vec + 8, execva);     // argv[0] = path
+	stk_u64(topframe, vec + 16, 0);         // argv[1] = NULL
+	stk_u64(topframe, vec + 24, 0);         // envp[0] = NULL
+	let at = vec + 32;
 	for (let i = 0u64; i < naux; i += 1) {
 		let key = 0u64;
 		let val = 0u64;

@@ -230,3 +230,12 @@ architecture.write_msr:
 	shrq $32, %rdx
 	wrmsr
 	ret
+
+.global architecture.xsetbv
+architecture.xsetbv:
+	movl %edi, %ecx
+	movq %rsi, %rax
+	movq %rsi, %rdx
+	shrq $32, %rdx
+	xsetbv
+	ret

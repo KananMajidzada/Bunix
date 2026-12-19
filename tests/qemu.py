@@ -28,7 +28,7 @@ class Boot:
             except FileNotFoundError:
                 pass
 
-        args = [ctx.qemu, "-m", memory]
+        args = [ctx.qemu, "-m", memory, "-cpu", "Haswell"]
         if kernel:
             args += ["-kernel", kernel]
         args += [

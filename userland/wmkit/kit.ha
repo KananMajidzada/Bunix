@@ -37,9 +37,10 @@ export fn swap_zlist(a: size, b: size) void = {
 export fn close_window(wi: size) void = {
 	if (wi == NONE || wi >= MAXWIN || !wins[wi].used) { return; };
 	wins[wi].used = false;
-	if (wins[wi].graphic) { gfree(wi); };
-	if (focus == wi) {
-		focus = if (nz > 0) zlist[nz - 1] else NONE;
+	if (wins[wi].graphic) {
+		gfree(wi);
+		// The slot may become a terminal next.
+		wins[wi].graphic = false;
 	};
 	// Remove from zlist
 	let k = 0z;
@@ -50,10 +51,14 @@ export fn close_window(wi: size) void = {
 		};
 	};
 	nz = k;
+	if (focus == wi) {
+		focus = if (nz > 0) zlist[nz - 1] else NONE;
+	};
 	match (close_hook) {
 	case null => void;
 	case let f: *fn(id: size) void => f(wins[wi].owner);
 	};
+	retile();
 	repaint();
 };
 def BARH: size = 28;

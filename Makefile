@@ -28,7 +28,7 @@ PROG_BINS = $(addprefix build/prog_,$(addsuffix .bin,$(PROGS)))
 all: bunix.bin
 
 # HAREPATH=. keeps the build on this tree's runtime and modules.
-bunix: build/doom1.wad user/tuxhello.ha user/sigtest.ha user/futex_test.ha user/socktest.ha user/sockopt.ha user/polltest.ha user/ldso.ha user/dynhello.ha user/blob.ha user/progs.ha user/progs.s user/hdrs.ha \
+bunix: build/doom1.wad user/tuxhello.ha user/sigtest.ha user/futex_test.ha user/socktest.ha user/sockopt.ha user/polltest.ha user/inotify_test.ha user/fstest.ha user/capp.ha user/ldso.ha user/dynhello.ha user/blob.ha user/progs.ha user/progs.s user/hdrs.ha \
 	       user/src.ha user/csrc.ha user/crt.ha user/libc.ha user/bootsec.ha \
 	       user/wad.ha user/bootwm.ha config_build/config_build.ha user/wad.s $(SRCS)
 	HAREPATH=. $(HARE) build -F -a$(ARCH) -o $@
@@ -124,6 +124,31 @@ build/sockopt.elf: tests/fixtures/sockopt_test.s
 	@mkdir -p build
 	as -o build/sockopt.o $<
 	ld -static -o $@ build/sockopt.o
+
+user/inotify_test.ha: build/inotify_test.elf tools/embed.py
+	@mkdir -p build/inotifystage
+	cp build/inotify_test.elf build/inotifystage/inotify_test
+	python3 tools/embed.py build/inotifystage $@ inotify_test
+
+build/inotify_test.elf: /tmp/kilo/inotify_test.s
+	@mkdir -p build
+	as -o build/inotify_test.o $<
+	ld -static -o $@ build/inotify_test.o
+
+user/capp.ha: tests/fixtures/capp tools/embed.py
+	@mkdir -p build/cappstage
+	cp tests/fixtures/capp build/cappstage/capp
+	python3 tools/embed.py build/cappstage $@ capp
+
+user/fstest.ha: build/fstest.elf tools/embed.py
+	@mkdir -p build/fsteststage
+	cp build/fstest.elf build/fsteststage/fstest
+	python3 tools/embed.py build/fsteststage $@ fstest
+
+build/fstest.elf: tests/fixtures/fstest.s
+	@mkdir -p build
+	as -o build/fstest.o $<
+	ld -static -o $@ build/fstest.o
 
 user/polltest.ha: build/polltest.elf tools/embed.py
 	@mkdir -p build/pollstage

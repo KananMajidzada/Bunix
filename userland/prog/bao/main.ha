@@ -82,9 +82,14 @@ fn requests() bool = {
 	if (n < 3) {
 		return false;
 	};
-	const name = b[1..1 + (b[0]: size)];
-	const id = b[1 + (b[0]: size)]: size;
-	const from = b[2 + (b[0]: size)]: size;
+	// A short read must not slice past what came back.
+	const nlen = b[0]: size;
+	if (n < 3 + nlen) {
+		return false;
+	};
+	const name = b[1..1 + nlen];
+	const id = b[1 + nlen]: size;
+	const from = b[2 + nlen]: size;
 	const wi = wmkit::claim_gfx(name, id, from);
 	wmkit::set_out_win(wi);
 	let w = 0z;
@@ -187,6 +192,11 @@ fn kbd_event(ch: u8, mods: u8) bool = {
 	if ((mods & 4) == 0) {
 		return false;
 	};
+	// With no window left this is the only way back.
+	if (ch == 110) {
+		wmkit::new_window(fb::width() / 2, fb::height() / 2);
+		return true;
+	};
 	const f = wmkit::focus_win();
 	if (f == wmkit::NONE || f >= wmkit::MAXWIN) {
 		return false;
@@ -245,10 +255,6 @@ fn kbd_event(ch: u8, mods: u8) bool = {
 		};
 		return true;
 	};
-	if (ch == 110) {
-		wmkit::new_window(fb::width() / 2, fb::height() / 2);
-		return true;
-	};
 	if (ch == 99) {
 		wmkit::close_window(f);
 		return true;
@@ -295,8 +301,9 @@ fn keyboard() bool = {
 		if (up) { continue; };
 		
 		const shifted = (kbd_mods & 1) != 0;
-		const unshifted_map: [58]u8 = [0, 0, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', 0, 0, 0, 0, 0, 0, 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', 0, 0, 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0, '\\', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/'];
-		const shifted_map: [58]u8 = [0, 0, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', 0, 0, 0, 0, 0, 0, 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', 0, 0, 'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~', 0, '|', 'Z', 'X', 'C', 'V', 'B', 'N', 'M', '<', '>', '?'];
+		// Indexed by set 1 scancode ('q' is 0x10, 'a' is 0x1E).
+		const unshifted_map: [58]u8 = [0, 0, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '=', 0, 0, 'q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', '[', ']', 0, 0, 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';', '\'', '`', 0, '\\', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/', 0, '*', 0, ' '];
+		const shifted_map: [58]u8 = [0, 0, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', 0, 0, 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', 0, 0, 'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~', 0, '|', 'Z', 'X', 'C', 'V', 'B', 'N', 'M', '<', '>', '?', 0, '*', 0, ' '];
 		let ch: u8 = 0;
 		if (sc < 58) {
 			if (shifted) { ch = shifted_map[sc]; } else { ch = unshifted_map[sc]; };

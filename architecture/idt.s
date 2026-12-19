@@ -262,6 +262,12 @@ architecture.syscall_entry:
 	shrq $32, %rdx
 	wrmsr
 	movq architecture.syscall_cell(%rip), %rax
+	movq 48(%rax), %rdx
+	movl $0xC0000100, %ecx
+	movq %rdx, %rax
+	shrq $32, %rdx
+	wrmsr
+	movq architecture.syscall_cell(%rip), %rax
 	movl $0xC0000102, %ecx
 	movq %rax, %rdx
 	shrq $32, %rdx

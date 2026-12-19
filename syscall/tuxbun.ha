@@ -106,6 +106,9 @@ fn tb_write(regs: *architecture::registers) u64 = {
 		if (node == ~0z) {
 			return errno(-9);
 		};
+		if (regs.rdx == 0) {
+			return 0;
+		};
 		const buf = asbuf(regs.rsi: uintptr, regs.rdx: size);
 		let off = sched::fd_off(id, regs.rdi: size);
 		let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
@@ -161,7 +164,8 @@ fn tb_read(regs: *architecture::registers) u64 = {
 		const buf = asbuf(regs.rsi: uintptr, regs.rdx: size);
 		const n = fs::read_at_node(node, sched::fd_off(id, regs.rdi: size), buf);
 		sched::fd_set_off(id, regs.rdi: size, sched::fd_off(id, regs.rdi: size) + (n: u64));
-		return if (n == 0z) errno(-9) else n: u64;
+		// Zero bytes read is EOF, not an error.
+		return n: u64;
 	};
 	const pipeid = sched::fd_pipeid(id, regs.rdi: size);
 	if (pipeid >= 0) {
@@ -192,7 +196,7 @@ fn tb_mmap(regs: *architecture::registers) u64 = {
 	// Only anonymous private mappings from the heap bump pool; brk uses
 	// the same pool, so after a brk grow an mmap still lands above it.
 	if (regs.rdi != 0 || (regs.r10 & 0x02) == 0
-			|| (regs.r8: i64) != -1) {
+			|| (regs.r8: i32) != -1) {
 		return errno(-22);
 	};
 	let pages = (regs.rsi + 4095) / 4096;
@@ -376,7 +380,8 @@ fn tb_uname(regs: *architecture::registers) u64 = {
 fn tb_arch_prctl(regs: *architecture::registers) u64 = {
 	switch (regs.rdi) {
 	case 0x1002 => // ARCH_SET_FS
-		sched::set_fsbase(regs.rsi);
+		// Keep FS_BASE at TuxBun TCB so __stack_chk_guard at fs:0x28
+		// stays consistent across context switches.
 		return 0;
 	case 0x1001 => // ARCH_SET_GS
 		sched::set_gsbase(regs.rsi);
@@ -778,6 +783,146 @@ fn tb_access(regs: *architecture::registers) u64 = {
 	const p = cstr(regs.rdi: uintptr);
 	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
 	return if (fs::stat(*(&p: *str), &st)) 0 else errno(-2);
+};
+
+// TuxBun filesystem syscalls: mkdir, rmdir, unlink, rename, link, symlink,
+// readlink, chmod, fchmod, chown, truncate, ftruncate.
+
+fn tb_mkdir(regs: *architecture::registers) u64 = {
+	const p = cstr(regs.rdi: uintptr);
+	if (fs::create(*(&p: *str), true)) {
+		return 0;
+	};
+	return errno(-17); // EEXIST
+};
+
+fn tb_rmdir(regs: *architecture::registers) u64 = {
+	const p = cstr(regs.rdi: uintptr);
+	if (fs::remove(*(&p: *str))) {
+		return 0;
+	};
+	return errno(-2); // ENOENT
+};
+
+fn tb_unlink(regs: *architecture::registers) u64 = {
+	const p = cstr(regs.rdi: uintptr);
+	if (fs::remove(*(&p: *str))) {
+		return 0;
+	};
+	return errno(-2); // ENOENT
+};
+
+fn tb_rename(regs: *architecture::registers) u64 = {
+	const oldp = cstr(regs.rdi: uintptr);
+	const newp = cstr(regs.rsi: uintptr);
+	if (fs::rename(*(&oldp: *str), *(&newp: *str))) {
+		return 0;
+	};
+	return errno(-2); // ENOENT
+};
+
+fn tb_link(regs: *architecture::registers) u64 = {
+	const oldp = cstr(regs.rdi: uintptr);
+	const newp = cstr(regs.rsi: uintptr);
+	if (fs::link(*(&oldp: *str), *(&newp: *str))) {
+		return 0;
+	};
+	return errno(-2); // ENOENT
+};
+
+fn tb_symlink(regs: *architecture::registers) u64 = {
+	const target = cstr(regs.rdi: uintptr);
+	const linkpath = cstr(regs.rsi: uintptr);
+	if (fs::symlink(*(&target: *str), *(&linkpath: *str))) {
+		return 0;
+	};
+	return errno(-17); // EEXIST
+};
+
+fn tb_readlink(regs: *architecture::registers) u64 = {
+	const p = cstr(regs.rdi: uintptr);
+	const buf = regs.rsi: uintptr;
+	const count = regs.rdx: size;
+	let n = fs::readlink(*(&p: *str), asbuf(buf, count));
+	if (n == 0) {
+		return errno(-2); // ENOENT
+	};
+	return n: u64;
+};
+
+fn tb_chmod(regs: *architecture::registers) u64 = {
+	const p = cstr(regs.rdi: uintptr);
+	let mode = regs.rsi: u32;
+	if (fs::chmod(*(&p: *str), mode)) {
+		return 0;
+	};
+	return errno(-2); // ENOENT
+};
+
+fn tb_fchmod(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	if (regs.rdi >= 3) {
+		const node = sched::fd_node(id, regs.rdi: size);
+		if (node == ~0z) {
+			return errno(-9); // EBADF
+		};
+		let mode = regs.rsi: u32;
+		if (fs::fchmod_node(node, mode)) {
+			return 0;
+		};
+		return errno(-9); // EBADF
+	};
+	return errno(-9); // EBADF
+};
+
+fn tb_chown(regs: *architecture::registers) u64 = {
+	const p = cstr(regs.rdi: uintptr);
+	let uid = regs.rsi: u8;
+	if (fs::chown(*(&p: *str), uid)) {
+		return 0;
+	};
+	return errno(-2); // ENOENT
+};
+
+fn tb_fchown(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	if (regs.rdi >= 3) {
+		const node = sched::fd_node(id, regs.rdi: size);
+		if (node == ~0z) {
+			return errno(-9); // EBADF
+		};
+		let uid = regs.rsi: u8;
+		if (fs::fchown_node(node, uid)) {
+			return 0;
+		};
+		return errno(-9); // EBADF
+	};
+	return errno(-9); // EBADF
+};
+
+fn tb_truncate(regs: *architecture::registers) u64 = {
+	const p = cstr(regs.rdi: uintptr);
+	let newlen = regs.rsi: u64;
+	if (fs::truncate(*(&p: *str), newlen)) {
+		return 0;
+	};
+	return errno(-2); // ENOENT
+};
+
+fn tb_ftruncate(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	if (regs.rdi >= 3) {
+		const node = sched::fd_node(id, regs.rdi: size);
+		if (node == ~0z) {
+			return errno(-9); // EBADF
+		};
+		let newlen = regs.rsi: u64;
+		if (fs::truncate_node(node, newlen)) {
+			return 0;
+		};
+		return errno(-9); // EBADF
+	};
+	return errno(-9); // EBADF
 };
 
 // TuxBun process creation: fork, vfork, clone, execve.
@@ -1337,38 +1482,97 @@ fn tb_openat(regs: *architecture::registers) u64 = {
 		return errno(-2);
 	};
 	const p = cstr(regs.rsi: uintptr);
+	const linuxflags = regs.rdx: u32;
 	const id = fs::id_of(*(&p: *str));
-	if (id == ~0z) {
-		return errno(-2);
+	// O_CREAT: create the file if it doesn't exist yet.
+	const need_create = (linuxflags & 0x40) != 0;
+	if (id == ~0z || need_create) {
+		if (need_create) {
+			// O_CREAT|O_EXCL: fail if the file already exists.
+			if ((linuxflags & 0xC0) == 0xC0 && id != ~0z) {
+				return errno(-17); // EEXIST
+			};
+			// Create the node (regular file) if it doesn't already exist.
+			if (!fs::create(*(&p: *str), false)) {
+				// If it already exists, that's fine; fall through to stat.
+				const chk = fs::id_of(*(&p: *str));
+				if (chk == ~0z) {
+					return errno(-2); // ENOENT (parent missing etc.)
+				};
+			};
+		} else {
+			return errno(-2);
+		};
 	};
 	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
 	if (!fs::stat(*(&p: *str), &st)) {
 		return errno(-2);
 	};
-	let flags: u32 = 0;
-	if ((regs.rdx & 0x40) != 0 || (regs.rdx & 1) == 0 && (regs.rdx & 2) == 0) {
-		// O_CREAT not supported: file must exist; default to read-only.
-		flags = 1;
+	// O_TRUNC empties a regular file being opened for writing. The mode
+	// argument (r10) is ignored: Bunix nodes carry no create mode.
+	if ((linuxflags & 0x200) != 0 && (linuxflags & 3) != 0 && !st.isdir) {
+		_ = fs::truncate(*(&p: *str), 0);
 	};
-	if ((regs.rdx & 2) != 0) {
+	let flags: u32 = 0;
+	if ((linuxflags & 3) == 2) {
 		flags = 3; // O_RDWR
-	} else if ((regs.rdx & 1) != 0) {
+	} else if ((linuxflags & 3) == 1) {
 		flags = 2; // O_WRONLY
 	} else {
 		flags = 1; // O_RDONLY
 	};
-	if ((regs.rdx & 0x400) != 0) {
+	if ((linuxflags & 0x400) != 0) {
 		flags |= 4; // O_APPEND
 	};
 	if (st.isdir && (flags & 2) != 0) {
 		return errno(-21); // EISDIR
 	};
 	const tid = sched::tuxbun_id();
-	const fd = sched::fd_alloc(tid, id, flags);
+	const fd = sched::fd_alloc(tid, fs::id_of(*(&p: *str)), flags);
 	if (fd == ~0z) {
 		return errno(-23); // EMFILE
 	};
 	return fd: u64;
+};
+
+// mkdirat by path; only AT_FDCWD supported.
+fn tb_mkdirat(regs: *architecture::registers) u64 = {
+	if ((regs.rdi: i64) != -100) {
+		return errno(-9);
+	};
+	if (regs.rsi == 0) {
+		return errno(-2);
+	};
+	const p = cstr(regs.rsi: uintptr);
+	if (fs::exists(*(&p: *str))) {
+		return errno(-17);
+	};
+	return if (fs::create(*(&p: *str), true)) 0 else errno(-2);
+};
+
+// unlinkat by path; only AT_FDCWD supported. AT_REMOVEDIR is 0x200.
+fn tb_unlinkat(regs: *architecture::registers) u64 = {
+	if ((regs.rdi: i64) != -100) {
+		return errno(-9);
+	};
+	if (regs.rsi == 0) {
+		return errno(-2);
+	};
+	const p = cstr(regs.rsi: uintptr);
+	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
+	if (!fs::stat(*(&p: *str), &st)) {
+		return errno(-2);
+	};
+	if (st.isdir && (regs.rdx & 0x200) == 0) {
+		return errno(-21); // EISDIR
+	};
+	if (!st.isdir && (regs.rdx & 0x200) != 0) {
+		return errno(-20); // ENOTDIR
+	};
+	if (!fs::remove(*(&p: *str))) {
+		return errno(if (st.isdir) -39 else -2); // ENOTEMPTY
+	};
+	return 0;
 };
 
 fn tb_dup(regs: *architecture::registers) u64 = {
@@ -2123,6 +2327,132 @@ fn tb_statx(regs: *architecture::registers) u64 = {
 	return 0;
 };
 
+// TuxBun select: check readiness of fds.
+// nfds: highest fd + 1 (we only support fds 0-15).
+// readfds/writefds/exceptfds: bitmasks, one bit per fd.
+// timeout: struct timeval * or NULL for blocking (not yet supported).
+fn tb_select(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const nfds = regs.rdi: size;
+	const readfds = regs.rsi: uintptr;
+	const writefds = regs.rdx: uintptr;
+	const exceptfds = regs.r10: uintptr;
+	let ready: i64 = 0;
+	let fd: size = 0;
+	for (fd < nfds && fd < sched::MAXFD) {
+		const bit: u64 = 1u64 << (fd: u64);
+		let r: bool = false;
+		let w: bool = false;
+		let e: bool = false;
+		if (readfds != 0 && (*((readfds): *u64) & bit) != 0) {
+			// Check readability
+			if (fd >= 3) {
+				const node = sched::fd_node(id, fd);
+				if (node != ~0z) {
+					// For now, assume readable if it's a pipe with data
+					const pipeid = sched::fd_pipeid(id, fd);
+					if (pipeid >= 0) {
+						const p = &sched::pipes[pipeid: size];
+						if (p.rpos != p.wpos) {
+							r = true;
+						};
+					};
+				};
+			} else {
+				r = true; // stdin always readable (simplified)
+			};
+		};
+		if (writefds != 0 && (*((writefds): *u64) & bit) != 0) {
+			w = true; // Assume writable (simplified)
+		};
+		if (exceptfds != 0 && (*((exceptfds): *u64) & bit) != 0) {
+			e = false;
+		};
+		if (r || w || e) {
+			ready += 1;
+		};
+		fd += 1;
+	};
+	return ready: u64;
+};
+
+// TuxBun prctl: process control operations.
+// PR_SET_NAME (15) / PR_GET_NAME (16): process name.
+// PR_SET_PDEATHSIG (1) / PR_GET_PDEATHSIG (2): parent-death signal.
+// PR_SET_DUMPABLE (4) / PR_GET_DUMPABLE (3): corelimit dumpable flag.
+// Others return 0 (success, no-op).
+fn tb_prctl(regs: *architecture::registers) u64 = {
+	const option = regs.rdi: u32;
+	if (option == 15) { // PR_SET_NAME
+		const name_ptr = regs.rsi: uintptr;
+		let n = 0z;
+		for (n < 15 && *((name_ptr + (n: uintptr)): *u8) != 0) {
+			n += 1;
+		};
+		if (n > 0) {
+			const id = sched::tuxbun_id();
+			for (let i = 0z; i < n; i += 1) {
+				sched::threads[id].cmd[i] = *((name_ptr + (i: uintptr)): *u8);
+			};
+			sched::threads[id].cmd[n] = 0;
+			sched::threads[id].cmdlen = n;
+		};
+		return 0;
+	};
+	if (option == 16) { // PR_GET_NAME
+		const name_ptr = regs.rsi: uintptr;
+		const id = sched::tuxbun_id();
+		let n = sched::threads[id].cmdlen;
+		if (n > 15) {
+			n = 15;
+		};
+		for (let i = 0z; i < n; i += 1) {
+			*((name_ptr + (i: uintptr)): *u8) = sched::threads[id].cmd[i];
+		};
+		*((name_ptr + (n: uintptr)): *u8) = 0;
+		return 0;
+	};
+	if (option == 1) { // PR_SET_PDEATHSIG
+		return 0;
+	};
+	if (option == 2) { // PR_GET_PDEATHSIG
+		*((regs.rsi: uintptr): *i32) = 0;
+		return 0;
+	};
+	if (option == 4) { // PR_SET_DUMPABLE
+		return 0;
+	};
+	if (option == 3) { // PR_GET_DUMPABLE
+		return 1; // dumpable by default
+	};
+	return 0; // Unknown option: success (no-op)
+};
+
+// Allocate a minimal eventfd/timerfd/signalfd-style fd (pipeid = EVENTFD_FD).
+// These are stubs: callers get a valid fd; reads/writes report EBADF/EAGAIN.
+fn tb_eventfd_fd(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const t = match (sched::get_thread(id)) { case null => return errno(-3); case let p: *sched::thread => yield p; };
+	let fd = ~0z;
+	for (let i = 3z; i < sched::MAXFD; i += 1) {
+		if (t.fdtab[i].pipeid < 0 && t.fdtab[i].sockid < 0 && t.fdtab[i].node == ~0z) {
+			fd = i;
+			t.fdtab[fd] = sched::fdentry {
+				node = ~0z,
+				off = 0,
+				flags = 0,
+				sockid = -1,
+				pipeid = sched::EVENTFD_FD,
+			};
+			break;
+		};
+	};
+	if (fd == ~0z) {
+		return errno(-23); // EMFILE
+	};
+	return (fd: u64);
+};
+
 export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 	if (regs.rax == 22) {
 		regs.rax = tb_pipe(regs);
@@ -2147,6 +2477,59 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 	case 21 => // access
 		regs.rax = tb_access(regs);
 		return regs: uintptr;
+	case 267 => // linkat
+		// linkat(olddirfd, oldpath, newdirfd, newpath, flags)
+		// Simplify: AT_FDCWD (-100) absolute paths only. Accept both the
+		// sign-extended (-100) and zero-extended (0xFFFFFF9C) forms.
+		const od = (regs.rdi: i64);
+		const nd = (regs.rdx: i64);
+		const od_cw = od == -100 || od == 0xFFFFFF9C;
+		const nd_cw = nd == -100 || nd == 0xFFFFFF9C;
+		if (!od_cw || !nd_cw) {
+			regs.rax = errno(-9); // EBADF for non-CWD fds
+			return regs: uintptr;
+		};
+		const oldp = cstr(regs.rsi: uintptr);
+		const newp = cstr(regs.r10: uintptr);
+		if (fs::link(*(&oldp: *str), *(&newp: *str))) {
+			regs.rax = 0;
+		} else {
+			regs.rax = errno(-2); // ENOENT
+		};
+		return regs: uintptr;
+	case 82 => // rename
+		regs.rax = tb_rename(regs);
+		return regs: uintptr;
+	case 83 => // mkdir
+		regs.rax = tb_mkdir(regs);
+		return regs: uintptr;
+	case 84 => // rmdir
+		regs.rax = tb_rmdir(regs);
+		return regs: uintptr;
+	case 85 => // symlink
+		regs.rax = tb_symlink(regs);
+		return regs: uintptr;
+	case 86 => // readlink
+		regs.rax = tb_readlink(regs);
+		return regs: uintptr;
+	case 87 => // unlink
+		regs.rax = tb_unlink(regs);
+		return regs: uintptr;
+	case 90 => // chmod
+		regs.rax = tb_chmod(regs);
+		return regs: uintptr;
+	case 91 => // fchmod
+		regs.rax = tb_fchmod(regs);
+		return regs: uintptr;
+	case 92 => // chown
+		regs.rax = tb_chown(regs);
+		return regs: uintptr;
+	case 93 => // truncate
+		regs.rax = tb_truncate(regs);
+		return regs: uintptr;
+	case 94 => // ftruncate
+		regs.rax = tb_ftruncate(regs);
+		return regs: uintptr;
 	case 232 => // epoll_create1
 		regs.rax = tb_epoll_create1(regs);
 		return regs: uintptr;
@@ -2168,6 +2551,9 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		return regs: uintptr;
 	case 33 => // dup2
 		regs.rax = tb_dup2(regs);
+		return regs: uintptr;
+	case 142 => // select
+		regs.rax = tb_select(regs);
 		return regs: uintptr;
 	case 8 =>
 		regs.rax = tb_lseek(regs);
@@ -2262,6 +2648,12 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 	case 257 => // openat
 		regs.rax = tb_openat(regs);
 		return regs: uintptr;
+	case 258 => // mkdirat
+		regs.rax = tb_mkdirat(regs);
+		return regs: uintptr;
+	case 265 => // unlinkat
+		regs.rax = tb_unlinkat(regs);
+		return regs: uintptr;
 	case 24 =>
 		regs.rax = 0;
 		return sched::tick(regs);
@@ -2330,6 +2722,9 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 	case 60, 231 => // exit, exit_group
 		sched::retire_with(regs.rdi & 0xFF);
 		return sched::tick(regs);
+	case 61 => // waitpid
+		regs.rax = sched::waitpid(regs.rdi: i64, regs.rsi: uintptr, regs.rdx: i32): u64;
+		return regs: uintptr;
 	case 56 => // clone
 		regs.rax = tb_clone(regs);
 		return regs: uintptr;
@@ -2362,12 +2757,24 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		};
 		regs.rax = 0;
 		return regs: uintptr;
+	case 31 => // flock: advisory locks not tracked, return success
+		regs.rax = 0;
+		return regs: uintptr;
+	case 77 => // times: no process accounting, return 0
+		regs.rax = 0;
+		return regs: uintptr;
+	case 101 => // umask: no process mask tracked, return 0 (no previous mask)
+		regs.rax = 0;
+		return regs: uintptr;
 	case 102, 104, 106, 108, 110 =>
 		// getuid getgid geteuid getegid getppid: root, no parent shown.
 		regs.rax = 0;
 		return regs: uintptr;
 	case 111 =>
 		regs.rax = sched::tuxbun_id(): u64;
+		return regs: uintptr;
+	case 133 => // mknod: device nodes not supported
+		regs.rax = errno(-38);
 		return regs: uintptr;
 	case 158 =>
 		regs.rax = tb_arch_prctl(regs);
@@ -2408,21 +2815,67 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 		regs.rax = tb_pipe(regs);
 		return regs: uintptr;
 	case 294 => // inotify_init1
-		regs.rax = errno(-38);
+		regs.rax = sched::fd_inotify_create(sched::tuxbun_id(), regs.rsi: u32);
 		return regs: uintptr;
 	case 295 => // inotify_add_watch
-		regs.rax = errno(-38);
+		// rdi=fd, rsi=pathname, rdx=mask
+		const ifd = regs.rdi: size;
+		const mask = regs.rdx: u32;
+		if (!sched::fd_is_inotify(sched::tuxbun_id(), ifd)) {
+			regs.rax = errno(-9); // EBADF
+			return regs: uintptr;
+		};
+		const path_ptr = regs.rsi: uintptr;
+		const path = cstr(path_ptr);
+		// Resolve path to inode via fs
+		let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
+		if (!fs::stat(*(&path: *str), &st)) {
+			regs.rax = errno(-2); // ENOENT
+			return regs: uintptr;
+		};
+		const ino = (fs::id_of(*(&path: *str)): u64) + 1;
+		const wd = sched::inotify_add_watch(ifd, ino, mask);
+		if (wd == ~0z) {
+			regs.rax = errno(-23); // ENOSPC
+			return regs: uintptr;
+		};
+		regs.rax = (wd: u64);
 		return regs: uintptr;
 	case 296 => // inotify_rm_watch
-		regs.rax = errno(-38);
+		// inotify_rm_watch(fd, wd): rdi=fd, rsi=wd
+		const ifd = regs.rdi: size;
+		const wd = regs.rsi: size;
+		if (!sched::fd_is_inotify(sched::tuxbun_id(), ifd)) {
+			regs.rax = errno(-9); // EBADF
+			return regs: uintptr;
+		};
+		if (!sched::inotify_rm_watch(wd)) {
+			regs.rax = errno(-9); // EBADF
+			return regs: uintptr;
+		};
+		regs.rax = 0;
 		return regs: uintptr;
 	case 290 => // eventfd2
-		regs.rax = errno(-38);
+		regs.rax = tb_eventfd_fd(regs);
 		return regs: uintptr;
 	case 291 => // timerfd_create
-		regs.rax = errno(-38);
+		regs.rax = tb_eventfd_fd(regs);
+		return regs: uintptr;
+	case 365 => // signalfd4
+		regs.rax = tb_eventfd_fd(regs);
 		return regs: uintptr;
 	case 172 => // prctl
+		regs.rax = tb_prctl(regs);
+		return regs: uintptr;
+	case 155 => // sched_setaffinity
+		// Single CPU: any mask is valid, CPU 0 is the only CPU.
+		regs.rax = 0;
+		return regs: uintptr;
+	case 156 => // sched_getaffinity
+		// Return CPU mask with only CPU 0 set.
+		if (regs.rsi != 0) {
+			*((regs.rdx: uintptr): *u64) = 1;
+		};
 		regs.rax = 0;
 		return regs: uintptr;
 	case 318 =>

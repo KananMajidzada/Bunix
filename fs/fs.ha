@@ -266,7 +266,7 @@ fn link_into(parent: size, name: []u8, content: []u8) void = {
 				let child = find(dir, seg);
 				if (child == NOCHILD) {
 					child = mknode(*(&seg: *str), !last);
-					link(dir, child);
+					link_node(dir, child);
 				};
 				if (last) {
 					nodes[child].content = content;
@@ -346,7 +346,7 @@ fn nodename(id: size) str = {
 };
 
 // A full parent must be refused: writing past the child array kills the boot.
-fn link(parent: size, child: size) bool = {
+fn link_node(parent: size, child: size) bool = {
 	const p = &nodes[parent];
 	if (p.nchild >= MAXCHILD) {
 		bad_node(parent);
@@ -1026,7 +1026,7 @@ fn weave_write(data: []u8, off: u64) size = {
 		};
 		const alias = mknode(*(&nm: *str), nodes[src].isdir);
 		nodes[alias].alias = src;
-		if (!link(parent, alias)) {
+		if (!link_node(parent, alias)) {
 			free_node(alias);
 			return 0;
 		};
@@ -1131,7 +1131,7 @@ fn dock_write(data: []u8, off: u64) size = {
 		};
 		const alias = mknode(*(&name: *str), true);
 		nodes[alias].alias = target;
-		if (!link(dockroot, alias)) {
+		if (!link_node(dockroot, alias)) {
 			free_node(alias);
 			return 0;
 		};
@@ -1635,12 +1635,12 @@ fn dload_dir(id: size, blk: u32) void = {
 			nodes[child].owner = ((packed >> 12) & 0xF): u8;
 			nodes[child].islink = b[off] == 3;
 			if (isdir) {
-				link(id, child);
+				link_node(id, child);
 				dload_dir(child, nodes[child].dblock);
 			} else {
 				nodes[child].writable = true;
 				dpull(child);
-				link(id, child);
+				link_node(id, child);
 			};
 		};
 		cur = next;
@@ -1718,7 +1718,7 @@ fn dmount() void = {
 	mntroot = mknode("mnt", true);
 	nodes[mntroot].disk = true;
 	nodes[mntroot].dblock = DROOT;
-	link(root, mntroot);
+	link_node(root, mntroot);
 	let rec: [512]u8 = [0...];
 	sb_sect = default_sect();
 	if (block::read(0, rec[..])) {
@@ -1746,83 +1746,98 @@ export fn init() void = {
 	const proc = mknode("proc", true);
 	devroot = dev;
 	procroot = proc;
-	link(root, dev);
-	link(root, proc);
+	link_node(root, dev);
+	link_node(root, proc);
 
 	// /tuxhello is the TuxBun smoke-test binary (a static Linux ELF).
 	const tux = mknode("tuxhello", false);
 	nodes[tux].content = user::tuxhellos[0].bytes;
-	link(root, tux);
+	link_node(root, tux);
 
 	// /sigtest is the TuxBun signal-delivery test binary (a static Linux ELF).
 	const sig = mknode("sigtest", false);
 	nodes[sig].content = user::sigtests[0].bytes;
-	link(root, sig);
+	link_node(root, sig);
 
 	// /futex_test is the TuxBun futex absolute-timeout test binary.
 	const fut = mknode("futex_test", false);
 	nodes[fut].content = user::futex_tests[0].bytes;
-	link(root, fut);
+	link_node(root, fut);
 
 	// /socktest is the TuxBun socket syscall test binary.
 	const sock = mknode("socktest", false);
 	nodes[sock].content = user::socktests[0].bytes;
-	link(root, sock);
+	link_node(root, sock);
 
 	// /sockopt is the TuxBun getsockopt/getsockname/getpeername test binary.
 	const sockopt = mknode("sockopt", false);
 	nodes[sockopt].content = user::sockopts[0].bytes;
-	link(root, sockopt);
+	link_node(root, sockopt);
 
 	// /polltest is the TuxBun poll/epoll test binary.
 	const poll = mknode("polltest", false);
 	nodes[poll].content = user::polltests[0].bytes;
-	link(root, poll);
+	link_node(root, poll);
+
+	// /inotify_test is the TuxBun inotify test binary.
+	const inotify_test = mknode("inotify_test", false);
+	nodes[inotify_test].content = user::inotify_tests[0].bytes;
+	link_node(root, inotify_test);
+
+	// /fstest is the TuxBun filesystem syscall test binary.
+	const fstest = mknode("fstest", false);
+	nodes[fstest].content = user::fstests[0].bytes;
+	link_node(root, fstest);
+
+	// /capp is a real static Linux C application.
+	const capp = mknode("capp", false);
+	nodes[capp].content = user::capps[0].bytes;
+	link_node(root, capp);
 
 	// /hello is a real static Linux C application.
 	const hello = mknode("hello", false);
 	nodes[hello].content = user::hellos[0].bytes;
-	link(root, hello);
+	link_node(root, hello);
 
 	// /lib/ld-linux-x86-64.so.2 is the TuxBun dynamic linker.
 	const libdir = mknode("lib", true);
-	link(root, libdir);
+	link_node(root, libdir);
 	const ldso = mknode("ld-linux-x86-64.so.2", false);
 	nodes[ldso].content = user::ldsos[0].bytes;
-	link(libdir, ldso);
+	link_node(libdir, ldso);
 
 	// /dynhello is a dynamic ELF test binary.
 	const dh = mknode("dynhello", false);
 	nodes[dh].content = user::dynhellos[0].bytes;
-	link(root, dh);
+	link_node(root, dh);
 
 	// /httpd is a static Linux HTTP server (serves on port 8080).
 	const httpd = mknode("httpd", false);
 	nodes[httpd].content = user::httpds[0].bytes;
-	link(root, httpd);
+	link_node(root, httpd);
 
 	// /httpserve is a self-contained static Linux HTTP server+client demo.
 	const httpserve = mknode("httpserve", false);
 	nodes[httpserve].content = user::httpserves[0].bytes;
-	link(root, httpserve);
+	link_node(root, httpserve);
 
 	// /test1 minimal ELF test
 	const test1 = mknode("test1", false);
 	nodes[test1].content = user::test1s[0].bytes;
-	link(root, test1);
+	link_node(root, test1);
 
 	// Ported programs expect /tmp to exist.
-	link(root, mknode("tmp", true));
+	link_node(root, mknode("tmp", true));
 
 	// /apps/<name> holds each program's image and data. Names match by last
 	// path element.
 	const apps = mknode("apps", true);
-	link(root, apps);
+	link_node(root, apps);
 	const doomdir = mknode("doom", true);
-	link(apps, doomdir);
+	link_node(apps, doomdir);
 	const wad = mknode("doom1.wad", false);
 	nodes[wad].content = user::wad();
-	link(doomdir, wad);
+	link_node(doomdir, wad);
 	const doomimg = mknode("doom", false);
 	nodes[doomimg].content = [];
 	for (let i = 0z; i < len(user::programs); i += 1) {
@@ -1830,37 +1845,37 @@ export fn init() void = {
 			nodes[doomimg].fsize = user::programs[i].bytes: u64;
 		};
 	};
-	link(doomdir, doomimg);
+	link_node(doomdir, doomimg);
 
 	// /usr/include and /usr/src come from tools/embed.py.
 	const usr = mknode("usr", true);
-	link(root, usr);
+	link_node(root, usr);
 	usrroot = usr;
 	const inc = mknode("include", true);
-	link(usr, inc);
+	link_node(usr, inc);
 	for (let i = 0z; i < len(user::headers); i += 1) {
 		link_into(inc, *(&user::headers[i].nam: *[]u8), user::headers[i].bytes);
 	};
 
 	const lib = mknode("lib", true);
-	link(usr, lib);
+	link_node(usr, lib);
 	for (let i = 0z; i < len(user::crts); i += 1) {
 		const id = mknode(*(&user::crts[i].nam: *str), false);
 		nodes[id].content = user::crts[i].bytes;
-		link(lib, id);
+		link_node(lib, id);
 	};
 	for (let i = 0z; i < len(user::libcs); i += 1) {
 		const id = mknode(*(&user::libcs[i].nam: *str), false);
 		nodes[id].content = user::libcs[i].bytes;
-		link(lib, id);
+		link_node(lib, id);
 	};
 
 	const share = mknode("src", true);
-	link(usr, share);
+	link_node(usr, share);
 	for (let i = 0z; i < len(user::srcs); i += 1) {
 		const c = mknode(*(&user::srcs[i].nam: *str), false);
 		nodes[c].content = user::srcs[i].bytes;
-		link(share, c);
+		link_node(share, c);
 	};
 	// Tool sources live in the kernel like headers do.
 	for (let i = 0z; i < len(user::csrcs); i += 1) {
@@ -1869,11 +1884,11 @@ export fn init() void = {
 
 	// /dock holds posted service aliases.
 	const dock = mknode("dock", true);
-	link(root, dock);
+	link_node(root, dock);
 	dockroot = dock;
 
 	const bin = mknode("bin", true);
-	link(root, bin);
+	link_node(root, bin);
 	binroot = bin;
 	// /bin names come from the loader's image table.
 	for (let i = 0z; i < len(user::programs); i += 1) {
@@ -1881,214 +1896,214 @@ export fn init() void = {
 		const id = mknode(nm, false);
 		nodes[id].content = [];
 		nodes[id].fsize = user::programs[i].bytes: u64;
-		link(bin, id);
+		link_node(bin, id);
 	};
 
 	const nullnode = mknode("null", false);
 	nodes[nullnode].wdev = &null_write;
-	link(dev, nullnode);
+	link_node(dev, nullnode);
 	const zero = mknode("zero", false);
 	nodes[zero].gdsk = &zero_read;
-	link(dev, zero);
+	link_node(dev, zero);
 	const random = mknode("random", false);
 	nodes[random].gdsk = &random_read;
-	link(dev, random);
+	link_node(dev, random);
 	const urandom = mknode("urandom", false);
 	nodes[urandom].gdsk = &random_read;
-	link(dev, urandom);
+	link_node(dev, urandom);
 
 	const cons = mknode("cons", false);
 	nodes[cons].wdev = &console::write;
-	link(dev, cons);
+	link_node(dev, cons);
 
 	const note = mknode("note", false);
 	nodes[note].writable = true;
-	link(dev, note);
+	link_node(dev, note);
 
 	const disk = mknode("disk", false);
 	nodes[disk].gdsk = &disk_gen;
 	nodes[disk].wdsk = &disk_wdev;
-	link(dev, disk);
+	link_node(dev, disk);
 
 	const kernel = mknode("kernel", false);
 	nodes[kernel].gdsk = &kernel_gen;
-	link(dev, kernel);
+	link_node(dev, kernel);
 
 	const bootsec = mknode("bootsec", false);
 	nodes[bootsec].gdsk = &bootsec_gen;
-	link(dev, bootsec);
+	link_node(dev, bootsec);
 
 	const stage2 = mknode("stage2", false);
 	nodes[stage2].gdsk = &stage2_gen;
-	link(dev, stage2);
+	link_node(dev, stage2);
 
 	// /dev/fb: packed 32-bit pixels, routed to the caller's window or screen.
 	const fbdev = mknode("fb", false);
 	nodes[fbdev].gdsk = &fb_read;
 	nodes[fbdev].wdsk = &fb_write;
-	link(dev, fbdev);
+	link_node(dev, fbdev);
 
 	const fbshow = mknode("fbpresent", false);
 	nodes[fbshow].wdsk = &fb_present_write;
-	link(dev, fbshow);
+	link_node(dev, fbshow);
 
 	const kbd = mknode("kbd", false);
 	nodes[kbd].gdsk = &kbd_read;
-	link(dev, kbd);
+	link_node(dev, kbd);
 
 	const mousefile = mknode("mouse", false);
 	nodes[mousefile].gdsk = &mouse_read;
-	link(dev, mousefile);
+	link_node(dev, mousefile);
 
 	// /dev/win: read size, write a name to request a window, offset 1 to
 	// fill the screen or give it back.
 	const winfile = mknode("win", false);
 	nodes[winfile].gdsk = &win_read;
 	nodes[winfile].wdsk = &win_write;
-	link(dev, winfile);
+	link_node(dev, winfile);
 
 	// Generic channels for the compositor; desktop policy stays in userspace.
 	const sessionout = mknode("sessionout", false);
 	nodes[sessionout].gdsk = &session::out_read;
-	link(dev, sessionout);
+	link_node(dev, sessionout);
 
 	const gfxframe = mknode("gfxframe", false);
 	nodes[gfxframe].gdsk = &gfx::frame_read;
-	link(dev, gfxframe);
+	link_node(dev, gfxframe);
 
 	const gfxreq = mknode("gfxreq", false);
 	nodes[gfxreq].gdsk = &gfx::req_read;
-	link(dev, gfxreq);
+	link_node(dev, gfxreq);
 
 	const gfxreply = mknode("gfxreply", false);
 	nodes[gfxreply].wdsk = &gfx::reply_write;
-	link(dev, gfxreply);
+	link_node(dev, gfxreply);
 
 	const flip = mknode("flip", false);
 	nodes[flip].gdsk = &gfx::flip_read;
 	nodes[flip].wdsk = &gfx::flip_write;
-	link(dev, flip);
+	link_node(dev, flip);
 
 	const sessionfocus = mknode("sessionfocus", false);
 	nodes[sessionfocus].wdsk = &session_focus_write;
-	link(dev, sessionfocus);
+	link_node(dev, sessionfocus);
 
 	const fbconsole = mknode("fbconsole", false);
 	nodes[fbconsole].wdsk = &fb_console_write;
-	link(dev, fbconsole);
+	link_node(dev, fbconsole);
 
 	const sessionspawn = mknode("sessionspawn", false);
 	nodes[sessionspawn].wdsk = &session_spawn_write;
-	link(dev, sessionspawn);
+	link_node(dev, sessionspawn);
 
 	const weave = mknode("weave", false);
 	nodes[weave].wdsk = &weave_write;
-	link(dev, weave);
+	link_node(dev, weave);
 
 	const dockctl = mknode("dockctl", false);
 	nodes[dockctl].wdsk = &dock_write;
-	link(dev, dockctl);
+	link_node(dev, dockctl);
 
 	const gfxdims = mknode("gfxdims", false);
 	nodes[gfxdims].wdsk = &gfx_dims_write;
-	link(dev, gfxdims);
+	link_node(dev, gfxdims);
 
 	const sessionfresh = mknode("sessionfresh", false);
 	nodes[sessionfresh].wdsk = &session_fresh_write;
-	link(dev, sessionfresh);
+	link_node(dev, sessionfresh);
 
 	const sessionexit = mknode("sessionexit", false);
 	nodes[sessionexit].gdsk = &session::exit_read;
-	link(dev, sessionexit);
+	link_node(dev, sessionexit);
 
 	const sessionbind = mknode("sessionbind", false);
 	nodes[sessionbind].wdsk = &session::bind;
-	link(dev, sessionbind);
+	link_node(dev, sessionbind);
 
 	// /dev/speaker: writing a tune blocks until it finishes.
 	const spk = mknode("speaker", false);
 	nodes[spk].wdsk = &speaker_write;
-	link(dev, spk);
+	link_node(dev, spk);
 
 	// /dev/audio: PCM in the format set through /dev/audioctl.
 	const audio = mknode("audio", false);
 	nodes[audio].wdsk = &sound::audio_write;
-	link(dev, audio);
+	link_node(dev, audio);
 
 	// /dev/audioctl: "rate channels bits" or "stop".
 	const actl = mknode("audioctl", false);
 	nodes[actl].gdsk = &sound::audioctl_read;
 	nodes[actl].wdsk = &sound::audioctl_write;
-	link(dev, actl);
+	link_node(dev, actl);
 
 	// /dev/netcfg: "ip mask gw dns"; /dev/netinfo: full status text.
 	const netcfg = mknode("netcfg", false);
 	nodes[netcfg].gdsk = &net::cfg_read;
 	nodes[netcfg].wdsk = &net::cfg_write;
-	link(dev, netcfg);
+	link_node(dev, netcfg);
 
 	const netinfo = mknode("netinfo", false);
 	nodes[netinfo].gdsk = &net::netinfo_read;
-	link(dev, netinfo);
+	link_node(dev, netinfo);
 
 	// /dev/cfg: boot configuration as key=value lines; write to change.
 	const cfg = mknode("cfg", false);
 	nodes[cfg].gdsk = &sys::config_read;
 	nodes[cfg].wdsk = &sys::config_write;
-	link(dev, cfg);
+	link_node(dev, cfg);
 
 	const version = mknode("version", false);
 	nodes[version].gen = &gen_version;
-	link(proc, version);
+	link_node(proc, version);
 	const cmdline = mknode("cmdline", false);
 	nodes[cmdline].gen = &gen_cmdline;
-	link(proc, cmdline);
+	link_node(proc, cmdline);
 
 	const uptime = mknode("uptime", false);
 	nodes[uptime].gen = &gen_uptime;
-	link(proc, uptime);
+	link_node(proc, uptime);
 	const date = mknode("date", false);
 	nodes[date].gen = &gen_date;
-	link(proc, date);
+	link_node(proc, date);
 
 	const millisfile = mknode("millis", false);
 	nodes[millisfile].gen = &gen_millis;
-	link(proc, millisfile);
+	link_node(proc, millisfile);
 
 	const fbgeom = mknode("fb", false);
 	nodes[fbgeom].gen = &gen_fbgeom;
-	link(proc, fbgeom);
+	link_node(proc, fbgeom);
 
 	const memfile = mknode("mem", false);
 	nodes[memfile].gen = &gen_mem;
-	link(proc, memfile);
+	link_node(proc, memfile);
 
 	const threads = mknode("threads", false);
 	nodes[threads].gen = &gen_threads;
-	link(proc, threads);
+	link_node(proc, threads);
 	const cpuinfo = mknode("cpuinfo", false);
 	nodes[cpuinfo].gen = &gen_cpuinfo;
-	link(proc, cpuinfo);
+	link_node(proc, cpuinfo);
 
 	const self = mknode("self", false);
 	nodes[self].gen = &gen_self;
-	link(proc, self);
+	link_node(proc, self);
 
 	const sessions = mknode("sessions", false);
 	nodes[sessions].gen = &gen_sessions;
-	link(proc, sessions);
+	link_node(proc, sessions);
 
 	const files = mknode("files", false);
 	nodes[files].gen = &gen_files;
-	link(proc, files);
+	link_node(proc, files);
 
 	const diskstat = mknode("disk", false);
 	nodes[diskstat].gen = &gen_disk;
-	link(proc, diskstat);
+	link_node(proc, diskstat);
 
 	const audiostat = mknode("audio", false);
 	nodes[audiostat].gen = &sound::audio_status;
-	link(proc, audiostat);
+	link_node(proc, audiostat);
 
 	dmount();
 	nss[0].root = root;
@@ -2107,12 +2122,12 @@ export fn cur() *ns = {
 // New namespace: shared /dev and /proc, private writable /tmp.
 fn ns_root_make() size = {
 	const r = mknode("/", true);
-	link(r, devroot);
-	link(r, procroot);
-	link(r, usrroot);
-	link(r, binroot);
-	link(r, dockroot);
-	link(r, mknode("tmp", true));
+	link_node(r, devroot);
+	link_node(r, procroot);
+	link_node(r, usrroot);
+	link_node(r, binroot);
+	link_node(r, dockroot);
+	link_node(r, mknode("tmp", true));
 	return r;
 };
 
@@ -2204,7 +2219,7 @@ fn find(parent: size, name: []u8) size = {
 	return NOCHILD;
 };
 
-fn unlink(id: size) void = {
+fn unlink_node(id: size) void = {
 	for (let p = 0z; p < nnodes; p += 1) {
 		const nd = &nodes[p];
 		if (!nd.isdir) {
@@ -2259,7 +2274,7 @@ let linkpath: [1024]u8 = [0...];
 let linktgt: [256]u8 = [0...];
 
 // Parent lookup scans the tree; paths are asked for rarely.
-fn path_of(id: size) str = {
+export fn path_of(id: size) str = {
 	if (id >= MAXNODE) {
 		return "/";
 	};
@@ -2809,7 +2824,7 @@ export fn create(path: str, isdir: bool) bool = {
 	};
 	const child = mknode(*(&base: *str), isdir);
 	nodes[child].writable = !isdir;
-	link(pid, child);
+	link_node(pid, child);
 	nodes[pid].mtime = now_unix();
 	if (nodes[pid].disk) {
 		nodes[child].disk = true;
@@ -2877,7 +2892,7 @@ export fn symlink(target: str, path: str) bool = {
 	};
 	copy_in(nodes[child].wbuf, tb, len(tb));
 	nodes[child].wlen = len(tb);
-	link(pid, child);
+	link_node(pid, child);
 	nodes[pid].mtime = now_unix();
 	if (nodes[pid].disk) {
 		nodes[child].disk = true;
@@ -2944,7 +2959,7 @@ export fn remove(path: str) bool = {
 	if (parent != NOCHILD) {
 		nodes[parent].mtime = now_unix();
 	};
-	unlink(id);
+	unlink_node(id);
 	free_node(id);
 	if (wasdisk && parent != NOCHILD && idx != NOCHILD) {
 		let newent: [DENTSZ]u8 = [0...];
@@ -2956,5 +2971,211 @@ export fn remove(path: str) bool = {
 		};
 		log_done(gen + 1);
 	};
+	return true;
+};
+
+// Rename a path from old to new. Both must already exist (new replaces old).
+export fn rename(oldpath: str, newpath: str) bool = {
+	const oldid = lookup(*(&oldpath: *[]u8));
+	if (oldid == NOCHILD) {
+		return false;
+	};
+	const np = resolve(*(&newpath: *[]u8));
+	const npb = *(&np: *[]u8);
+	let end = len(npb);
+	if (end > 0 && npb[end - 1] == ('/': u8)) {
+		end -= 1;
+	};
+	let slash = NOCHILD;
+	for (let i = 0z; i < end; i += 1) {
+		if (npb[i] == ('/': u8)) {
+			slash = i;
+		};
+	};
+	if (slash == NOCHILD || slash + 1 >= end) {
+		return false;
+	};
+	const base = npb[slash + 1..end];
+	// Update the node's stored name to the new basename so directory entries
+	// (built from nodes[child].nam) reflect the rename.
+	if (oldid != NOCHILD && len(base) <= 32) {
+		const nd = &nodes[oldid];
+		nd.nlen = len(base);
+		for (let i = 0z; i < len(base); i += 1) {
+			nd.nam[i] = base[i];
+		};
+	};
+	const pid = lookup_abs(npb[..slash]);
+	if (pid == NOCHILD || !nodes[pid].isdir) {
+		return false;
+	};
+	// Unlink existing target if any.
+	const targetid = find(pid, base);
+	if (targetid != NOCHILD && targetid != oldid) {
+		if (nodes[targetid].isdir && nodes[targetid].nchild > 0) {
+			return false;
+		};
+		unlink_node(targetid);
+		free_node(targetid);
+	};
+	// Remove old directory entry.
+	const oldparent = dfind_parent(oldid);
+	let oldidx = NOCHILD;
+	let oldent: [DENTSZ]u8 = [0...];
+	let oldcnt = 0z;
+	if (oldparent != NOCHILD) {
+		oldidx = dfind_index(oldparent, oldid);
+		oldcnt = nodes[oldparent].nchild;
+		if (oldidx != NOCHILD) {
+			entry_from_node(oldent[..], 0, oldid);
+		};
+	};
+	unlink_node(oldid);
+	// Add new entry.
+	link_node(pid, oldid);
+	nodes[pid].mtime = now_unix();
+	nodes[oldparent].mtime = now_unix();
+	if (nodes[pid].disk && nodes[oldparent].disk) {
+		let newent: [DENTSZ]u8 = [0...];
+		entry_from_node(newent[..], 0, oldid);
+		const gen = nodes[pid].dgen + 1;
+		log_set(gen, nodes[pid].dblock, oldidx, oldent[..], newent[..],
+			oldcnt, nodes[pid].nchild);
+		if (!dsave_dir_gen(pid, gen)) {
+			return false;
+		};
+		log_done(gen + 1);
+	};
+	return true;
+};
+
+// Read the target of a symbolic link.
+export fn readlink(path: str, buf: []u8) size = {
+	const id = lookup(*(&path: *[]u8));
+	if (id == NOCHILD || !nodes[id].islink) {
+		return 0;
+	};
+	let n = len(nodes[id].content);
+	if (n > len(buf)) {
+		n = len(buf);
+	};
+	for (let i = 0z; i < n; i += 1) {
+		buf[i] = nodes[id].content[i];
+	};
+	return n;
+};
+
+// Create a hard link.
+export fn link(oldpath: str, newpath: str) bool = {
+	const oldid = lookup(*(&oldpath: *[]u8));
+	if (oldid == NOCHILD) {
+		return false;
+	};
+	const np = resolve(*(&newpath: *[]u8));
+	const npb = *(&np: *[]u8);
+	let end = len(npb);
+	if (end > 0 && npb[end - 1] == ('/': u8)) {
+		end -= 1;
+	};
+	let slash = NOCHILD;
+	for (let i = 0z; i < end; i += 1) {
+		if (npb[i] == ('/': u8)) {
+			slash = i;
+		};
+	};
+	if (slash == NOCHILD || slash + 1 >= end) {
+		return false;
+	};
+	const base = npb[slash + 1..end];
+	const pid = lookup_abs(npb[..slash]);
+	if (pid == NOCHILD || !nodes[pid].isdir) {
+		return false;
+	};
+	if (find(pid, base) != NOCHILD) {
+		return false;
+	};
+	link_node(pid, oldid);
+	nodes[pid].mtime = now_unix();
+	return true;
+};
+
+// Truncate a file to a given length.
+export fn truncate(path: str, newlen: u64) bool = {
+	const id = lookup(*(&path: *[]u8));
+	if (id == NOCHILD || nodes[id].isdir) {
+		return false;
+	};
+	if (newlen > nodes[id].fsize) {
+		// Extend: zero-fill the gap.
+		const old = nodes[id].fsize;
+		if (!wreserve(&nodes[id], newlen: size)) {
+			return false;
+		};
+		wzero(nodes[id].wbuf + old: uintptr, (newlen - old): size);
+		nodes[id].wlen = newlen: size;
+		nodes[id].fsize = newlen;
+	} else if (newlen < nodes[id].fsize) {
+		nodes[id].fsize = newlen;
+		if (nodes[id].wlen > newlen: size) {
+			nodes[id].wlen = newlen: size;
+		};
+	};
+	nodes[id].mtime = now_unix();
+	save_meta(id);
+	return true;
+};
+
+// Truncate an open file by node id.
+export fn truncate_node(id: size, newlen: u64) bool = {
+	if (id == NOCHILD || id >= MAXNODE || nodes[id].isdir) {
+		return false;
+	};
+	if (newlen > nodes[id].fsize) {
+		const old = nodes[id].fsize;
+		if (!wreserve(&nodes[id], newlen: size)) {
+			return false;
+		};
+		wzero(nodes[id].wbuf + old: uintptr, (newlen - old): size);
+		nodes[id].wlen = newlen: size;
+		nodes[id].fsize = newlen;
+	} else if (newlen < nodes[id].fsize) {
+		nodes[id].fsize = newlen;
+		if (nodes[id].wlen > newlen: size) {
+			nodes[id].wlen = newlen: size;
+		};
+	};
+	nodes[id].mtime = now_unix();
+	save_meta(id);
+	return true;
+};
+
+// Change mode of an open file by node id.
+export fn fchmod_node(id: size, mode: u32) bool = {
+	if (id == NOCHILD || id >= MAXNODE) {
+		return false;
+	};
+	nodes[id].mode = (mode & 4095): u16;
+	save_meta(id);
+	return true;
+};
+
+// Change owner of an open file by node id.
+export fn fchown_node(id: size, uid: u8) bool = {
+	if (id == NOCHILD || id >= MAXNODE) {
+		return false;
+	};
+	nodes[id].owner = (uid & 15): u8;
+	save_meta(id);
+	return true;
+};
+
+// Set file timestamps.
+export fn utimens(path: str, atime: u64, mtime: u64) bool = {
+	const id = lookup(*(&path: *[]u8));
+	if (id == NOCHILD) {
+		return false;
+	};
+	nodes[id].mtime = mtime: u32;
+	save_meta(id);
 	return true;
 };
