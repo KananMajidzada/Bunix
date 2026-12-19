@@ -1,3 +1,6 @@
+<!-- I make this file for contributors who gone work with ai -->
+
+
 # Bunix
 
 ## Standing rule: everything is a file
