@@ -157,6 +157,41 @@ def booted(b, res, name="boot", timeout=45):
     return res.check(name, b.wait_text(PROMPT, timeout))
 
 
+def shot_pixel(path, x, y):
+    """One pixel of a QEMU screendump as an RGB triple."""
+    from qemu import ppm_pixels
+    pixels = ppm_pixels(path)
+    if pixels is None:
+        return None
+    with open(path, "rb") as f:
+        raw = f.read()
+    vals = []
+    pos = 2
+    while len(vals) < 2:
+        while pos < len(raw) and raw[pos] in b" \t\r\n":
+            pos += 1
+        start = pos
+        while pos < len(raw) and raw[pos] not in b" \t\r\n":
+            pos += 1
+        vals.append(int(raw[start:pos]))
+    i = (y * vals[0] + x) * 3
+    return (pixels[i], pixels[i + 1], pixels[i + 2])
+
+
+def shot_diff(a, b):
+    """How many pixels two screendumps of the same screen disagree on."""
+    from qemu import ppm_pixels
+    pa = ppm_pixels(a)
+    pb = ppm_pixels(b)
+    if pa is None or pb is None:
+        return -1
+    n = 0
+    for i in range(0, min(len(pa), len(pb)) - 2, 3):
+        if pa[i:i + 3] != pb[i:i + 3]:
+            n += 1
+    return n
+
+
 def write_lines(b, res, path, lines, name="source written"):
     for i, line in enumerate(lines):
         verb = "write " if i == 0 else "write -a "
@@ -1053,11 +1088,53 @@ def output_after(s, command, index=0):
     return parts[index + 1].split(PROMPT, 1)[0]
 
 
+def case_bao(ctx, res):
+    """Bao keeps its tiles, focus and shortcuts working across window closes."""
+    with ctx.boot("bao") as b:
+        if not booted(b, res, "bao_boot"):
+            return
+        b.serdrain()
+        b.send("wm bao")
+        started = b.wait_text("bao: starting terminal shell", 20)
+        if "no framebuffer" in b.serial():
+            res.skip("the desktop cannot get a framebuffer in this build")
+            return
+        res.check("bao_started", started)
+        res.check("bao_shell", b.wait_text(PROMPT, 20))
+        time.sleep(1)
+        one = b.shot("one")
+        # One window: its focused title bar spans the whole width.
+        res.check("bao_single_tile", shot_pixel(one, 700, 31) == (0, 0, 0))
+        # Alt+n opens a second terminal; the right column gets its own title.
+        b.cmd("sendkey alt-n", 0.3)
+        time.sleep(1.5)
+        two = b.shot("two")
+        res.check("bao_alt_n_opens",
+                  shot_pixel(two, 700, 31) == (0xDC, 0xDC, 0xDC))
+        # Alt+c closes the focused window; the survivor retiles full width.
+        b.cmd("sendkey alt-c", 0.3)
+        time.sleep(1.5)
+        after = b.shot("after")
+        res.check("bao_alt_c_closes",
+                  shot_pixel(after, 700, 31) == (0, 0, 0))
+        # Typing still reaches the visible terminal after the close.
+        b.send("echo BAOOK")
+        time.sleep(1.5)
+        typed = b.shot("typed")
+        res.check("bao_focus_survives_close", shot_diff(after, typed) > 0)
+        # With every window closed, Alt+n is the way back to a desktop.
+        b.cmd("sendkey alt-c", 0.3)
+        time.sleep(1.5)
+        b.cmd("sendkey alt-n", 0.3)
+        time.sleep(1.5)
+        back = b.shot("back")
+        res.check("bao_alt_n_after_last",
+                  shot_pixel(back, 700, 31) == (0, 0, 0))
+
+
 def open_mei(b, res, path, name):
     b.send("mei " + path)
     return res.check(name, b.wait_text("^S save", 15))
-
-
 def case_mei(ctx, res):
     """The editor saves whole files, guards quitting and reads keys safely."""
     with ctx.boot("mei") as b:
@@ -1370,6 +1447,7 @@ CASES = [
     ("perf", case_perf, False),
     ("top", case_top, False),
     ("theme", case_theme, False),
+    ("bao", case_bao, False),
     ("mei", case_mei, False),
     ("file-edges", case_file_edges, False),
     ("cc", case_cc, False),

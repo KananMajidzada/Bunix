@@ -37,11 +37,12 @@ export fn swap_zlist(a: size, b: size) void = {
 export fn close_window(wi: size) void = {
 	if (wi == NONE || wi >= MAXWIN || !wins[wi].used) { return; };
 	wins[wi].used = false;
-	if (wins[wi].graphic) { gfree(wi); };
-	if (focus == wi) {
-		focus = if (nz > 0) zlist[nz - 1] else NONE;
+	if (wins[wi].graphic) {
+		gfree(wi);
+		// The slot may become a terminal next.
+		wins[wi].graphic = false;
 	};
-	// Remove from zlist
+	// Take it out first, or it names itself as the next focus.
 	let k = 0z;
 	for (let i = 0z; i < nz; i += 1) {
 		if (zlist[i] != wi) {
@@ -50,10 +51,14 @@ export fn close_window(wi: size) void = {
 		};
 	};
 	nz = k;
+	if (focus == wi) {
+		focus = if (nz > 0) zlist[nz - 1] else NONE;
+	};
 	match (close_hook) {
 	case null => void;
 	case let f: *fn(id: size) void => f(wins[wi].owner);
 	};
+	retile();
 	repaint();
 };
 def BARH: size = 28;
@@ -182,6 +187,9 @@ let feedwin: size = NONE;
 
 // A forwarded byte lands in the window the kernel names.
 export fn feed(wi: size, ch: u8) void = {
+	if (wi >= MAXWIN) {
+		return;
+	};
 	feedwin = wi;
 	putc(ch);
 	feedwin = NONE;
@@ -599,7 +607,8 @@ export fn surface_show(surf: size) bool = {
 // 32-bit, w by h with no padding, and off names a byte of that picture: the
 // same shape /dev/fb has, only the picture is the window's own.
 export fn draw_frame(wi: size, data: []u8, off: u64) size = {
-	if (!on || wi == NONE || !wins[wi].used || !wins[wi].graphic) {
+	if (!on || wi == NONE || wi >= MAXWIN || !wins[wi].used
+			|| !wins[wi].graphic) {
 		return 0;
 	};
 	const gw = (wins[wi].gw: u64);
@@ -718,6 +727,8 @@ export fn claim_gfx(name: []u8, id: size, from: size) size = {
 	nz += 1;
 	focus = wi;
 	appbtn = 0;
+	// In Bao the new window goes into the tiling.
+	retile();
 	repaint();
 	return wi;
 };
@@ -738,7 +749,7 @@ export fn release_owner(id: size) void = {
 	};
 	if (gone) {
 		appbtn = 0;
-		if (out_win != NONE && !wins[out_win].used) {
+		if (out_win != NONE && (out_win >= MAXWIN || !wins[out_win].used)) {
 			out_win = NONE;
 		};
 		repaint();
@@ -1026,6 +1037,9 @@ fn hovered() size = {
 };
 
 fn raise(wi: size) void = {
+	if (wi == NONE || wi >= MAXWIN || !wins[wi].used) {
+		return;
+	};
 	let k = 0z;
 	for (let i = 0z; i < nz; i += 1) {
 		if (zlist[i] != wi) {
@@ -1033,8 +1047,12 @@ fn raise(wi: size) void = {
 			k += 1;
 		};
 	};
-	zlist[k] = wi;
-	nz = k + 1;
+	// A window closed with its menu open is not in the list any more.
+	if (k < MAXWIN) {
+		zlist[k] = wi;
+		k += 1;
+	};
+	nz = k;
 };
 
 fn blank(wi: size) void = {
@@ -1076,9 +1094,16 @@ export fn new_window(x: size, y: size) void = {
 	wins[wi].hidden = false;
 	wins[wi].cols = 80;
 	wins[wi].rows = 22;
+	wins[wi].graphic = false;
+	wins[wi].owner = NONE;
+	wins[wi].gterm = NONE;
+	wins[wi].gnlen = 0;
 	layout(wi);
-	const nx = clamp(x: int, (fb::width() - wins[wi].ww): int);
-	const ny = clamp(y: int, (fb::height() - wins[wi].wh): int);
+	// A window wider than the screen has no position that fits.
+	const maxx = if (fb::width() > wins[wi].ww) (fb::width() - wins[wi].ww): int else 0;
+	const maxy = if (fb::height() > wins[wi].wh) (fb::height() - wins[wi].wh): int else 0;
+	const nx = clamp(x: int, maxx);
+	const ny = clamp(y: int, maxy);
 	wins[wi].wx = nx: size;
 	wins[wi].wy = ny: size;
 	wins[wi].total = 1;
@@ -1124,7 +1149,7 @@ fn delete_window(wi: size) void = {
 };
 
 fn hide_window(wi: size) void = {
-	if (wi == NONE) {
+	if (wi == NONE || wi >= MAXWIN || !wins[wi].used) {
 		return;
 	};
 	wins[wi].hidden = !wins[wi].hidden;
@@ -1451,10 +1476,12 @@ fn open_menu(which: u8) void = {
 
 fn menu_activate(sel: int) void = {
 	const wi = menu_win;
+	// The window may have closed while the menu was up.
+	const live = wi != NONE && wi < MAXWIN && wins[wi].used;
 	if (sel == 0) {
 		new_window(mx, my);
 	} else if (sel == 1) {
-		if (wi == NONE) {
+		if (!live) {
 			return;
 		};
 		raise(wi);
@@ -1469,7 +1496,7 @@ fn menu_activate(sel: int) void = {
 		grx = mx;
 		gry = my;
 	} else if (sel == 2) {
-		if (wi == NONE) {
+		if (!live) {
 			return;
 		};
 		raise(wi);
@@ -1737,10 +1764,12 @@ fn csi_number(final: u8) void = {
 	};
 };
 
-// Blanks a run of the window's text buffer.
+// Blanks a run of the window's text buffer. The range already carries the
+// window's base, so only its own end limits it.
 fn erase_range(wi: size, from: size, to: size) void = {
-	if (to > HIST * MAXCOLS) {
-		to = HIST * MAXCOLS;
+	const end = base(wi) + HIST * MAXCOLS;
+	if (to > end) {
+		to = end;
 	};
 	for (let i = from; i < to; i += 1) {
 		bufs[i] = (' ': u8);
