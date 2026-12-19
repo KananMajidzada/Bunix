@@ -2030,6 +2030,11 @@ export fn init() void = {
 	nodes[audio].wdsk = &sound::audio_write;
 	link_node(dev, audio);
 
+	// /dev/dsp: Linux-compatible alias for /dev/audio (PCM playback).
+	const dsp = mknode("dsp", false);
+	nodes[dsp].wdsk = &sound::audio_write;
+	link_node(dev, dsp);
+
 	// /dev/audioctl: "rate channels bits" or "stop".
 	const actl = mknode("audioctl", false);
 	nodes[actl].gdsk = &sound::audioctl_read;

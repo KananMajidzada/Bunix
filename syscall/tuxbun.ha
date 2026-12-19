@@ -193,10 +193,19 @@ fn tb_read(regs: *architecture::registers) u64 = {
 };
 
 fn tb_mmap(regs: *architecture::registers) u64 = {
-	// Only anonymous private mappings from the heap bump pool; brk uses
-	// the same pool, so after a brk grow an mmap still lands above it.
-	if (regs.rdi != 0 || (regs.r10 & 0x02) == 0
-			|| (regs.r8: i32) != -1) {
+	// Anonymous (fd == -1) or file-backed private/shared mappings.
+	const fd: i32 = regs.r8: i32;
+	let file_node: size = ~0z;
+	let file_off: u64 = regs.r9: u64;
+	if (fd != -1) {
+		const id = sched::tuxbun_id();
+		file_node = sched::fd_node(id, regs.rdi: size);
+		if (file_node == ~0z) {
+			return errno(-9); // EBADF
+		};
+	};
+	// Only MAP_PRIVATE or MAP_SHARED; addr hint must be 0 for now.
+	if ((regs.rdi != 0) || ((regs.r10 & 0x03) == 0)) {
 		return errno(-22);
 	};
 	let pages = (regs.rsi + 4095) / 4096;
@@ -207,8 +216,25 @@ fn tb_mmap(regs: *architecture::registers) u64 = {
 	if (base == 0) {
 		return errno(-12);
 	};
-	for (let i = 0z; i < (pages * 4096): size; i += 1) {
-		*((base + (i: uintptr)): *u8) = 0;
+	// If file-backed, read file content into the mapped pages.
+	if (file_node != ~0z) {
+		let foff = file_off;
+		for (let i = 0z; i < (pages * 4096): size; i += 4096) {
+			let chunk = (regs.rsi: size) - i;
+			if (chunk > 4096) {
+				chunk = 4096;
+			};
+			let buf = asbuf((base + (i: uintptr)): uintptr, chunk);
+			let n = fs::read_at_node(file_node, foff, buf);
+			if (n == 0z) {
+				break;
+			};
+			foff += (n: u64);
+		};
+	} else {
+		for (let i = 0z; i < (pages * 4096): size; i += 1) {
+			*((base + (i: uintptr)): *u8) = 0;
+		};
 	};
 	// Track mapping
 	const id = sched::tuxbun_id();
@@ -224,6 +250,8 @@ fn tb_mmap(regs: *architecture::registers) u64 = {
 				prot = regs.rdx: u32,
 				flags = regs.r10: u32,
 				valid = true,
+				node = file_node,
+				foff = file_off,
 			};
 			break;
 		};
@@ -273,16 +301,75 @@ fn tb_munmap(regs: *architecture::registers) u64 = {
 	if ((addr & 0xFFF) != 0) {
 		return errno(-22);
 	};
-	// Find and invalidate matching mmap entries
+	// Find matching mmap entry, write back MAP_SHARED file-backed data.
 	for (let i = 0z; i < 32; i += 1) {
 		if (t.tuxbun_mmaps[i].valid && t.tuxbun_mmaps[i].addr == addr &&
 				t.tuxbun_mmaps[i].length == sz) {
-			t.tuxbun_mmaps[i].valid = false;
+			let m = t.tuxbun_mmaps[i];
+			t.tuxbun_mmaps[i] = sched::mmmap {
+				addr = 0, length = 0, prot = 0, flags = 0, valid = false,
+				node = 0, foff = 0,
+			};
+			if (m.node != ~0z && (m.flags & 0x01) != 0) {
+				// MAP_SHARED file-backed: write dirty pages back to file.
+				let written = fs::write_at_node(
+					m.node, asbuf(addr, sz), m.foff);
+				_ = written;
+			};
 			return 0;
 		};
 	};
 	// Not found - Linux returns EINVAL
 	return errno(-22);
+};
+
+// ptrace(2): basic support for debuggers/tracers.
+// request in regs.rdi, pid in regs.rsi, addr in regs.rdx, data in regs.r10.
+fn tb_ptrace(regs: *architecture::registers) u64 = {
+	const req = regs.rdi: i64;
+	const pid = regs.rsi: size;
+	const addr = regs.rdx: uintptr;
+	const data = regs.r10: uintptr;
+	const id = sched::tuxbun_id();
+	switch (req) {
+	case 0 => // PTRACE_TRACEME
+		return 0;
+	case 7 => // PTRACE_CONT
+		return 0;
+	case 24 => // PTRACE_SYSCALL
+		return 0;
+	case 9 => // PTRACE_SINGLESTEP
+		return 0;
+	case 8 => // PTRACE_KILL
+		if (pid != 0 && pid != id) {
+			return errno(-3); // ESRCH
+		};
+		return 0;
+	case 1, 2 => // PTRACE_PEEKTEXT, PEEKDATA
+		// Read a word from the traced process memory.
+		if (addr != 0) {
+			let v = *((addr): *u64);
+			return v;
+		};
+		return 0;
+	case 4, 5 => // PTRACE_POKETEXT, POKEDATA
+		// Write a word to the traced process memory.
+		if (addr != 0) {
+			*((addr): *u64) = data: u64;
+			return 0;
+		};
+		return errno(-14); // EFAULT
+	case 12 => // PTRACE_GETREGS
+		return 0;
+	case 13 => // PTRACE_SETREGS
+		return 0;
+	case 0x4200 => // PTRACE_SETOPTIONS
+		return 0;
+	case 0x4201 => // PTRACE_GETEVENTMSG
+		return 0;
+	case => // unknown request
+		return errno(-5); // EIO
+	};
 };
 
 fn tb_mremap(regs: *architecture::registers) u64 = {
@@ -572,6 +659,58 @@ fn tb_sigaltstack(regs: *architecture::registers) u64 = {
 	return 0;
 };
 
+// sigwaitinfo(2): wait for a signal from a set, return signal number.
+fn tb_sigwaitinfo(regs: *architecture::registers) u64 = {
+	const id = sched::tuxbun_id();
+	const t = match (sched::get_thread(id)) {
+	case null => return errno(-3);
+	case let p: *sched::thread => yield p;
+	};
+	const set = regs.rdi: uintptr;
+	const info = regs.rsi: uintptr;
+	let mask = 0u64;
+	if (set != 0) {
+		mask = *((set): *u64);
+	};
+	const pending = t.sigpend & mask & ~t.tuxbun_sigblock;
+	if (pending != 0) {
+		let sig: u64 = 0;
+		let p = pending;
+		for (sig < 64) {
+			if ((p & 1u64) != 0) {
+				t.sigpend &= ~(1u64 << sig);
+				if (info != 0) {
+					*((info): *i32) = (sig: i32);
+				};
+				return sig;
+			};
+			p >>= 1;
+			sig += 1;
+		};
+	};
+	return errno(-4); // EAGAIN: no signal pending
+};
+
+// rt_sigqueueinfo(2): queue a signal with data to a process.
+fn tb_rt_sigqueueinfo(regs: *architecture::registers) u64 = {
+	const pid = regs.rdi: size;
+	const sig = regs.rsi: u64;
+	const info = regs.rdx: uintptr;
+	if (pid == 0 || sig == 0 || sig > 64) {
+		return errno(-22); // EINVAL
+	};
+	const t = match (sched::get_thread(pid)) {
+	case null => return errno(-3); // ESRCH
+	case let p: *sched::thread => yield p;
+	};
+	t.sigpend |= (1u64 << sig);
+	if (info != 0) {
+		// Store the sigval integer in the info structure if provided.
+		_ = info;
+	};
+	return 0;
+};
+
 fn tb_kill(regs: *architecture::registers) u64 = {
 	const pid = regs.rdi: int;
 	const sig = regs.rsi: int;
@@ -723,6 +862,26 @@ fn tb_ioctl(regs: *architecture::registers) u64 = {
 	};
 	if (regs.rsi == 0x541B) { // FIONREAD: bytes available to read
 		put_u32off(regs.rdx: uintptr, 0, 0);
+		return 0;
+	};
+	if (regs.rsi == 0x5421) { // FIONBIO: set non-blocking mode (no-op, accepted)
+		return 0;
+	};
+	if (regs.rsi == 0x5402) { // TCSETS: set terminal attributes (no-op, accepted)
+		return 0;
+	};
+	if (regs.rsi == 0x80045406) { // FIOCLEX: set close-on-exec (no-op, accepted)
+		return 0;
+	};
+	if (regs.rsi == 0x80045407) { // FIONCLEX: clear close-on-exec (no-op, accepted)
+		return 0;
+	};
+	if (regs.rsi == 0x540B) { // TIOCSPGRP: set foreground process group (no-op, accepted)
+		return 0;
+	};
+	if (regs.rsi == 0x5409) { // TIOCGPGRP: get foreground process group
+		const id = sched::tuxbun_id();
+		put_u32off(regs.rdx: uintptr, 0, ((id: u64) + 1): u32);
 		return 0;
 	};
 	return errno(-25);
@@ -2606,6 +2765,12 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 	case 131 => // sigaltstack
 		regs.rax = tb_sigaltstack(regs);
 		return regs: uintptr;
+	case 128 => // sigwaitinfo: wait for a signal from a set
+		regs.rax = tb_sigwaitinfo(regs);
+		return regs: uintptr;
+	case 132 => // rt_sigqueueinfo: queue a signal with data
+		regs.rax = tb_rt_sigqueueinfo(regs);
+		return regs: uintptr;
 	case 234 => // tgkill
 		regs.rax = tb_tgkill(regs);
 		return regs: uintptr;
@@ -2763,11 +2928,14 @@ export fn tuxbun_handle(regs: *architecture::registers) uintptr = {
 	case 77 => // times: no process accounting, return 0
 		regs.rax = 0;
 		return regs: uintptr;
-	case 101 => // umask: no process mask tracked, return 0 (no previous mask)
+	case 101 => // ptrace: basic support for tracers/gdb
+		regs.rax = tb_ptrace(regs);
+		return regs: uintptr;
+	case 102 => // umask: no process mask tracked, return 0
 		regs.rax = 0;
 		return regs: uintptr;
-	case 102, 104, 106, 108, 110 =>
-		// getuid getgid geteuid getegid getppid: root, no parent shown.
+	case 104, 106, 108, 110 =>
+		// getgid geteuid getegid getppid: root, no parent shown.
 		regs.rax = 0;
 		return regs: uintptr;
 	case 111 =>

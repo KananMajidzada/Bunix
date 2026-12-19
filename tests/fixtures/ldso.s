@@ -16,6 +16,7 @@ _start:
 	mov (%rsp), %rsi			# rsi = argv[0] pointer (path on stack)
 	mov %rsi, g_path(%rip)		# save path pointer
 	add $16, %rsp				# skip argv[0], argv[1]=NULL
+	add $8, %rsp				# skip envp[0]=NULL
 
 	# ---- Parse auxv for AT_ENTRY(9) -> g_entry ----
 	xor %rdx, %rdx				# entry = 0
