@@ -375,9 +375,11 @@ Controls are keyboard only:
 | Esc | menu |
 | F1–F9 | DOOM's own help and status screens |
 
-Sound effects work. Music is still quiet: the music data is MIDI for an OPL
-chip, not samples. When you quit from DOOM's menu, the process really ends and
-you get `ush>` back.
+Sound effects work, and so does music. The WAD's music is MIDI for an OPL3
+chip, so on a Sound Blaster 16 Bunix programs the chip through `/dev/opl`.
+On a machine without OPL hardware, start DOOM as `doom -softopl` to render the
+music in software and play it as PCM through `/dev/audio`. When you quit from
+DOOM's menu, the process really ends and you get `ush>` back.
 
 ## Filesystem and recovery
 

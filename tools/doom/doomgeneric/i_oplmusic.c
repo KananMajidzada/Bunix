@@ -27,6 +27,7 @@
 #include "deh_main.h"
 #include "i_sound.h"
 #include "i_swap.h"
+#include "m_argv.h"
 #include "m_misc.h"
 #include "w_wad.h"
 #include "z_zone.h"
@@ -1727,6 +1728,11 @@ static boolean I_OPL_InitMusic(void)
     opl_init_result_t chip_type;
 
     OPL_SetSampleRate(snd_samplerate);
+
+    // -softopl renders the music through /dev/audio instead of the chip.
+    if (M_CheckParm("-softopl")) {
+        OPL_ForceSoftware();
+    }
 
     chip_type = OPL_Init(opl_io_port);
     if (chip_type == OPL_INIT_NONE)

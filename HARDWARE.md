@@ -126,8 +126,9 @@ for a kernel bug.
 - Programs use `/dev/audio`, `/dev/audioctl` and `/proc/audio`; there is no
   sound syscall and no special kernel path for a particular program. If no
   card is found, writes succeed silently.
-- DOOM plays its samples through this interface. Its music track stays quiet
-  by design.
+- DOOM plays its samples through this interface. Its music is MIDI for an
+  OPL3 chip: on an SB16 it is programmed through `/dev/opl`. Without OPL
+  hardware, `doom -softopl` renders the music as PCM through `/dev/audio`.
 
 ## Serial
 

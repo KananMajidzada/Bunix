@@ -69,7 +69,9 @@ void OPL_Unlock(void);
 void OPL_Delay(unsigned long long us);
 void OPL_SetPaused(int paused);
 
-// Bunix extension: call from the game's sound update each frame.
+// Bunix extensions: call from the game's sound update each frame, and
+// force the software backend (e.g. with the -softopl command line flag).
 void OPL_Poll(void);
+void OPL_ForceSoftware(void);
 
 #endif

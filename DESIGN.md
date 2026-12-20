@@ -224,8 +224,11 @@ samples; the game's own Bunix sound module converts them to sixteen-bit stereo
 at the card's rate, mixes up to sixteen effects with Doom's volume and
 separation, and writes the result to `/dev/audio`. The game generates sound
 against the same clock it runs on, so an effect is heard when it happens and
-not after the next frame. Music is still quiet: those lumps are MIDI for an
-OPL chip, and the module has a place to be filled in when that is wanted.
+not after the next frame. Music comes from a MUS/MIDI sequencer written against
+the GENMIDI patches in the WAD. It programs the SB16's OPL3 through `/dev/opl`
+when the chip is there, and otherwise renders the same notes as PCM through
+`/dev/audio` with `doom -softopl`. Both paths are ordinary file writes, so the
+game knows nothing about port I/O or the card.
 
 ## Processes and memory
 
@@ -486,7 +489,7 @@ Next: a C compiler driver for the port environment.
 11. A pipe, as a file. [done]
 12. Sound as a file, with a Sound Blaster 16 behind it and drawing programs
     using it.
-    [done; WAV playback via play, DOOM music still silent]
+    [done; WAV playback via play, DOOM music via OPL3]
 13. Private grafts and a service dock reached through control files. [done]
 14. Shared drawing surfaces with a flip doorbell for programs that draw.
     [done]

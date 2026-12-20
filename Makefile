@@ -209,7 +209,7 @@ DOOM_OBJS = $(addsuffix .o,$(addprefix build/doom/, \
 	dummy am_map doomdef doomstat dstrings d_event d_items d_iwad d_loop \
 	d_main d_mode d_net f_finale f_wipe g_game hu_lib hu_stuff info \
 	i_cdmus i_endoom i_joystick i_scale i_sound i_system i_timer memio \
-	i_oplmusic midifile mus2mid bunix_opl \
+	i_oplmusic midifile mus2mid bunix_opl bunix_opl_soft \
 	m_argv m_bbox m_cheat m_config m_controls m_fixed m_menu m_misc \
 	m_random p_ceilng p_doors p_enemy p_floor p_inter p_lights p_map \
 	p_maputl p_mobj p_plats p_pspr p_saveg p_setup p_sight p_spec \
@@ -218,9 +218,9 @@ DOOM_OBJS = $(addsuffix .o,$(addprefix build/doom/, \
 	tables v_video wi_stuff w_checksum w_file w_main w_wad z_zone \
 	w_file_stdc i_input i_video doomgeneric doomgeneric_bunix \
 	doomgeneric_bunix_sound))
-DOOM_HDRS = $(wildcard $(DOOM_DIR)/*.h)
+DOOM_HDRS = $(wildcard $(DOOM_DIR)/*.h) $(wildcard tools/doom/*.h)
 # Draw at 320x200: upscaling here and in the window meant two 4x buffers.
-DOOM_CFLAGS = -I$(C_RT_DIR) -I$(DOOM_DIR) \
+DOOM_CFLAGS = -I$(C_RT_DIR) -I$(DOOM_DIR) -Itools/doom \
 	-DBUNIX -DFEATURE_SOUND -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 \
 	-ffreestanding -nostdlib -fno-pic -fno-pie -fno-builtin \
 	-fno-stack-protector -mno-red-zone -mfpmath=sse -O2 \
