@@ -846,8 +846,10 @@ fn win_read(buf: []u8, off: u64, n: size) size = {
 	return k;
 };
 
+let compositor: size = NOSESSION;
+
 fn win_write(data: []u8, off: u64) size = {
-	if (off != 0) {
+	if (off != 0 || compositor == NOSESSION) {
 		return 0;
 	};
 	// New windows take focus; output still goes to the caller's terminal.
@@ -864,13 +866,20 @@ fn win_write(data: []u8, off: u64) size = {
 	};
 	req[1 + name] = id: u8;
 	req[2 + name] = from: u8;
-	gfx::req_write(req[..3 + name], 0);
+	if (gfx::req_write(req[..3 + name], 0) == 0) {
+		return 0;
+	};
 
+	// The desktop can exit before replying.
+	const manager = compositor;
 	architecture::sti();
-	for (!gfx::answered()) {
+	for (!gfx::answered() && manager == compositor) {
 		architecture::pause();
 	};
 	architecture::cli();
+	if (compositor != manager) {
+		return 0;
+	};
 	const wi = gfx::reply_session();
 	if (wi == NOSESSION) {
 		return 0;
@@ -896,6 +905,7 @@ fn fb_console_write(data: []u8, off: u64) size = {
 	if (len(data) < 1) {
 		return 0;
 	};
+	compositor = if (data[0] == 0) sched::current_id() else NOSESSION;
 	console::use_framebuffer(data[0] != 0);
 	return len(data);
 };
@@ -2086,6 +2096,10 @@ fn bound(id: size) bool = {
 };
 
 export fn ns_reap(id: size) void = {
+	if (compositor == id) {
+		compositor = NOSESSION;
+		gfx::req_clear();
+	};
 	sound::audio_release(id);
 	dock_release(id);
 	if (id >= MAXNS) {

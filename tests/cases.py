@@ -27,18 +27,6 @@ SOURCE_READER = [
     "}",
 ]
 
-DOOM_KILLER = [
-    "#include <syscalls.h>",
-    "#include <dev.h>",
-    "int main(void){",
-    "char p[]={47,97,112,112,115,",
-    "47,100,111,111,109,47,100,",
-    "111,111,109,0};",
-    "unsigned long pid=bunix_spawn_shared(p);",
-    "bunix_sleepms(12000);",
-    "bunix_kill(pid);return 0;}",
-]
-
 # Events are 64-bit words; QEMU injects real PS/2 movement.
 MOUSE_PROBE = [
     "#include <stdio.h>",
@@ -806,14 +794,16 @@ def case_doom(ctx, res):
         ]:
             ask(b, res, cmd, want, 15, "cmd_" + cmd.split()[0])
 
-        if not compile_lines(b, res, "/tmp/spawn.c", DOOM_KILLER,
-                             "/tmp/spawn", "spawn_source"):
+        if not ask(b, res, "doom", "I_InitGraphics", 30, "doom_spawned"):
             return
-        ask(b, res, "/tmp/spawn", "I_InitGraphics", 20, "doom_spawned")
-        time.sleep(6)
+        time.sleep(2)
         colored = Boot.colored(b.shot("doom"))
         res.note("doom_colored", colored)
         res.check("doom_visible", colored > 0)
+        b.cmd("sendkey f10")
+        b.cmd("sendkey y")
+        if not res.check("doom_returned", b.wait_text(PROMPT, 30)):
+            return
         ask(b, res, "uname -a", "Bunix 0.1 x86_64", 15, "shell_after_doom")
         ask(b, res, "ps", PROMPT, 15, "ps_after_doom")
         ask(b, res, "ls /bin", "cc", 15, "programs_after_doom")

@@ -1916,6 +1916,8 @@ export fn begin(kernel_shell: bool) void = {
 	if (!fb::active()) {
 		return;
 	};
+	const off: [1]u8 = [0];
+	_ = rt::writefile("/dev/fbconsole", off[..]);
 	on = true;
 	nz = 0;
 	focus = NONE;

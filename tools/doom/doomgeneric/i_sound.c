@@ -58,6 +58,7 @@ char *snd_musiccmd = "";
 
 static sound_module_t *sound_module = NULL;
 static music_module_t *music_module = NULL;
+static boolean effects_disabled;
 
 int snd_musicdevice = SNDDEVICE_SB;
 int snd_sfxdevice = SNDDEVICE_SB;
@@ -162,6 +163,7 @@ void I_InitSound(boolean use_sfx_prefix)
     //
 
     nosfx = M_CheckParm("-nosfx") > 0;
+    effects_disabled = nosfx;
 
     //!
     // @vanilla
@@ -186,7 +188,8 @@ void I_InitSound(boolean use_sfx_prefix)
             //I_InitTimidityConfig();
         }
 
-        if (!nosfx)
+        // The PCM mixer also carries synthesized music.
+        if (!nosfx || !nomusic)
         {
             InitSfxModule(use_sfx_prefix);
         }
@@ -269,7 +272,7 @@ void I_UpdateSoundParams(int channel, int vol, int sep)
 
 int I_StartSound(sfxinfo_t *sfxinfo, int channel, int vol, int sep)
 {
-    if (sound_module != NULL)
+    if (!effects_disabled && sound_module != NULL)
     {
         CheckVolumeSeparation(&vol, &sep);
         return sound_module->StartSound(sfxinfo, channel, vol, sep);

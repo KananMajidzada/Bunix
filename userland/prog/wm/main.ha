@@ -247,8 +247,6 @@ export @symbol("main") fn main() void = {
 	const init = has_flag("--init");
 	if (!init) {
 		rt::println("wm: starting terminal shell");
-		const off: [1]u8 = [0];
-		_ = rt::writefile("/dev/fbconsole", off[..]);
 	};
 	fb::init();
 	if (!fb::active()) {

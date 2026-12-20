@@ -27,10 +27,21 @@
 #include "midifile.h"
 
 // Bunix has no SDL byte-swap wrappers or Chocolate Doom allocation/file
-// wrappers; the C runtime supplies the equivalents.
-#define SDL_SwapBE16(x) ((unsigned short)SHORT(x))
-#define SDL_SwapBE32(x) ((unsigned int)LONG(x))
-#define I_Realloc(ptr, size) realloc((ptr), (size))
+// wrappers; the C runtime supplies the equivalents. MIDI fields are big
+// endian, so these really swap bytes (DOOM's SHORT/LONG macros do not).
+static unsigned short midi_swap16(unsigned short x)
+{
+    return (unsigned short)((x >> 8) | (x << 8));
+}
+
+static unsigned int midi_swap32(unsigned int x)
+{
+    return ((x & 0xffU) << 24) | ((x & 0xff00U) << 8) |
+           ((x >> 8) & 0xff00U) | ((x >> 24) & 0xffU);
+}
+
+#define SDL_SwapBE16(x) midi_swap16(x)
+#define SDL_SwapBE32(x) midi_swap32(x)
 #define M_fopen fopen
 
 #define HEADER_CHUNK_ID "MThd"
@@ -444,7 +455,7 @@ static boolean ReadTrackHeader(midi_track_t *track, FILE *stream)
 
 static boolean ReadTrack(midi_track_t *track, FILE *stream)
 {
-    midi_event_t *new_events;
+    size_t capacity = 0;
     midi_event_t *event;
     unsigned int last_event_type;
 
@@ -464,11 +475,13 @@ static boolean ReadTrack(midi_track_t *track, FILE *stream)
 
     for (;;)
     {
-        // Resize the track slightly larger to hold another event:
-
-        new_events = I_Realloc(track->events, 
-                             sizeof(midi_event_t) * (track->num_events + 1));
-        track->events = new_events;
+        if (track->num_events == capacity)
+        {
+            capacity = capacity ? capacity * 2 : 64;
+            midi_event_t *events = realloc(track->events, capacity * sizeof(*events));
+            if (events == NULL) return false;
+            track->events = events;
+        }
 
         // Read the next event:
 

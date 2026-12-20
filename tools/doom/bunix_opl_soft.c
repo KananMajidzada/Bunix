@@ -81,7 +81,7 @@ static void advance_env(int op)
     int off = opoff[op];
     int ch = op % 9;
     int on = (regs[0xB0 + ch] & 0x20) != 0;
-    int sustain = ((regs[0x80 + off] >> 4) & 0x0f) * 68;
+    int sustain = 1023 >> ((regs[0x80 + off] >> 4) & 0x0f);
 
     if (on && est[op] == 0) {
         est[op] = 1;
@@ -153,7 +153,7 @@ void OPLSoft_Render(short *out, int frames)
     for (ch = 0; ch < 9; ++ch) {
         unsigned int fnum = regs[0xA0 + ch] |
             ((unsigned int)(regs[0xB0 + ch] & 3) << 8);
-        int block = (regs[0xB0 + ch] >> 4) & 7;
+        int block = (regs[0xB0 + ch] >> 2) & 7;
         unsigned long long hz =
             ((unsigned long long)fnum * 49716ULL) >> (20 - block);
         if (hz > OPL_SOFT_RATE / 2) {
@@ -178,7 +178,7 @@ void OPLSoft_Render(short *out, int frames)
                 advance_env(ch + w * 9);
             }
             mod = eval_op(ch, 0);
-            fbval = ((mod + lastout[ch]) << fbshift) / 2;
+            fbval = ((mod + lastout[ch]) * (1 << fbshift)) / 2;
             car = eval_op(ch + 9, additive ? 0 : fbval * 16);
             mix += car + (additive ? mod : 0);
             lastout[ch] = mod;

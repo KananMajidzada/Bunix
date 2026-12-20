@@ -23,12 +23,10 @@ typedef struct {
 
 static opl_slot_t callbacks[MAX_CALLBACKS];
 static unsigned long long last_ms = 0;
-static unsigned long long last_audio_ms = 0;
 static unsigned int sample_rate = 44100;
 static int paused = 0;
 static int locked = 0;
 static int use_soft = 0;
-static short pcm[2 * 2048];
 
 void OPL_Lock(void)
 {
@@ -118,18 +116,14 @@ void OPL_Poll(void)
     for (i = 0; i < n; ++i) {
         due[i](data[i]);
     }
-    if (use_soft) {
-        unsigned long long elapsed = now - last_audio_ms;
-        int frames = (int)((elapsed * OPL_SOFT_RATE) / 1000);
-        if (frames > 2048) {
-            frames = 2048;
-        }
-        last_audio_ms = now;
-        if (frames > 0) {
-            OPLSoft_Render(pcm, frames);
-            (void)bunix_audio_write(pcm, (size_t)frames * 4);
-        }
-    }
+
+}
+
+// Fill the same stereo buffer that Doom mixes its effects into.
+void OPL_MusicBuffer(short *out, int frames)
+{
+    if (use_soft && !paused) OPLSoft_Render(out, frames);
+    else memset(out, 0, (size_t)frames * 2 * sizeof(*out));
 }
 
 static void write_triple(int bank, int reg, int val)
@@ -183,7 +177,6 @@ void OPL_ForceSoftware(void)
 opl_init_result_t OPL_Detect(void)
 {
     last_ms = bunix_millis();
-    last_audio_ms = last_ms;
     OPL_ClearCallbacks();
     paused = 0;
     OPLSoft_Init();

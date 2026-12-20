@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include <dev.h>
+#include "opl.h"
 
 #include "config.h"
 #include "deh_str.h"
@@ -241,7 +242,7 @@ static void I_Bunix_UpdateSound(void) {
     last_ms = now;
     const int frames = (int)((elapsed * OUT_RATE) / 1000);
 
-    memset(mixbuf, 0, (size_t)frames * OUT_CHANNELS * sizeof(int16_t));
+    OPL_MusicBuffer(mixbuf, frames);
 
     for (int ch = 0; ch < NUM_CHANNELS; ch++) {
         channel_t *c = &channels[ch];

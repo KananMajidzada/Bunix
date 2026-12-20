@@ -191,6 +191,11 @@ export fn req_read(buf: []u8, off: u64, n: size) size = {
 	return k;
 };
 
+// Drop an unanswered request so a later one starts clean.
+export fn req_clear() void = {
+	reqcount = 0;
+};
+
 let reply: [32]u8 = [0...];
 let has_answer = false;
 
