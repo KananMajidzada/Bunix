@@ -24,3 +24,4 @@ BOOT_WM = none
 # The system QEMU has gtk/sdl and pulseaudio; use it for `make run`.
 QEMU = /usr/bin/qemu-system-x86_64
 QEMU_IMG = qemu-img
+QEMU_ACCEL = kvm:tcg

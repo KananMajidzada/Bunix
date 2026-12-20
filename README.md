@@ -44,6 +44,8 @@ make run
 
 `make run` also gives the machine a Sound Blaster 16 and connects its sound to
 your speakers. `make run-nographic` runs the same machine without a window.
+The run targets use KVM when available and fall back to software CPU emulation.
+To force software emulation for comparison, use `make run QEMU_ACCEL=tcg`.
 
 Use `/usr/bin/qemu-system-x86_64`, not the copy in `~/.local/bin`; that copy was
 built without GTK video support. If your system QEMU lives somewhere else, set

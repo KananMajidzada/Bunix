@@ -296,20 +296,20 @@ run: bunix.bin
 	GDK_BACKEND=x11 $(QEMU) -m 256 -kernel bunix.bin -display gtk,grab-on-hover=on -serial stdio \
 	       -netdev user,id=net0 -device e1000,netdev=net0 \
 	       -audiodev pa,id=snd0 \
-	       -device sb16,audiodev=snd0 -M pcspk-audiodev=snd0
+	       -device sb16,audiodev=snd0 -M accel=$(QEMU_ACCEL),pcspk-audiodev=snd0
 
 run-nographic: bunix.bin
 	$(QEMU) -m 256 -kernel bunix.bin -display none -serial stdio \
 	       -netdev user,id=net0 -device e1000,netdev=net0 \
 	       -audiodev pa,id=snd0 \
-	       -device sb16,audiodev=snd0 -M pcspk-audiodev=snd0
+	       -device sb16,audiodev=snd0 -M accel=$(QEMU_ACCEL),pcspk-audiodev=snd0
 
 # WAV backend for checking sound without listening.
 run-wav: bunix.bin
 	GDK_BACKEND=x11 $(QEMU) -m 256 -kernel bunix.bin -display gtk,grab-on-hover=on -serial stdio \
 	       -netdev user,id=net0 -device e1000,netdev=net0 \
 	       -audiodev wav,id=snd0,path=/tmp/bunix.wav \
-	       -device sb16,audiodev=snd0 -M pcspk-audiodev=snd0
+	       -device sb16,audiodev=snd0 -M accel=$(QEMU_ACCEL),pcspk-audiodev=snd0
 
 # Boots the built image with disks under tests/work; no test hooks in the kernel.
 test: bunix.bin
