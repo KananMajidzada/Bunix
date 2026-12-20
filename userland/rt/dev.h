@@ -165,4 +165,10 @@ static inline int bunix_audio_volume(int percent) {
     return bunix_writefile("/dev/audioctl", buf, (size_t)n) == n ? 0 : -1;
 }
 
+// Writes OPL3 registers as (bank, register, value) triples. Bank 0 is the
+// first register set, bank 1 the OPL3 extended set.
+static inline ssize_t bunix_opl_write(const unsigned char *triples, size_t n) {
+    return bunix_writefile("/dev/opl", triples, n);
+}
+
 #endif

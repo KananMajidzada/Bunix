@@ -78,6 +78,22 @@ AUDIO_PROBE = [
     "}",
 ]
 
+# OPL3 register writes through /dev/opl: reset, OPL3 enable, and key-off.
+OPL_PROBE = [
+    "#include <stdio.h>",
+    "#include <dev.h>",
+    "int main(void){",
+    "unsigned char t[]={0,1,0x20,0,8,0,1,5,1,",
+    "0,0xA0,0,0,0xB0,0};",
+    'if(bunix_opl_write(t,sizeof t)!=(ssize_t)sizeof t){',
+    'printf("badwrite\\n");',
+    "return 1;",
+    "}",
+    'printf("oplok\\n");',
+    "return 0;",
+    "}",
+]
+
 # A WAV bigger than play's old single-buffer limit (262144 bytes).
 LONG_WAV_PROBE = [
     "#include <stdio.h>",
@@ -869,6 +885,23 @@ def case_sound(ctx, res):
         res.check("no_duplicate_prompt", "ush> ush>" not in s)
 
 
+def case_opl(ctx, res):
+    """Programs the OPL3 through /dev/opl and returns to the shell."""
+    with ctx.boot("opl") as b:
+        if not booted(b, res):
+            return
+        if not compile_lines(b, res, "/tmp/opl.c", OPL_PROBE,
+                             "/tmp/opl", "opl_source"):
+            return
+        ask(b, res, "/tmp/opl", "oplok", 30, "opl_written")
+        ask(b, res, "version", "Bunix 0.1", 15, "shell_after_opl")
+        s = b.serial().replace("\r", "")
+        res.check("no_cannot_run", "cannot run" not in s)
+        res.check("no_bad_write", not any(
+            line.strip() == "badwrite" for line in s.splitlines()))
+        res.check("no_duplicate_prompt", "ush> ush>" not in s)
+
+
 def case_play(ctx, res):
     """play streams a WAV larger than one buffer to the audio device."""
     with ctx.boot("play") as b:
@@ -1314,6 +1347,7 @@ CASES = [
     ("session", case_session, False),
     ("mouse", case_mouse, False),
     ("sound", case_sound, False),
+    ("opl", case_opl, False),
     ("play", case_play, False),
     ("net", case_net, False),
     ("doom", case_doom, True),

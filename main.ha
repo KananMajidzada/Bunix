@@ -147,6 +147,7 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 	fs::init();
 	console::println("probing audio");
 	sound::audio_init();
+	sound::opl_init();
 	console::print("frames:    ");
 	console::printnum(mem::free_frames());
 	console::print(" free of ");

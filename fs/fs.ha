@@ -1964,6 +1964,11 @@ export fn init() void = {
 	nodes[actl].wdsk = &sound::audioctl_write;
 	link(dev, actl);
 
+	// /dev/opl: OPL3 writes as (bank, register, value) triples.
+	const opl = mknode("opl", false);
+	nodes[opl].wdsk = &sound::opl_write;
+	link(dev, opl);
+
 	// /dev/netcfg: "ip mask gw dns"; /dev/netinfo: full status text.
 	const netcfg = mknode("netcfg", false);
 	nodes[netcfg].gdsk = &net::cfg_read;
