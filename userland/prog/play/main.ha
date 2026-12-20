@@ -4,14 +4,14 @@ use rt;
 // Plays a WAV file. The RIFF header is walked chunk by chunk to find the
 // fmt and data pieces. Eight-bit samples are unsigned, so they are turned
 // into signed sixteen-bit ones (and a mono eight-bit file becomes stereo);
-// sixteen-bit samples go through as they are. The converted sound is built
-// in memory and handed to /dev/audio in one write: going through the Posix
-// layer would cap the buffer at 64K and only flush it when the file was
-// closed, which is neither better nor more streaming. A file whose
-// converted sound would pass the buffer is refused.
+// sixteen-bit samples go through as they are. The data is read and played
+// in chunks, so a song is not limited by the size of a single buffer: the
+// audio device waits for the card between writes and handles the pacing.
+// Only one chunk of input and its largest possible conversion are held at
+// once, which keeps memory use small.
 let hdr: [4096]u8 = [0...];
-let chunk: [4096]u8 = [0...];
-let outbuf: [262144]u8 = [0...];
+let inbuf: [8192]u8 = [0...];
+let outbuf: [32768]u8 = [0...];
 
 export @symbol("main") fn main() void = {
 	const a = rt::arg();
@@ -61,72 +61,13 @@ export @symbol("main") fn main() void = {
 		rt::println("play: not a WAV file");
 		rt::exit_with(1);
 	};
-	let outch = channels;
-	let outlen = 0z;
-	if (bits == 16) {
-		if (dsize > len(outbuf): u64) {
-			too_large();
-		};
-		outlen = dsize: size;
-		let finished = 0z;
-		for (finished < dsize: size) {
-			let step = len(chunk);
-			if (step > dsize: size - finished) {
-				step = dsize: size - finished;
-			};
-			const k = rt::readat(*(&path: *str), (doff + finished): u64,
-				chunk[..step]);
-			if (k == 0) {
-				outlen = finished;
-				break;
-			};
-			for (let i = 0z; i < k; i += 1) {
-				outbuf[finished + i] = chunk[i];
-			};
-			finished += k;
-		};
-	} else if (bits == 8) {
-		// One unsigned byte becomes one signed 16-bit sample, doubled
-		// up when the file is mono.
-		let per = 2u64;
-		if (channels == 1) {
-			outch = 2;
-			per = 4;
-		};
-		if (dsize * per > len(outbuf): u64) {
-			too_large();
-		};
-		let finished = 0z;
-		for (finished < dsize: size) {
-			let step = len(chunk);
-			if (step > dsize: size - finished) {
-				step = dsize: size - finished;
-			};
-			const k = rt::readat(*(&path: *str), (doff + finished): u64,
-				chunk[..step]);
-			if (k == 0) {
-				break;
-			};
-			for (let i = 0z; i < k; i += 1) {
-				// Unsigned 8-bit to signed 16-bit: centre on 128
-				// and shift up into the high byte.
-				const s = ((chunk[i]: i32) - 128) << 8;
-				outbuf[outlen] = (s & 0xFF): u8;
-				outlen += 1;
-				outbuf[outlen] = ((s >> 8) & 0xFF): u8;
-				outlen += 1;
-				if (channels == 1) {
-					outbuf[outlen] = (s & 0xFF): u8;
-					outlen += 1;
-					outbuf[outlen] = ((s >> 8) & 0xFF): u8;
-					outlen += 1;
-				};
-			};
-			finished += k;
-		};
-	} else {
+	if (bits != 8 && bits != 16) {
 		rt::println("play: unsupported sample size");
 		rt::exit_with(1);
+	};
+	let outch = channels;
+	if (bits == 8 && channels == 1) {
+		outch = 2;
 	};
 	// /dev/audioctl takes "rate channels bits".
 	let ctl: [48]u8 = [0...];
@@ -141,12 +82,50 @@ export @symbol("main") fn main() void = {
 	ctl[k] = ('\n': u8);
 	k += 1;
 	_ = rt::writefile("/dev/audioctl", ctl[..k]);
-	_ = rt::writefile("/dev/audio", outbuf[..outlen]);
-};
 
-fn too_large() never = {
-	rt::println("play: file too large");
-	rt::exit_with(1);
+	// Stream the data chunk one piece at a time. The card's FIFO fills
+	// and drains as we go, so the file can be far larger than inbuf.
+	let played = 0z;
+	for (played < dsize: size) {
+		let step = len(inbuf);
+		if (step > dsize: size - played) {
+			step = dsize: size - played;
+		};
+		const got = rt::readat(*(&path: *str), (doff + played): u64,
+			inbuf[..step]);
+		if (got == 0) {
+			break;
+		};
+		let outlen = 0z;
+		if (bits == 16) {
+			for (let i = 0z; i < got; i += 1) {
+				outbuf[outlen] = inbuf[i];
+				outlen += 1;
+			};
+		} else {
+			// Unsigned 8-bit to signed 16-bit: centre on 128 and
+			// shift up into the high byte. Mono is doubled up.
+			for (let i = 0z; i < got; i += 1) {
+				const s = ((inbuf[i]: i32) - 128) << 8;
+				outbuf[outlen] = (s & 0xFF): u8;
+				outlen += 1;
+				outbuf[outlen] = ((s >> 8) & 0xFF): u8;
+				outlen += 1;
+				if (outch == 2 && channels == 1) {
+					outbuf[outlen] = (s & 0xFF): u8;
+					outlen += 1;
+					outbuf[outlen] = ((s >> 8) & 0xFF): u8;
+					outlen += 1;
+				};
+			};
+		};
+		const wrote = rt::writefile("/dev/audio", outbuf[..outlen]);
+		if (wrote != outlen) {
+			rt::println("play: audio write failed");
+			rt::exit_with(1);
+		};
+		played += got;
+	};
 };
 
 fn id_eq(b: []u8, at: size, id: str) bool = {

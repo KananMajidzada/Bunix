@@ -78,6 +78,39 @@ AUDIO_PROBE = [
     "}",
 ]
 
+# A WAV bigger than play's old single-buffer limit (262144 bytes).
+LONG_WAV_PROBE = [
+    "#include <stdio.h>",
+    "#include <string.h>",
+    "#include <syscalls.h>",
+    "static unsigned char wav[300044];",
+    "static void le16(unsigned char *p,unsigned v){",
+    "p[0]=(unsigned char)v;p[1]=(unsigned char)(v>>8);",
+    "}",
+    "static void le32(unsigned char *p,unsigned v){",
+    "p[0]=(unsigned char)v;p[1]=(unsigned char)(v>>8);",
+    "p[2]=(unsigned char)(v>>16);p[3]=(unsigned char)(v>>24);",
+    "}",
+    "int main(void){",
+    "int i;",
+    "memset(wav,0,sizeof wav);",
+    'memcpy(wav,"RIFF",4);le32(wav+4,sizeof wav-8);',
+    'memcpy(wav+8,"WAVE",4);',
+    'memcpy(wav+12,"fmt ",4);le32(wav+16,16);',
+    "le16(wav+20,1);le16(wav+22,2);",
+    "le32(wav+24,44100);le32(wav+28,44100*4);",
+    "le16(wav+32,4);le16(wav+34,16);",
+    'memcpy(wav+36,"data",4);le32(wav+40,300000);',
+    "for(i=44;i<(int)sizeof wav;i++)wav[i]=(unsigned char)(i*7);",
+    'if(bunix_writefile("/tmp/long.wav",wav,sizeof wav)!=(ssize_t)sizeof wav){',
+    'printf("badwrite\\n");',
+    "return 1;",
+    "}",
+    'printf("wavready\\n");',
+    "return 0;",
+    "}",
+]
+
 # With an argument this rings; without one it waits and reports.
 SESSION_PROBE = [
     "#include <stdio.h>",
@@ -836,6 +869,36 @@ def case_sound(ctx, res):
         res.check("no_duplicate_prompt", "ush> ush>" not in s)
 
 
+def case_play(ctx, res):
+    """play streams a WAV larger than one buffer to the audio device."""
+    with ctx.boot("play") as b:
+        if not booted(b, res):
+            return
+        ask(b, res, "cat /proc/audio", "blocks", 15, "audio_status")
+        before = audio_counts(b.serial())
+        res.check("audio_card", before is not None)
+        if before is None:
+            return
+        res.note("audio_before", before)
+
+        if not compile_lines(b, res, "/tmp/mkwav.c", LONG_WAV_PROBE,
+                             "/tmp/mkwav", "wav_source"):
+            return
+        ask(b, res, "/tmp/mkwav", "wavready", 60, "wav_written")
+        ask(b, res, "play /tmp/long.wav", PROMPT, 60, "wav_played")
+
+        ask(b, res, "cat /proc/audio", "blocks", 15, "audio_status_after")
+        after = audio_counts(b.serial())
+        res.note("audio_after", after)
+        res.check("audio_blocks", after is not None and after[0] > before[0])
+        ask(b, res, "version", "Bunix 0.1", 15, "shell_after_play")
+
+        s = b.serial().replace("\r", "")
+        res.check("no_cannot_run", "cannot run" not in s)
+        res.check("no_play_error", "play: " not in s)
+        res.check("no_duplicate_prompt", "ush> ush>" not in s)
+
+
 def case_file_edges(ctx, res):
     """Boundary cases found by users: append, move, copy, sort, seq, tail."""
     with ctx.boot("file-edges") as b:
@@ -1251,6 +1314,7 @@ CASES = [
     ("session", case_session, False),
     ("mouse", case_mouse, False),
     ("sound", case_sound, False),
+    ("play", case_play, False),
     ("net", case_net, False),
     ("doom", case_doom, True),
 ]

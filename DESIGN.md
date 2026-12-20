@@ -486,7 +486,7 @@ Next: a C compiler driver for the port environment.
 11. A pipe, as a file. [done]
 12. Sound as a file, with a Sound Blaster 16 behind it and drawing programs
     using it.
-    [done; music not yet]
+    [done; WAV playback via play, DOOM music still silent]
 13. Private grafts and a service dock reached through control files. [done]
 14. Shared drawing surfaces with a flip doorbell for programs that draw.
     [done]

@@ -315,6 +315,18 @@ ush> vol 40
 volume 40
 ```
 
+`play` turns a WAV file into sound:
+
+```text
+ush> play /mnt/song.wav
+ush>
+```
+
+It reads 8-bit or 16-bit PCM, mono or stereo, and converts 8-bit samples to
+16-bit on the way. The file is read and played in chunks, so a whole song
+works without being held in one buffer. A file that is not WAV, or has a
+sample size other than 8 or 16 bits, is refused.
+
 Write PCM samples to `/dev/audio`. Read `/dev/audioctl` to see the format and
 write to it to change the rate, channels, bits or volume. `vol 0` mutes the
 whole machine; `vol 100` is full volume. The volume belongs to the machine, so
