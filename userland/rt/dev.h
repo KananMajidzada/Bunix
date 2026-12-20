@@ -171,4 +171,11 @@ static inline ssize_t bunix_opl_write(const unsigned char *triples, size_t n) {
     return bunix_writefile("/dev/opl", triples, n);
 }
 
+// Nonzero when a hardware OPL3 is available.
+static inline int bunix_opl_present(void) {
+    char buf[8];
+    ssize_t n = bunix_readfile("/dev/opl", buf, sizeof(buf));
+    return n > 0 && buf[0] == '1';
+}
+
 #endif

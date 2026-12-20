@@ -57,6 +57,22 @@ export fn opl_init() void = {
 
 export fn opl_present() bool = present();
 
+// Reading /dev/opl answers "1" when an OPL3 is available and "0" otherwise.
+export fn opl_status(buf: []u8, off: u64, n: size) size = {
+	_ = off;
+	_ = n;
+	if (len(buf) < 2) {
+		return 0;
+	};
+	if (present()) {
+		buf[0] = ('1': u8);
+	} else {
+		buf[0] = ('0': u8);
+	};
+	buf[1] = ('\n': u8);
+	return 2;
+};
+
 // /dev/opl takes (bank, register, value) triples. Incomplete triples are
 // ignored. A machine without a card accepts the writes silently, like the
 // PCM files do.

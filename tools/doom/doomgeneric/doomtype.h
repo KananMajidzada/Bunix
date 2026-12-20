@@ -52,6 +52,8 @@
 #define PACKEDATTR
 #endif
 
+#define PACKED_STRUCT(...) struct PACKEDATTR __VA_ARGS__
+
 // C99 integer types; with gcc we just use this.  Other compilers 
 // should add conditional statements that define the C99 types.
 

@@ -298,42 +298,5 @@ sound_module_t DG_sound_module = {
     NULL,  // sounds are converted when first heard, not all at startup
 };
 
-// Music is not part of this port yet: the notes in the WAD are MIDI for an
-// OPL chip, not samples. i_sound.c expects a music module whenever sound is
-// compiled in, so here is one that quietly does nothing. The effects still
-// play, and adding music later means filling in this module rather than
-// changing the game or the kernel.
-
-static boolean I_Bunix_InitMusic(void) { return false; }
-static void I_Bunix_ShutdownMusic(void) {}
-static void I_Bunix_SetMusicVolume(int volume) { (void)volume; }
-static void I_Bunix_PauseMusic(void) {}
-static void I_Bunix_ResumeMusic(void) {}
-static void *I_Bunix_RegisterSong(void *data, int len) {
-    (void)data;
-    (void)len;
-    return NULL;
-}
-static void I_Bunix_UnRegisterSong(void *handle) { (void)handle; }
-static void I_Bunix_PlaySong(void *handle, boolean looping) {
-    (void)handle;
-    (void)looping;
-}
-static void I_Bunix_StopSong(void) {}
-static boolean I_Bunix_MusicIsPlaying(void) { return false; }
-
-music_module_t DG_music_module = {
-    NULL,
-    0,
-    I_Bunix_InitMusic,
-    I_Bunix_ShutdownMusic,
-    I_Bunix_SetMusicVolume,
-    I_Bunix_PauseMusic,
-    I_Bunix_ResumeMusic,
-    I_Bunix_RegisterSong,
-    I_Bunix_UnRegisterSong,
-    I_Bunix_PlaySong,
-    I_Bunix_StopSong,
-    I_Bunix_MusicIsPlaying,
-    NULL,  // no polling needed
-};
+// Music is provided by i_oplmusic.c, which programs either the SB16's OPL3
+// through /dev/opl or a software backend through /dev/audio.

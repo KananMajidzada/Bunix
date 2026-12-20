@@ -1966,6 +1966,7 @@ export fn init() void = {
 
 	// /dev/opl: OPL3 writes as (bank, register, value) triples.
 	const opl = mknode("opl", false);
+	nodes[opl].gdsk = &sound::opl_status;
 	nodes[opl].wdsk = &sound::opl_write;
 	link(dev, opl);
 

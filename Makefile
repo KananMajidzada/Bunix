@@ -209,6 +209,7 @@ DOOM_OBJS = $(addsuffix .o,$(addprefix build/doom/, \
 	dummy am_map doomdef doomstat dstrings d_event d_items d_iwad d_loop \
 	d_main d_mode d_net f_finale f_wipe g_game hu_lib hu_stuff info \
 	i_cdmus i_endoom i_joystick i_scale i_sound i_system i_timer memio \
+	i_oplmusic midifile mus2mid bunix_opl \
 	m_argv m_bbox m_cheat m_config m_controls m_fixed m_menu m_misc \
 	m_random p_ceilng p_doors p_enemy p_floor p_inter p_lights p_map \
 	p_maputl p_mobj p_plats p_pspr p_saveg p_setup p_sight p_spec \
