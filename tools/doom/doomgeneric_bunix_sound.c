@@ -28,7 +28,7 @@
 #include "z_zone.h"
 #include "doomgeneric.h"
 
-#define OUT_RATE 44100
+#define OUT_RATE OPL_MIX_RATE
 #define OUT_CHANNELS 2
 #define OUT_BITS 16
 #define NUM_CHANNELS 16

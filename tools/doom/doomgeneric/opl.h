@@ -53,7 +53,7 @@ typedef enum {
 
 opl_init_result_t OPL_Init(unsigned int port_base);
 void OPL_Shutdown(void);
-void OPL_SetSampleRate(unsigned int rate);
+#define OPL_MIX_RATE 44100
 void OPL_WritePort(opl_port_t port, unsigned int value);
 unsigned int OPL_ReadPort(opl_port_t port);
 unsigned int OPL_ReadStatus(void);

@@ -10,12 +10,12 @@
 #include "doomtype.h"
 #include "m_misc.h"
 #include "opl.h"
-#include "bunix_opl_soft.h"
+#include "nuked-opl3/opl3.h"
 
 #define MAX_CALLBACKS 64
 
 typedef struct {
-    unsigned long long left;
+    uint64_t deadline;
     opl_callback_t cb;
     void *data;
     int used;
@@ -23,7 +23,10 @@ typedef struct {
 
 static opl_slot_t callbacks[MAX_CALLBACKS];
 static unsigned long long last_ms = 0;
-static unsigned int sample_rate = 44100;
+// One sample is a million units, one microsecond is OPL_MIX_RATE units.
+// Both MIDI delays and PCM buffer boundaries are exact on this clock.
+static uint64_t clock_units;
+static opl3_chip chip;
 static int paused = 0;
 static int locked = 0;
 static int use_soft = 0;
@@ -54,7 +57,7 @@ void OPL_SetCallback(unsigned long long us, opl_callback_t cb, void *data)
     }
     for (i = 0; i < MAX_CALLBACKS; ++i) {
         if (!callbacks[i].used) {
-            callbacks[i].left = us;
+            callbacks[i].deadline = clock_units + us * OPL_MIX_RATE;
             callbacks[i].cb = cb;
             callbacks[i].data = data;
             callbacks[i].used = 1;
@@ -68,8 +71,8 @@ void OPL_AdjustCallbacks(float factor)
     int i;
     for (i = 0; i < MAX_CALLBACKS; ++i) {
         if (callbacks[i].used) {
-            callbacks[i].left =
-                (unsigned long long)((float)callbacks[i].left * factor);
+            callbacks[i].deadline = clock_units +
+                (uint64_t)((callbacks[i].deadline - clock_units) / (double)factor);
         }
     }
 }
@@ -87,43 +90,49 @@ void OPL_Delay(unsigned long long us)
     }
 }
 
-void OPL_Poll(void)
+// Process each event at its scheduled time. Its callback may schedule
+// another event at the same instant (a chord or an instrument change).
+static void advance_to(uint64_t end, short *out)
 {
-    opl_callback_t due[MAX_CALLBACKS];
-    void *data[MAX_CALLBACKS];
-    unsigned long long now, delta;
-    int i, n = 0;
-
-    if (locked) {
-        return;
-    }
-    now = bunix_millis();
-    delta = (now - last_ms) * 1000;
-    last_ms = now;
-    if (paused) {
-        return;
-    }
-    for (i = 0; i < MAX_CALLBACKS; ++i) {
-        if (callbacks[i].used && callbacks[i].left <= delta) {
-            due[n] = callbacks[i].cb;
-            data[n] = callbacks[i].data;
-            ++n;
-            callbacks[i].used = 0;
-        } else if (callbacks[i].used) {
-            callbacks[i].left -= delta;
+    for (;;) {
+        int next = -1;
+        uint64_t when = end;
+        for (int i = 0; i < MAX_CALLBACKS; ++i) {
+            if (callbacks[i].used && callbacks[i].deadline <= when &&
+                (next < 0 || callbacks[i].deadline < when)) {
+                next = i;
+                when = callbacks[i].deadline;
+            }
         }
+        if (out != NULL) {
+            unsigned frames = when / 1000000 - clock_units / 1000000;
+            OPL3_GenerateStream(&chip, out, frames);
+            out += 2 * frames;
+        }
+        clock_units = when;
+        if (next < 0) return;
+        opl_slot_t event = callbacks[next];
+        callbacks[next].used = 0;
+        event.cb(event.data);
     }
-    for (i = 0; i < n; ++i) {
-        due[i](data[i]);
-    }
-
 }
 
-// Fill the same stereo buffer that Doom mixes its effects into.
+void OPL_Poll(void)
+{
+    if (use_soft) return;
+    uint64_t now = bunix_millis();
+    uint64_t elapsed = now - last_ms;
+    last_ms = now;
+    if (!locked && !paused) advance_to(clock_units + elapsed * 1000 * OPL_MIX_RATE, NULL);
+}
+
 void OPL_MusicBuffer(short *out, int frames)
 {
-    if (use_soft && !paused) OPLSoft_Render(out, frames);
-    else memset(out, 0, (size_t)frames * 2 * sizeof(*out));
+    if (use_soft && !paused && !locked) {
+        advance_to(clock_units + (uint64_t)frames * 1000000, out);
+    } else {
+        memset(out, 0, (size_t)frames * 2 * sizeof(*out));
+    }
 }
 
 static void write_triple(int bank, int reg, int val)
@@ -137,8 +146,9 @@ static void write_triple(int bank, int reg, int val)
 
 void OPL_WriteRegister(int reg, int value)
 {
-    OPLSoft_WriteRegister(reg, value);
-    if (!use_soft) {
+    if (use_soft) {
+        OPL3_WriteRegBuffered(&chip, reg, value);
+    } else {
         if ((reg & 0x100) != 0) {
             write_triple(1, reg & 0xff, value);
         } else {
@@ -164,11 +174,6 @@ unsigned int OPL_ReadStatus(void)
     return 0;
 }
 
-void OPL_SetSampleRate(unsigned int rate)
-{
-    sample_rate = rate;
-}
-
 void OPL_ForceSoftware(void)
 {
     use_soft = 1;
@@ -179,13 +184,13 @@ opl_init_result_t OPL_Detect(void)
     last_ms = bunix_millis();
     OPL_ClearCallbacks();
     paused = 0;
-    OPLSoft_Init();
+    clock_units = 0;
     if (!use_soft && bunix_opl_present()) {
         use_soft = 0;
         return OPL_INIT_OPL3;
     }
     use_soft = 1;
-    (void)bunix_audio_format(OPL_SOFT_RATE, OPL_SOFT_CHANNELS, 16);
+    OPL3_Reset(&chip, OPL_MIX_RATE);
     return OPL_INIT_OPL3;
 }
 
@@ -216,7 +221,7 @@ void OPL_Shutdown(void)
         OPL_WriteRegister(OPL_REGS_FREQ_2 + i, 0);
         OPL_WriteRegister(OPL_REGS_FREQ_1 + i, 0);
     }
-    OPLSoft_Shutdown();
+    use_soft = 0;
 }
 
 void M_remove(char *name)

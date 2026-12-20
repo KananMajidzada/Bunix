@@ -209,7 +209,7 @@ DOOM_OBJS = $(addsuffix .o,$(addprefix build/doom/, \
 	dummy am_map doomdef doomstat dstrings d_event d_items d_iwad d_loop \
 	d_main d_mode d_net f_finale f_wipe g_game hu_lib hu_stuff info \
 	i_cdmus i_endoom i_joystick i_scale i_sound i_system i_timer memio \
-	i_oplmusic midifile mus2mid bunix_opl bunix_opl_soft \
+	i_oplmusic midifile mus2mid bunix_opl opl3 \
 	m_argv m_bbox m_cheat m_config m_controls m_fixed m_menu m_misc \
 	m_random p_ceilng p_doors p_enemy p_floor p_inter p_lights p_map \
 	p_maputl p_mobj p_plats p_pspr p_saveg p_setup p_sight p_spec \
@@ -228,6 +228,13 @@ DOOM_CFLAGS = -I$(C_RT_DIR) -I$(DOOM_DIR) -Itools/doom \
 	-Wno-unused-variable -Wno-unused-but-set-variable \
 	-Wno-pointer-sign -Wno-parentheses -Wno-unknown-pragmas \
 	-Wno-comment -Wno-format-security -Wno-implicit-fallthrough
+
+# Nuked OPL3 1.8, upstream nukeykt/Nuked-OPL3 at 267ec689.
+build/doom/opl3.o: tools/doom/nuked-opl3/opl3.c tools/doom/nuked-opl3/opl3.h
+	@mkdir -p build/doom
+	$(CC) $(DOOM_CFLAGS) -c $< -o $@
+
+build/doom/bunix_opl.o: tools/doom/nuked-opl3/opl3.h
 
 build/doom/%.o: $(DOOM_DIR)/%.c $(DOOM_HDRS) $(C_RT_HDRS)
 	@mkdir -p build/doom

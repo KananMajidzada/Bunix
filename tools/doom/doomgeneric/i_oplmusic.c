@@ -1727,8 +1727,6 @@ static boolean I_OPL_InitMusic(void)
     const char *dmxoption;
     opl_init_result_t chip_type;
 
-    OPL_SetSampleRate(snd_samplerate);
-
     // -softopl renders the music through /dev/audio instead of the chip.
     if (M_CheckParm("-softopl")) {
         OPL_ForceSoftware();
