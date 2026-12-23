@@ -1,4 +1,5 @@
 Bunix — Bunny's Unix
+it was originally created by KananMajidzada and continued by me.
 
 Bunix is a small Unix-like operating system written in Hare. It boots on x86-64,
 comes with its own shell, window manager, C compiler, editor, filesystem and
@@ -601,19 +602,3 @@ Bunix is GPL-3.0.
 
 If a sentence in this README or a code comment is wrong or unclear, please open
 an issue.
-
-SPECIAL THANKS!
-```
-Arda Kaan Gobel
-```
-```
-Ege Kayra Gobel
-```
-```
-Sefer Qojayev
-```
-```
-Danis Gulmammadov
-```
-
-
