@@ -15,6 +15,10 @@ int atexit(void (*fn)(void));
 
 #define EOF (-1)
 #define BUFSIZ 1024
+#define FILENAME_MAX 256
+#define _IOFBF 0
+#define _IOLBF 1
+#define _IONBF 2
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
@@ -58,13 +62,17 @@ char *fgets(char *s, int n, FILE *f);
 FILE *fopen(const char *path, const char *mode);
 FILE *fdopen(int fd, const char *mode);
 int fclose(FILE *f);
+int fileno(FILE *f);
 int fflush(FILE *f);
+int setvbuf(FILE *f, char *buf, int mode, size_t n);
 size_t fread(void *buf, size_t sz, size_t n, FILE *f);
 size_t fwrite(const void *buf, size_t sz, size_t n, FILE *f);
 int fseek(FILE *f, long off, int whence);
 long ftell(FILE *f);
 void rewind(FILE *f);
+int ungetc(int c, FILE *f);
 int feof(FILE *f);
+void clearerr(FILE *f);
 int ferror(FILE *f);
 void perror(const char *s);
 

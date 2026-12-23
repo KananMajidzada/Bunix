@@ -293,16 +293,154 @@ build/elf_doom: $(DOOM_OBJS) $(C_RT_DIR)/libc.a
 build/doom.elf: build/elf_doom
 	$(OBJCOPY) -S $< $@
 
+PORT_CFLAGS = -I$(C_RT_DIR) -ffreestanding -nostdlib -fno-pic -fno-pie \
+	-fno-builtin -fno-stack-protector -mno-red-zone -mfpmath=sse -O2 \
+	-fno-strict-aliasing -ffunction-sections -fdata-sections
+PORT_LINK = $(CC) -nostdlib -static -no-pie -s -Wl,--gc-sections \
+	-T $(C_RT_DIR)/c.ld
+
+LUA_OBJS = $(patsubst tools/lua/src/%.c,build/lua/%.o,$(wildcard tools/lua/src/*.c))
+
+build/lua/%.o: tools/lua/src/%.c $(wildcard tools/lua/src/*.h tools/lua/*.h) $(C_RT_HDRS)
+	@mkdir -p build/lua
+	$(CC) $(PORT_CFLAGS) -Itools/lua -include tools/lua/bunix.h -c $< -o $@
+
+build/lua.elf: $(LUA_OBJS) $(C_RT_DIR)/libc.a
+	$(PORT_LINK) -o $@ $^
+
+PUZZLES = mines sudoku fifteen net samegame flood lightup untangle bridges \
+	loopy pattern towers tents dominosa flip slant keen galaxies map pegs \
+	guess inertia cube
+PUZZLE_DIR = tools/puzzles/src
+PUZZLE_OBJS = $(patsubst %,build/puzzles/%.o,bunix midend drawing misc random \
+	malloc tree234 dsf combi divvy latin matching sort findloop draw-poly \
+	version tdq grid penrose penrose-legacy hat spectre \
+	loopgen laydomino)
+
+build/puzzles/%.o: $(PUZZLE_DIR)/%.c $(wildcard $(PUZZLE_DIR)/*.h) $(C_RT_HDRS)
+	@mkdir -p build/puzzles
+	$(CC) $(PORT_CFLAGS) -DNO_TGMATH_H -c $< -o $@
+
+build/puzzles/bunix.o: tools/puzzles/bunix.c tools/puzzles/font.h $(PUZZLE_DIR)/puzzles.h $(C_RT_HDRS)
+	@mkdir -p build/puzzles
+	$(CC) $(PORT_CFLAGS) -I$(PUZZLE_DIR) -c $< -o $@
+
+build/puzzles/sudoku.o: build/puzzles/solo.o
+	cp $< $@
+
+build/puzzles/%.elf: build/puzzles/%.o $(PUZZLE_OBJS) $(C_RT_DIR)/libc.a
+	$(PORT_LINK) -o $@ $^
+
+.PRECIOUS: build/puzzles/%.o
+
+build/sqlite.elf: tools/sqlite/bunix.c tools/sqlite/sqlite3.c tools/sqlite/sqlite3.h $(C_RT_DIR)/libc.a
+	$(PORT_LINK) $(PORT_CFLAGS) -DSQLITE_OS_OTHER=1 -DSQLITE_THREADSAFE=0 \
+		-DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_WAL -DSQLITE_TEMP_STORE=3 \
+		-DSQLITE_OMIT_LOCALTIME \
+		-o $@ $(filter %.c %.a,$^)
+
+build/gameboy.elf: tools/gameboy/bunix.c tools/gameboy/sound.c tools/gameboy/sound.h tools/gameboy/peanut_gb.h $(C_RT_DIR)/libc.a
+	$(PORT_LINK) $(PORT_CFLAGS) -DDMG_CLOCK_FREQ_INT=4194304 -o $@ $(filter %.c %.a,$^)
+
+build/figlet.elf: $(wildcard tools/figlet/*.c tools/figlet/*.h) $(C_RT_DIR)/libc.a
+	$(PORT_LINK) $(PORT_CFLAGS) -w -Itools/figlet -include tools/figlet/bunix.h -DDEFAULTFONTDIR='"/mnt/apps/figlet"' \
+		-DDEFAULTFONTFILE='"standard"' \
+		-o $@ $(filter %.c %.a,$^)
+
+build/sl.elf: tools/sl/sl.c tools/sl/sl.h tools/sl/curses.h $(C_RT_DIR)/libc.a
+	$(PORT_LINK) $(PORT_CFLAGS) -Itools/sl -o $@ $(filter %.c %.a,$^)
+
+build/zork.elf: STORY = /mnt/apps/zork/zork1.z3
+build/zork2.elf: STORY = /mnt/apps/zork2/zork2.z3
+build/zork3.elf: STORY = /mnt/apps/zork3/zork3.z3
+
+build/zork.elf build/zork2.elf build/zork3.elf: tools/zork/bunix.c $(wildcard tools/zork/common/*.[ch] tools/zork/dumb/*.[ch]) $(C_RT_DIR)/libc.a
+	$(PORT_LINK) $(PORT_CFLAGS) -w -include string.h -Dmain=frotz_main \
+		-DSTORY='"$(STORY)"' \
+		-o $@ $(filter %.c %.a,$^)
+
+build/quake/%.o: tools/quake/src/%.c $(wildcard tools/quake/src/*.h) $(C_RT_DIR)/libc.a
+	@mkdir -p build/quake
+	$(CC) $(PORT_CFLAGS) -std=gnu99 -fcommon -w -c $< -o $@
+
+build/quake.elf: $(wildcard tools/quake/*.c) $(patsubst tools/quake/src/%.c,build/quake/%.o,$(wildcard tools/quake/src/*.c)) $(C_RT_DIR)/libc.a
+	$(PORT_LINK) $(PORT_CFLAGS) -std=gnu99 -fcommon -w -Itools/quake/src \
+		-o $@ $(filter %.c %.o %.a,$^)
+
+build/js.elf: tools/js/bunix.c tools/js/duktape.c $(wildcard tools/js/*.h) $(C_RT_DIR)/libc.a
+	$(PORT_LINK) $(PORT_CFLAGS) -U__unix -U__unix__ -Uunix -U__linux \
+		-U__linux__ -Ulinux -o $@ $(filter %.c %.a,$^)
+
+build/nes.elf: tools/nes/bunix.c tools/nes/sound.c tools/nes/sound.h tools/nes/agnes.c tools/nes/agnes.h $(C_RT_DIR)/libc.a
+	$(PORT_LINK) $(PORT_CFLAGS) -o $@ $(filter %.c %.a,$^)
+
+build/bzip2.elf: $(wildcard tools/bzip2/*.c tools/bzip2/*.h) $(C_RT_DIR)/libc.a
+	$(PORT_LINK) $(PORT_CFLAGS) -w -Itools/bzip2 -include tools/bzip2/bunix.h \
+		-o $@ $(filter %.c %.a,$^)
+
 PKG_REPO = build/repo
-PACKAGES = doom
+PACKAGES = doom quake lua js sqlite bzip2 gameboy nes figlet sl zork zork2 \
+	zork3 $(PUZZLES)
 
 packages: $(addprefix package-,$(PACKAGES))
 
-package-doom: build/doom.elf packages/doom tools/mkpkg.py
+package-doom: build/doom.elf tools/doom/doom1.wad packages/doom tools/mkpkg.py
 	$(PYTHON) tools/mkpkg.py $(PKG_REPO) packages/doom \
 		executable.elf=build/doom.elf \
 		LICENSE=$(DOOM_DIR)/LICENSE \
-		LICENSE.opl3=tools/doom/nuked-opl3/LICENSE
+		LICENSE.opl3=tools/doom/nuked-opl3/LICENSE \
+		doom1.wad=tools/doom/doom1.wad
+
+package-lua: build/lua.elf packages/lua tools/mkpkg.py
+	$(PYTHON) tools/mkpkg.py $(PKG_REPO) packages/lua \
+		executable.elf=build/lua.elf LICENSE=tools/lua/LICENSE
+
+package-sqlite: build/sqlite.elf packages/sqlite tools/mkpkg.py
+	$(PYTHON) tools/mkpkg.py $(PKG_REPO) packages/sqlite \
+		executable.elf=build/sqlite.elf
+
+package-gameboy: build/gameboy.elf packages/gameboy tools/mkpkg.py
+	$(PYTHON) tools/mkpkg.py $(PKG_REPO) packages/gameboy \
+		executable.elf=build/gameboy.elf tobu.gb=tools/gameboy/tobu.gb \
+		LICENSE=tools/gameboy/LICENSE LICENSE.tobu=tools/gameboy/LICENSE.tobu
+
+package-figlet: build/figlet.elf packages/figlet tools/mkpkg.py
+	$(PYTHON) tools/mkpkg.py $(PKG_REPO) packages/figlet \
+		executable.elf=build/figlet.elf LICENSE=tools/figlet/LICENSE \
+		$(foreach f,$(wildcard tools/figlet/fonts/*.flf),$(notdir $f)=$f)
+
+package-sl: build/sl.elf packages/sl tools/mkpkg.py
+	$(PYTHON) tools/mkpkg.py $(PKG_REPO) packages/sl \
+		executable.elf=build/sl.elf LICENSE=tools/sl/LICENSE
+
+package-zork: build/zork.elf packages/zork tools/mkpkg.py
+	$(PYTHON) tools/mkpkg.py $(PKG_REPO) packages/zork \
+		executable.elf=build/zork.elf zork1.z3=tools/zork/zork1.z3 \
+		LICENSE=tools/zork/LICENSE LICENSE.zork1=tools/zork/LICENSE.zork1
+
+package-zork2 package-zork3: package-%: build/%.elf packages/% tools/mkpkg.py
+	$(PYTHON) tools/mkpkg.py $(PKG_REPO) packages/$* \
+		executable.elf=$< $*.z3=tools/zork/$*.z3 \
+		LICENSE=tools/zork/LICENSE LICENSE.$*=tools/zork/LICENSE.zork1
+
+package-quake: build/quake.elf packages/quake tools/mkpkg.py
+	$(PYTHON) tools/mkpkg.py $(PKG_REPO) packages/quake \
+		executable.elf=build/quake.elf \
+		$(foreach f,pak0.pak pak1.pak demo1.dem demo2.dem demo3.dem autoexec.cfg \
+		LICENSE LICENSE.librequake CREDITS,$f=tools/quake/$f)
+
+package-nes: build/nes.elf packages/nes tools/mkpkg.py
+	$(PYTHON) tools/mkpkg.py $(PKG_REPO) packages/nes \
+		executable.elf=build/nes.elf falling.nes=tools/nes/falling.nes \
+		LICENSE=tools/nes/LICENSE LICENSE.falling=tools/nes/LICENSE.falling
+
+package-js package-bzip2: package-%: build/%.elf packages/% tools/mkpkg.py
+	$(PYTHON) tools/mkpkg.py $(PKG_REPO) packages/$* \
+		executable.elf=$< LICENSE=tools/$*/LICENSE
+
+$(addprefix package-,$(PUZZLES)): package-%: build/puzzles/%.elf packages/% tools/mkpkg.py
+	$(PYTHON) tools/mkpkg.py $(PKG_REPO) packages/$* \
+		executable.elf=$< LICENSE=tools/puzzles/LICENSE
 
 # One blob of program bytes end to end, with a table of offsets.
 build/progs.bin: $(PROG_BINS) Makefile

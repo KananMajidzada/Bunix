@@ -1,9 +1,8 @@
 // scan.c - the scanf family.
 //
 // Only the conversions a program is likely to lean on: the integers, the
-// floating forms, %c, %s, %% and assignment suppression. Widths are honoured;
-// the more exotic length modifiers are accepted and ignored, since what gets
-// read does not depend on them.
+// floating forms, %c, %s, %[, %n, %% and assignment suppression. Widths and
+// length modifiers are honoured.
 //
 // scanf reports how many values were assigned, not how much of the format
 // matched, so a literal character and a suppressed conversion both have to be
@@ -60,8 +59,36 @@ static int scanint(const char **pp, int base, int width, unsigned long long *out
     return 1;
 }
 
+static void store_int(void *out, unsigned long long v, int size) {
+    if (size == 1) *(char *)out = (char)v;
+    else if (size == 2) *(short *)out = (short)v;
+    else if (size == 4) *(int *)out = (int)v;
+    else *(long long *)out = (long long)v;
+}
+
+static const char *set_end(const char *set) {
+    if (*set == '^') set++;
+    if (*set == ']') set++;
+    while (*set && *set != ']') set++;
+    return set;
+}
+
+static int in_set(const char *set, const char *end, char c) {
+    int not = *set == '^';
+    for (set += not; set < end; set++) {
+        if (set[1] == '-' && set + 2 < end) {
+            if (c >= set[0] && c <= set[2]) return !not;
+            set += 2;
+        } else if (*set == c) {
+            return !not;
+        }
+    }
+    return not;
+}
+
 // Reads one conversion.
-static int scanone(const char **fmtp, const char **sp, va_list ap) {
+static int scanone(const char **fmtp, const char *start, const char **sp,
+                   va_list ap) {
     const char *fmt = *fmtp;
     const char *str = *sp;
 
@@ -97,10 +124,16 @@ static int scanone(const char **fmtp, const char **sp, va_list ap) {
         width = width * 10 + (*fmt - '0');
         fmt++;
     }
+    int given = width;
     if (!width) width = 1 << 24;
 
-    while (*fmt == 'h' || *fmt == 'l' || *fmt == 'z' || *fmt == 'j' ||
-           *fmt == 't' || *fmt == 'L') fmt++;
+    int size = 4;
+    for (;; fmt++) {
+        if (*fmt == 'h') size /= 2;
+        else if (*fmt == 'l' || *fmt == 'z' || *fmt == 'j' || *fmt == 't') size = 8;
+        else if (*fmt == 'L') size = 16;
+        else break;
+    }
 
     char c = *fmt;
     *fmtp = fmt + 1;
@@ -111,17 +144,30 @@ static int scanone(const char **fmtp, const char **sp, va_list ap) {
         return SCAN_MATCH;
     }
 
+    if (c == 'n') {
+        if (!suppress) store_int(va_arg(ap, void *), (uint64_t)(str - start), size);
+        return SCAN_MATCH;
+    }
+
     if (c == 'c') {
-        skipwhite(&str);
-        if (!*str) return SCAN_STOP;
-        if (!suppress) {
-            char *out = va_arg(ap, char *);
-            for (int i = 0; i < width && *str; i++) *out++ = *str++;
-            *out = 0;
-        } else {
-            for (int i = 0; i < width && *str; i++) str++;
+        size_t n = given ? (size_t)given : 1;
+        if (strlen(str) < n) return SCAN_STOP;
+        if (!suppress) memcpy(va_arg(ap, char *), str, n);
+        *sp = str + n;
+        return suppress ? SCAN_MATCH : SCAN_STORE;
+    }
+
+    if (c == '[') {
+        const char *set = fmt + 1, *end = set_end(set);
+        char *out = suppress ? NULL : va_arg(ap, char *);
+        int n = 0;
+        for (; str[n] && n < width && in_set(set, end, str[n]); n++) {
+            if (out) out[n] = str[n];
         }
-        *sp = str;
+        if (!n) return SCAN_STOP;
+        if (out) out[n] = 0;
+        *fmtp = *end ? end + 1 : end;
+        *sp = str + n;
         return suppress ? SCAN_MATCH : SCAN_STORE;
     }
 
@@ -149,14 +195,7 @@ static int scanone(const char **fmtp, const char **sp, va_list ap) {
         unsigned long long v;
         if (!scanint(&str, base, width, &v)) return SCAN_STOP;
         if (!suppress) {
-            void *out = va_arg(ap, void *);
-            switch (c) {
-            case 'd': case 'i': *(int *)out = (int)v; break;
-            case 'u': *(unsigned *)out = (unsigned)v; break;
-            case 'o': *(unsigned *)out = (unsigned)v; break;
-            case 'p': *(void **)out = (void *)(uintptr_t)v; break;
-            default:  *(unsigned *)out = (unsigned)v; break;
-            }
+            store_int(va_arg(ap, void *), v, c == 'p' ? 8 : size);
         }
         *sp = str;
         return suppress ? SCAN_MATCH : SCAN_STORE;
@@ -179,8 +218,10 @@ static int scanone(const char **fmtp, const char **sp, va_list ap) {
         double v = strtod(tmp, &tail);
         if (tail == tmp) return SCAN_STOP;
         if (!suppress) {
-            double *out = va_arg(ap, double *);
-            *out = v;
+            void *out = va_arg(ap, void *);
+            if (size == 4) *(float *)out = (float)v;
+            else if (size == 8) *(double *)out = v;
+            else *(long double *)out = v;
         }
         *sp = p;
         return suppress ? SCAN_MATCH : SCAN_STORE;
@@ -190,9 +231,10 @@ static int scanone(const char **fmtp, const char **sp, va_list ap) {
 }
 
 int vsscanf(const char *str, const char *fmt, va_list ap) {
+    const char *start = str;
     int stored = 0;
     for (;;) {
-        int r = scanone(&fmt, &str, ap);
+        int r = scanone(&fmt, start, &str, ap);
         if (r == SCAN_STOP) break;
         if (r == SCAN_STORE) stored++;
     }

@@ -34,6 +34,7 @@ struct _FILE {
 #define F_ERR   0x08
 #define F_FILE  0x10   // owns a descriptor from open()
 #define F_LINE  0x20   // line buffered
+#define F_RAW   0x40
 
 static FILE stdio_files[3] = {
     { 0, F_READ | F_LINE, 0, 0, { 0 } },
@@ -113,71 +114,133 @@ static void sink_str(sink_t *s, const char *p, int n) {
     for (int i = 0; i < n; i++) sink_put(s, p[i]);
 }
 
-// Floating point. The target has no host printf to lean on, so the digits are
-// worked out here: long double keeps the integer part away from the rounding
-// that a double would apply above 2^53.
-static void emit_double(sink_t *s, double v, int width, int prec, int left,
-                        int zero, int plus, int space, int alt, int upper) {
-    if (prec < 0) prec = 6;
+#define MAXDIGITS 1100
 
-    // NaN and the infinities have no digits to lay out.
-    if (v != v) {
-        sink_str(s, upper ? "NAN" : "nan", 3);
-        return;
-    }
-
-    int neg = 0;
-    if (v < 0.0 || (v == 0.0 && 1.0 / v < 0.0)) {
-        neg = 1;
-        v = -v;
-    }
-    if (v > 1.7976931348623157e308) {
-        const char *w = upper ? "INF" : "inf";
-        if (neg) sink_put(s, '-');
-        sink_str(s, w, 3);
-        return;
-    }
-
-    char body[512];
+static int double_digits(double v, char *d, int *point) {
+    uint64_t bits;
+    uint32_t big[125];
     int n = 0;
-
-    double ip = (double)(long long)v;
-    double fp = v - ip;
-    unsigned long long whole = (unsigned long long)ip;
-
-    char tmp[24];
-    int wn = 0;
-    if (whole == 0) {
-        tmp[wn++] = '0';
-    } else {
-        while (whole) {
-            tmp[wn++] = (char)('0' + (unsigned)(whole % 10));
-            whole /= 10;
+    __builtin_memcpy(&bits, &v, sizeof bits);
+    int e = (int)(bits >> 52 & 0x7FF);
+    uint64_t m = bits & 0xFFFFFFFFFFFFFUL;
+    if (e) m |= 1UL << 52;
+    else e = 1;
+    e -= 1075;
+    while (m && !(m & 1) && e < 0) {
+        m >>= 1;
+        e++;
+    }
+    for (; m; m /= 1000000000) big[n++] = (uint32_t)(m % 1000000000);
+    for (int left = e < 0 ? -e : e; left > 0;) {
+        int step = left < 13 ? left : 13;
+        uint64_t mul = 1, carry = 0;
+        for (int i = 0; i < step; i++) mul *= e < 0 ? 5 : 2;
+        for (int i = 0; i < n; i++) {
+            carry += big[i] * mul;
+            big[i] = (uint32_t)(carry % 1000000000);
+            carry /= 1000000000;
+        }
+        for (; carry; carry /= 1000000000) {
+            big[n++] = (uint32_t)(carry % 1000000000);
+        }
+        left -= step;
+    }
+    int len = 0;
+    for (int i = n - 1; i >= 0; i--) {
+        uint32_t div = 100000000;
+        for (int k = 0; k < 9; k++, div /= 10) {
+            char c = (char)('0' + big[i] / div % 10);
+            if (len || c != '0') d[len++] = c;
         }
     }
-    for (int i = wn - 1; i >= 0; i--) body[n++] = tmp[i];
+    *point = len ? len + (e < 0 ? e : 0) : 1;
+    return len;
+}
 
-    if (prec > 0 || alt) {
-        body[n++] = '.';
-        for (int k = 0; k < prec; k++) {
-            fp *= 10.0;
-            unsigned d = (unsigned)fp;
-            if (d > 9) d = 9;
-            body[n++] = (char)('0' + d);
-            fp -= (double)d;
+static int round_digits(char *d, int len, int *point, int keep) {
+    if (keep >= len) return len;
+    if (keep < 0) return 0;
+    int up = d[keep] > '5';
+    if (d[keep] == '5') {
+        up = keep > 0 && (d[keep - 1] & 1);
+        for (int i = keep + 1; i < len; i++) up |= d[i] != '0';
+    }
+    len = keep;
+    if (!up) return len;
+    while (len > 0 && d[len - 1] == '9') len--;
+    if (len > 0) {
+        d[len - 1]++;
+        return len;
+    }
+    d[0] = '1';
+    ++*point;
+    return 1;
+}
+
+static void emit_double(sink_t *s, double v, int width, int prec, int left,
+                        int zero, int plus, int space, int alt, char conv) {
+    char d[MAXDIGITS];
+    int upper = conv < 'a';
+    int style = conv | 0x20;
+    int point = 0, len = 0, exponent = 0, trim = 0;
+    int neg = __builtin_signbit(v) != 0;
+    int sign = neg || plus || space;
+    const char *word = v != v ? (upper ? "NAN" : "nan")
+        : v - v != 0.0 ? (upper ? "INF" : "inf") : NULL;
+
+    if (prec < 0) prec = 6;
+    if (!word) {
+        len = double_digits(v, d, &point);
+        if (style == 'g') {
+            if (prec == 0) prec = 1;
+            len = round_digits(d, len, &point, prec);
+            trim = !alt;
+            if (point - 1 < -4 || point - 1 >= prec) {
+                style = 'e';
+                prec--;
+            } else {
+                style = 'f';
+                prec -= point;
+            }
+        } else {
+            len = round_digits(d, len, &point,
+                style == 'e' ? prec + 1 : point + prec);
+        }
+        exponent = len ? point - 1 : 0;
+        if (style == 'e') point = 1;
+        while (trim && len > 0 && d[len - 1] == '0') len--;
+        if (trim && prec > (len > point ? len - point : 0)) {
+            prec = len > point ? len - point : 0;
         }
     }
 
-    int len = n + neg + ((plus || space) ? 1 : 0);
-    int pad = width - len;
-    if (pad < 0) pad = 0;
+    int head = point > 0 ? point : 1;
+    int dot = !word && (prec > 0 || alt);
+    int size = word ? 3 : head + dot + prec;
+    int a = exponent < 0 ? -exponent : exponent;
+    if (!word && style == 'e') size += a > 99 ? 5 : 4;
+    int pad = width - size - sign;
+    if (word) zero = 0;
 
     if (!left && !zero) sink_repeat(s, ' ', pad);
-    if (neg) sink_put(s, '-');
-    else if (plus) sink_put(s, '+');
-    else if (space) sink_put(s, ' ');
+    if (sign) sink_put(s, neg ? '-' : plus ? '+' : ' ');
     if (!left && zero) sink_repeat(s, '0', pad);
-    sink_str(s, body, n);
+    if (word) {
+        sink_str(s, word, 3);
+    } else {
+        for (int i = point > 0 ? 0 : point - 1; i < point + prec; i++) {
+            if (i == point && dot) sink_put(s, '.');
+            sink_put(s, i >= 0 && i < len ? d[i] : '0');
+        }
+        if (dot && prec == 0) sink_put(s, '.');
+        if (style == 'e') {
+            sink_put(s, upper ? 'E' : 'e');
+            sink_put(s, exponent < 0 ? '-' : '+');
+            if (a > 99) sink_put(s, (char)('0' + a / 100));
+            sink_put(s, (char)('0' + a / 10 % 10));
+            sink_put(s, (char)('0' + a % 10));
+        }
+    }
     if (left) sink_repeat(s, ' ', pad);
 }
 
@@ -361,8 +424,7 @@ static int emit(sink_t *s, const char *fmt, va_list ap) {
         }
         case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': {
             double v = va_arg(ap, double);
-            emit_double(s, v, width, prec, left, zero, plus, space, alt,
-                        (*p == 'F' || *p == 'E' || *p == 'G'));
+            emit_double(s, v, width, prec, left, zero, plus, space, alt, *p);
             break;
         }
         case 'r': {
@@ -486,7 +548,8 @@ int printf(const char *fmt, ...) {
 int fputc(int c, FILE *f) {
     if (!f) return EOF;
     f->buf[f->bufpos++] = (unsigned char)c;
-    if (f->bufpos >= BUFSIZ || (f->flags & F_LINE) && c == '\n') fflush(f);
+    if (f->bufpos >= BUFSIZ || (f->flags & F_RAW)
+        || (f->flags & F_LINE) && c == '\n') fflush(f);
     return c;
 }
 
@@ -511,7 +574,7 @@ int fflush(FILE *f) {
         fflush(stderr);
         return 0;
     }
-    if (f->bufpos) {
+    if (f->bufpos && !f->buflen) {
         size_t done = 0;
         while (done < f->bufpos) {
             ssize_t n = write(f->fd, f->buf + done, f->bufpos - done);
@@ -541,6 +604,30 @@ int fgetc(FILE *f) {
         if (!done) return EOF;
     }
     return f->buf[f->bufpos++];
+}
+
+int setvbuf(FILE *f, char *buf, int mode, size_t n) {
+    (void)buf, (void)n;
+    if (!f) return -1;
+    f->flags &= ~(F_LINE | F_RAW);
+    if (mode == _IOLBF) f->flags |= F_LINE;
+    if (mode == _IONBF) f->flags |= F_RAW;
+    return 0;
+}
+
+int fileno(FILE *f) {
+    return f ? f->fd : -1;
+}
+
+int ungetc(int c, FILE *f) {
+    if (!f || c == EOF || f->bufpos == 0) return EOF;
+    f->buf[--f->bufpos] = (unsigned char)c;
+    f->flags &= ~F_EOF;
+    return (unsigned char)c;
+}
+
+void clearerr(FILE *f) {
+    if (f) f->flags &= ~(F_EOF | F_ERR);
 }
 
 int getc(FILE *f) { return fgetc(f); }
@@ -616,10 +703,10 @@ FILE *fdopen(int fd, const char *mode) {
 int fclose(FILE *f) {
     if (!f) return EOF;
     stream_gone(f);
-    fflush(f);
-    if (f->flags & F_FILE) close(f->fd);
+    int r = fflush(f);
+    if ((f->flags & F_FILE) && close(f->fd) != 0) r = EOF;
     free(f);
-    return 0;
+    return r;
 }
 
 size_t fread(void *buf, size_t sz, size_t n, FILE *f) {

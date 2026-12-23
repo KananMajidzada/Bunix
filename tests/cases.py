@@ -1,4 +1,5 @@
 """QEMU regression cases for Bunix; shell commands only, no test hooks."""
+import array
 import hashlib
 import os
 import re
@@ -2482,7 +2483,8 @@ class Repo:
         data = self.files.get(path[len(self.ROOT):])
         if data is None or isinstance(data, list):
             return data
-        return page(data, kind="application/octet-stream")
+        reply = page(data, kind="application/octet-stream")
+        return [reply[i:i + 2**20] for i in range(0, len(reply), 2**20)]
 
     def add(self, name, version, image, about="a test package", files=(),
             arch="x86_64", abi="1", needs="", sums=None):
@@ -2688,39 +2690,31 @@ def case_bnuy_full(ctx, res):
         ask(b, res, "fsck", "no problems found", 30, "fsck")
 
 
-def case_doom_package(ctx, res):
+def built_packages(ctx):
     repo = Repo(ctx)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    built_repo = os.path.join(root, "build", "repo")
-    if not os.path.exists(os.path.join(built_repo, "index")):
+    built = os.path.join(root, "build", "repo")
+    if not os.path.exists(os.path.join(built, "index")):
         raise SkipCase("run make packages first")
-    for top, _, files in os.walk(built_repo):
+    for top, _, files in os.walk(built):
         for name in files:
             path = os.path.join(top, name)
             with open(path, "rb") as f:
-                repo.files[os.path.relpath(path, built_repo)] = f.read()
-    wad = os.environ.get("DOOM_WAD", os.path.join(root, "build", "doom1.wad"))
-    disk = ctx.disk("doom.img")
-    wire, guest = repo.boot(ctx, "doom", disk)
+                repo.files[os.path.relpath(path, built)] = f.read()
+    return repo
+
+
+def case_doom_package(ctx, res):
+    repo = built_packages(ctx)
+    wire, guest = repo.boot(ctx, "doom", ctx.disk("doom.img"))
     with wire, guest as b:
-        if os.path.exists(wad):
-            with open(wad, "rb") as f:
-                port, _ = web({"/doom1.wad": page(f.read())})
-            wire.names["wad.test"] = "10.0.2.31"
-            wire.services[("10.0.2.31", 80)] = port
         if not booted(b, res) or not add_ca(b, res, repo.pki.ca):
             return
         ask(b, res, "doom", "unknown command: doom", 10, "not_in_kernel")
-        ask(b, res, "bnuy update", "1 packages listed", 20, "update")
-        if not ask(b, res, "bnuy install doom", "installed doom 1.0", 60,
+        ask(b, res, "bnuy update", "packages listed", 20, "update")
+        if not ask(b, res, "bnuy install doom", "installed doom 1.1", 60,
                    "install"):
             return
-        ask(b, res, "doom", "no WAD file", 15, "asks_for_wad")
-        if not os.path.exists(wad):
-            raise SkipCase("no WAD: set DOOM_WAD to run the game")
-        ask(b, res, "httpget -o /mnt/apps/doom/doom1.wad "
-            "http://wad.test/doom1.wad && echo saved", "\nsaved", 60,
-            "wad_copied")
         if not ask(b, res, "doom", "I_InitGraphics", 60, "doom_spawned"):
             return
         res.check("doom_visible", until(
@@ -2731,9 +2725,267 @@ def case_doom_package(ctx, res):
             return
         ask(b, res, "uname -a", "Bunix 0.1 x86_64", 15, "shell_after_doom")
         ask(b, res, "ps", PROMPT, 15, "ps_after_doom")
-        ask(b, res, "bnuy remove doom", "it has other files", 10, "remove")
+        ask(b, res, "bnuy remove doom", "removed doom", 10, "remove")
         ask(b, res, "doom", "unknown command: doom", 10, "gone")
-        ask(b, res, "ls /mnt/apps/doom", "doom1.wad", 10, "wad_kept")
+
+
+LUA_PROBE = [
+    'local f = io.open("/tmp/n", "w") f:write("one\\n2.5 7\\n") f:close()',
+    'f = io.open("/tmp/n", "r+") local a = f:read("l") local x, y = f:read("n", "n") f:close()',
+    'print(a, x + y, #io.open("/tmp/n"):read("a"), 2^53 == 1 << 53, 7 // 2)',
+    'print(string.format("%.3f %g", math.sin(1), 1e20), os.date("!%F", 951782400))',
+]
+
+def changed(before, path):
+    with open(path, "rb") as f:
+        return sum(a != b for a, b in zip(before, f.read()))
+
+
+PUZZLES = ["mines", "sudoku", "fifteen", "net", "samegame", "flood",
+           "lightup", "untangle", "bridges", "loopy", "pattern", "towers",
+           "tents", "dominosa", "flip", "slant", "keen", "galaxies", "map",
+           "pegs", "guess", "inertia", "cube"]
+
+
+def install_all(b, res, repo, names):
+    if not booted(b, res) or not add_ca(b, res, repo.pki.ca):
+        return False
+    ask(b, res, "bnuy update", "packages listed", 20, "update")
+    return all([ask(b, res, "bnuy install " + n, "\ninstalled " + n, 30,
+                    "install_" + n) for n in names])
+
+
+def case_apps(ctx, res):
+    repo = built_packages(ctx)
+    wire, guest = repo.boot(ctx, "apps", ctx.disk("apps.img"))
+    with wire, guest as b:
+        if not install_all(b, res, repo,
+                           ["lua", "sqlite", "figlet", "sl", "zork"]):
+            return
+        if write_lines(b, res, "/tmp/t.lua", LUA_PROBE, "lua_written"):
+            ask(b, res, "lua /tmp/t.lua", "one\t9.5\t10\ttrue\t3\r\n"
+                "0.841 1e+20\t2000-02-29", 15, "lua_runs")
+        ask(b, res, "figlet Bunix", "|____/ \\__,_|_| |_|_/_/\\_\\", 10,
+            "figlet_draws")
+        ask(b, res, "sqlite /mnt/t.db", "sqlite> ", 10, "sqlite_starts")
+        b.send("create table t(a, b); begin; insert into t values(1, 'x');")
+        b.send("rollback; insert into t values(20, 'hop'), (3, 'bun');")
+        ask(b, res, "select (a * 2) || b from t order by a;",
+            "6bun\r\n40hop", 10, "sqlite_query")
+        ask(b, res, ".quit", PROMPT, 10, "sqlite_quits")
+        ask(b, res, "sqlite /mnt/t.db select count(*) from t;", "\n2\r\n", 10,
+            "sqlite_kept")
+        ask(b, res, "zork", "small mailbox here", 15, "zork_starts")
+        ask(b, res, "open mailbox", "reveals a leaflet", 10, "zork_plays")
+        ask(b, res, "quit", "wish to leave", 10, "zork_asks")
+        ask(b, res, "y", PROMPT, 10, "zork_quits")
+        b.send("sl")
+        res.check("sl_runs", b.wait_text("(@@@)", 15))
+        res.check("sl_ends", b.wait_text(PROMPT, 40))
+        ask(b, res, "fsck", "no problems found", 30, "fsck")
+
+
+def windows(ctx, res, tag, names):
+    repo = built_packages(ctx)
+    wire, guest = repo.boot(ctx, tag, ctx.disk(tag + ".img"))
+    with wire, guest as b:
+        if not install_all(b, res, repo, names):
+            return
+        ask(b, res, names[0], "no desktop, start one with wm", 10, "needs_wm")
+        b.send("wm")
+        if not res.check("desktop", b.wait_text(PROMPT, 20)):
+            return
+        time.sleep(1)
+        with open(b.shot("app"), "rb") as f:
+            before = f.read()
+        for name in names:
+            b.serdrain()
+            b.send(name)
+            if not res.check(name + "_shown", until(
+                    lambda: changed(before, b.shot("app")) > 200000, 20)):
+                return
+            for key in ("right", "ret", "down", "ret"):
+                b.cmd("sendkey " + key, 0.1)
+            b.cmd("sendkey " + ("esc" if name == "gameboy" else "q"))
+            res.check(name + "_quits", b.wait_text(PROMPT, 10))
+
+
+def case_games(ctx, res):
+    windows(ctx, res, "games", ["gameboy"] + PUZZLES[:6])
+
+
+def case_puzzles(ctx, res):
+    windows(ctx, res, "puzzles", PUZZLES[6:14])
+
+
+def case_puzzles_more(ctx, res):
+    windows(ctx, res, "puzzles-more", PUZZLES[14:])
+
+
+JS_PROBE = [
+    'print([3,1,2].sort().join("-"), JSON.stringify({x:[1,null]}), args[0])',
+    'print(/(\\d+)-(\\d+)/.exec("tel 12-34")[2], Math.cbrt(-27))',
+    'writeFile("/tmp/o", "hi\\n"); print(readFile("/tmp/o").length)',
+    'print(new Date(0).toISOString()); null.x',
+]
+
+
+def case_tools(ctx, res):
+    repo = built_packages(ctx)
+    wire, guest = repo.boot(ctx, "tools", ctx.disk("tools.img"))
+    with wire, guest as b:
+        if not install_all(b, res, repo, ["js", "bzip2", "zork2", "zork3"]):
+            return
+        if write_lines(b, res, "/tmp/t.js", JS_PROBE, "js_written"):
+            ask(b, res, "js /tmp/t.js yo", '1-2-3 {"x":[1,null]} yo\r\n'
+                "34 -3\r\n3\r\n1970-01-01T00:00:00.000Z\r\nTypeError", 10,
+                "js_runs")
+        ask(b, res, "js", "js> ", 10, "js_starts")
+        ask(b, res, "[1,2].map(function(x){return x*20})", "20,40", 10,
+            "js_answers")
+        ask(b, res, "quit", PROMPT, 10, "js_quits")
+        b.send("cp /mnt/apps/js/js /tmp/a; cp /tmp/a /tmp/b; bzip2 /tmp/a")
+        ask(b, res, "bzip2 -d /tmp/a.bz2; cmp /tmp/a /tmp/b; echo same",
+            "echo same\r\nsame", 30, "bzip2_round_trip")
+        if compile_lines(b, res, "/tmp/dn.c", [
+                "#include <stdio.h>", "#include <netdb.h>",
+                'int main(void){struct hostent *h=gethostbyname("%s");'
+                % repo.HOST,
+                'printf("at %x\\n",h?*(unsigned *)h->h_addr_list[0]:0);',
+                "return 0;}"], "/tmp/dn", "dns_compile"):
+            ask(b, res, "/tmp/dn", "at a00021e", 10, "dns_order")
+        for name, words in (("zork2", "ancient barrow"),
+                            ("zork3", "endless stair")):
+            ask(b, res, name, words, 15, name + "_starts")
+            ask(b, res, "quit", "wish to leave", 10, name + "_asks")
+            ask(b, res, "y", PROMPT, 10, name + "_quits")
+        ask(b, res, "fsck", "no problems found", 30, "fsck")
+
+
+RED_CODE = bytes.fromhex(
+    "78a2ff9a2c022010fb2c022010fba93f8d0620a9008d0620a9168d0720a9008d0620"
+    "8d06208d05208d0520a90a8d0120a9018d1540a9bf8d0040a9088d0140a9fd8d0240"
+    "a9008d03404c4980")
+
+
+def recording(ctx, name):
+    path = ctx.host_path(name)
+    ctx.audio = "wav,path=" + path
+    return path
+
+
+def heard(path):
+    with open(path, "rb") as f:
+        pcm = array.array("h", f.read()[44:])
+    left = pcm[0::2]
+    loud = [i for i, v in enumerate(left) if abs(v) > 200]
+    if not loud:
+        return 0, 0
+    left = left[loud[0]:loud[-1]]
+    rises = [i for i, (a, b) in enumerate(zip(left, left[1:])) if a < 0 <= b]
+    waves = sorted(b - a for a, b in zip(rises, rises[1:]))
+    return len(left) / 44100, 44100 / waves[len(waves) // 2] if waves else 0
+
+
+def case_nes(ctx, res):
+    repo = built_packages(ctx)
+    repo.files["red.nes"] = (b"NES\x1a\x01\x01" + bytes(10)
+                             + RED_CODE.ljust(0x3FFC, b"\0")
+                             + b"\x00\x80\x00\x80" + bytes(8192))
+    sound = recording(ctx, "nes.wav")
+    wire, guest = repo.boot(ctx, "nes", ctx.disk("nes.img"))
+    with wire, guest as b:
+        if not install_all(b, res, repo, ["nes"]):
+            return
+        ask(b, res, "httpget -o /tmp/red.nes https://" + repo.HOST + repo.ROOT
+            + "red.nes", PROMPT, 20, "game_fetched")
+        ask(b, res, "nes /tmp/none", "cannot read /tmp/none", 10, "missing")
+        ask(b, res, "nes /mnt/apps/nes/LICENSE", "not a NES game", 10, "bad")
+        b.send("wm")
+        if not res.check("desktop", b.wait_text(PROMPT, 20)):
+            return
+        time.sleep(1)
+        b.serdrain()
+        b.send("nes /tmp/red.nes")
+        res.check("red_screen", until(
+            lambda: open(b.shot("red"), "rb").read().count(b"\xf8\x38\x00")
+            > 50000, 20))
+        time.sleep(3)
+        b.cmd("sendkey esc")
+        res.check("quits", b.wait_text(PROMPT, 10))
+    seconds, pitch = heard(sound)
+    res.check("plays_an_a", seconds > 0.5 and abs(pitch - 440) < 6)
+
+
+def case_quake(ctx, res):
+    repo = built_packages(ctx)
+    sound = recording(ctx, "quake.wav")
+    disk = ctx.disk("quake.img")
+    wire, guest = repo.boot(ctx, "quake", disk)
+    with wire, guest as b:
+        if not booted(b, res) or not add_ca(b, res, repo.pki.ca):
+            return
+        ask(b, res, "bnuy update", "packages listed", 20, "update")
+        if not ask(b, res, "bnuy install quake", "\ninstalled quake", 150,
+                   "install"):
+            return
+        ask(b, res, "quake", "no desktop, start one with wm", 10, "needs_wm")
+        b.send("wm")
+        if not res.check("desktop", b.wait_text(PROMPT, 20)):
+            return
+        time.sleep(1)
+        with open(b.shot("before"), "rb") as f:
+            before = f.read()
+        b.serdrain()
+        b.send("quake +map lq_e0m6")
+        if not res.check("shown", until(
+                lambda: changed(before, b.shot("quake")) > 500000, 30)):
+            return
+        time.sleep(3)
+        with open(b.shot("still"), "rb") as f:
+            before = f.read()
+        for _ in range(8):
+            b.cmd("mouse_move 40 0", 0.1)
+        res.check("mouse_turns", until(
+            lambda: changed(before, b.shot("turned")) > 500000, 5))
+        b.cmd("sendkey f6")
+        time.sleep(2)
+        for key in ("esc", "up", "ret", "y"):
+            b.cmd("sendkey " + key)
+            time.sleep(0.7)
+        res.check("quits", b.wait_text(PROMPT, 15))
+        ask(b, res, "ls /mnt/apps/quake", "lq_quick.sav", 10, "saved")
+        ask(b, res, "head /mnt/apps/quake/config.cfg", "bind", 10, "config")
+        ask(b, res, "sync", PROMPT, 10, "synced")
+    res.check("sound", heard(sound)[0] > 3)
+    quake_together(ctx, res, disk)
+
+
+def quake_together(ctx, res, disk):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    nic = ("-device", "e1000,netdev=n", "-netdev", "user,id=n")
+    host = ctx.boot("host", disk=ctx.copy_disk(disk, "host.img"), extra=nic[:3]
+                    + (nic[3] + ",hostfwd=udp:127.0.0.1:%d-:%d"
+                       % (port, port),))
+    with host as a, ctx.boot("guest", disk=disk, extra=nic) as b:
+        for g, name in ((a, "host"), (b, "guest")):
+            if not booted(g, res, name + "_boot"):
+                return
+            g.send("wm")
+            if not res.check(name + "_desktop", g.wait_text(PROMPT, 20)):
+                return
+        time.sleep(1)
+        a.send("quake -port %d -listen 4 +map lq_e0m6" % port)
+        time.sleep(6)
+        b.send("quake +connect 10.0.2.2:%d" % port)
+        time.sleep(6)
+        with open(b.shot("joined"), "rb") as f:
+            before = f.read()
+        b.cmd("sendkey w 1000")
+        res.check("joined_and_walked", until(
+            lambda: changed(before, b.shot("walked")) > 500000, 10))
 
 
 class Browser:
@@ -3315,6 +3567,39 @@ def case_usercopy(ctx, res):
         ask(b, res, "echo stillalive", "stillalive", 15, "usercopy_survived")
 
 
+CLIB_PROBE = [
+    "#include <stdio.h>",
+    "#include <string.h>",
+    "#include <math.h>",
+    "#include <time.h>",
+    "int main(void){",
+    "int a=0,n=0; float f=0; char c=0,w[8]; time_t t=951782400;",
+    'sscanf("12,x7.5k=v","%d,%c%f%[a-z]%n",&a,&c,&f,w,&n);',
+    'printf("scan %d %c %.1f %s %d\\n",a,c,f,w,n);',
+    'printf("math %g %g %.4f %.4f %g\\n",floor(-3.5),pow(2,53),sin(2),log(10),fmod(7.5,2));',
+    'printf("form %.2f %8.3e %g %g\\n",3.14159,1234.5,1e-5,0.1);',
+    'struct tm *m=gmtime(&t); printf("date %d-%d-%d %d\\n",m->tm_year,m->tm_mon,m->tm_mday,mktime(m)==t);',
+    'FILE *p=fopen("/tmp/k","w"); fputs("hello",p); fclose(p);',
+    'p=fopen("/tmp/k","r+"); int h=fgetc(p); ungetc(h,p); h=fgetc(p);',
+    "fseek(p,1,SEEK_SET); fputc(97,p); fclose(p);",
+    'p=fopen("/tmp/k","r"); fgets(w,8,p); printf("file %c %s %d\\n",h,w,fclose(p));',
+    'p=fopen("/none/k","w"); fputs("x",p); printf("lost %d\\n",fclose(p)==EOF);',
+    "return 0;}",
+]
+
+
+def case_clib(ctx, res):
+    with ctx.boot("clib") as b:
+        if not booted(b, res) or not compile_lines(
+                b, res, "/tmp/cl.c", CLIB_PROBE, "/tmp/cl", "compile"):
+            return
+        ask(b, res, "/tmp/cl", "scan 12 x 7.5 k 8\r\n"
+            "math -4 9.0072e+15 0.9093 2.3026 1.5\r\n"
+            "form 3.14 1.234e+03 1e-05 0.1\r\n"
+            "date 100-1-29 1\r\n"
+            "file h hallo 0\r\nlost 1", 10, "output")
+
+
 CASES = [
     ("shell", case_shell, False),
     ("perf", case_perf, False),
@@ -3355,6 +3640,14 @@ CASES = [
     ("bnuy-bad", case_bnuy_bad, False),
     ("bnuy-full", case_bnuy_full, False),
     ("doom", case_doom_package, True),
+    ("apps", case_apps, True),
+    ("games", case_games, True),
+    ("puzzles", case_puzzles, True),
+    ("puzzles-more", case_puzzles_more, True),
+    ("tools", case_tools, False),
+    ("nes", case_nes, True),
+    ("quake", case_quake, True),
+    ("clib", case_clib, True),
     ("abaco", case_abaco, True),
     ("abaco-mouse", case_abaco_mouse, True),
     ("abaco-pics", case_abaco_pics, True),

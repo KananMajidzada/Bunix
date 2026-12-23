@@ -18,10 +18,13 @@
 #define S_IFLNK  0120000
 #define S_IFSOCK 0140000
 
+#define S_IRUSR 0400
+#define S_IWUSR 0200
+
 #define S_ISREG(m) (((m) & S_IFMT) == S_IFREG)
 #define S_ISDIR(m) (((m) & S_IFMT) == S_IFDIR)
 
-typedef struct {
+typedef struct stat {
     ino_t st_ino;
     mode_t st_mode;
     nlink_t st_nlink;

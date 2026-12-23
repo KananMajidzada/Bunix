@@ -1,0 +1,7 @@
+#define VERSION "2.55"
+#define GIT_HASH "acf205585a9472d27c07c0fe62da4b8bc89d1ec7"
+#define GIT_HASH_SHORT "acf2055"
+#define GIT_TAG "2.55"
+#define GIT_BRANCH "none"
+#define GIT_DATE "2025"
+#define BUILD_DATE_TIME "2025"

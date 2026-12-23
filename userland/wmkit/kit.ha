@@ -911,7 +911,19 @@ fn pointer_rect() rect = {
 	return rect { x = x, y = y, w = PW, h = PH };
 };
 
+let unseen: bool = false;
+
+export fn hide_pointer(yes: bool) void = {
+	if (unseen != yes) {
+		unseen = yes;
+		damage(pointer_rect());
+	};
+};
+
 fn draw_pointer() void = {
+	if (unseen) {
+		return;
+	};
 	const hot = if (shape == ARROW) 0z else 6z;
 	for (let j = 0z; j < PH; j += 1) {
 		for (let i = 0z; i < PW; i += 1) {

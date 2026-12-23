@@ -196,14 +196,25 @@ fn report_state() void = {
 	};
 };
 
+fn send_event(word: u64) void = {
+	let d: [16]u8 = [0...];
+	put64(d[..], 0, wmkit::focus_win(): u64);
+	put64(d[..], 8, word);
+	_ = rt::writefile("/dev/winmouse", d[..]);
+};
+
 fn send_pointer(btn: u8) void = {
 	let x = 0z;
 	let y = 0z;
 	wmkit::gfx_pointer(&x, &y);
-	let d: [16]u8 = [0...];
-	put64(d[..], 0, wmkit::focus_win(): u64);
-	put64(d[..], 8, x: u64 | y: u64 << 16 | btn: u64 << 32);
-	_ = rt::writefile("/dev/winmouse", d[..]);
+	send_event(x: u64 | y: u64 << 16 | btn: u64 << 32);
+};
+
+fn grabbed() bool = {
+	let ses: [1]u8 = [0];
+	return rt::readfile("/dev/wingrab", ses[..]) == 1
+		&& ses[0]: size == wmkit::focus_win()
+		&& wmkit::is_graphic(ses[0]);
 };
 
 fn arg_is(word: str) bool = {
@@ -272,13 +283,19 @@ export @symbol("main") fn main() void = {
 		if (exits()) {
 			work = true;
 		};
+		const held = grabbed();
+		wmkit::hide_pointer(held);
 		for (let pass = 0z; pass < 4; pass += 1) {
 			const n = rt::readfile("/dev/mouse", ev[..]);
 			if (n != 8) {
 				break;
 			};
 			const e = *(&ev: *mouseev);
-			if (wmkit::mouse(e.dx: int, e.dy: int, e.btn).app) {
+			if (held) {
+				send_event((e.dx: u64 & 0xFFFF)
+					| (e.dy: u64 & 0xFFFF) << 16
+					| e.btn: u64 << 32 | 1u64 << 40);
+			} else if (wmkit::mouse(e.dx: int, e.dy: int, e.btn).app) {
 				send_pointer(e.btn);
 			};
 			work = true;

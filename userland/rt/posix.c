@@ -38,6 +38,7 @@ int bunix_sock_writable(int fd);
 typedef struct {
     int used;
     int wronly;
+    int noread;
     int isdir;
     uint8_t *buf;
     size_t cap;      // bytes allocated
@@ -108,6 +109,7 @@ int open(const char *p, int flags, ...) {
 
     slots[i].used = 1;
     slots[i].wronly = (flags & (O_WRONLY | O_RDWR)) != 0;
+    slots[i].noread = (flags & O_WRONLY) != 0;
     slots[i].isdir = 0;
     slots[i].cursor = 0;
     slots[i].length = 0;
@@ -129,9 +131,7 @@ int open(const char *p, int flags, ...) {
             slots[i].used = 0;
             return -1;
         }
-        // A writer starts empty, except when it is appending to what is
-        // already there.
-        if ((flags & O_APPEND) && exists && !st.mode) {
+        if (!(flags & O_TRUNC) && exists && !st.mode) {
             size_t cap;
             uint8_t *buf = slurp(p, st.size, &slots[i].length, &cap);
             if (!buf) { slots[i].used = 0; return -1; }
@@ -188,9 +188,10 @@ ssize_t read(int fd, void *buf, size_t count) {
         }
         return (ssize_t)n;
     }
-    if (!valid(fd) || slots[fd].wronly || slots[fd].isdir) return -1;
+    if (!valid(fd) || slots[fd].noread || slots[fd].isdir) return -1;
 
-    size_t n = slots[fd].length - slots[fd].cursor;
+    size_t n = slots[fd].cursor < slots[fd].length
+        ? slots[fd].length - slots[fd].cursor : 0;
     if (n > count) n = count;
     if (n) memcpy(buf, slots[fd].buf + slots[fd].cursor, n);
     slots[fd].cursor += n;
@@ -225,13 +226,15 @@ ssize_t write(int fd, const void *buf, size_t count) {
 int close(int fd) {
     if (bunix_is_sockfd(fd)) return bunix_sock_closefd(fd);
     if (!valid(fd)) return -1;
-    if (slots[fd].wronly) {
-        bunix_writefile(slots[fd].path, slots[fd].buf, slots[fd].length);
+    int r = 0;
+    if (slots[fd].wronly && bunix_writefile(slots[fd].path, slots[fd].buf,
+            slots[fd].length) != (ssize_t)slots[fd].length) {
+        r = -1;
     }
     free(slots[fd].buf);
     slots[fd].buf = NULL;
     slots[fd].used = 0;
-    return 0;
+    return r;
 }
 
 long lseek(int fd, long off, int whence) {
@@ -456,56 +459,80 @@ void seekdir(DIR *d, long pos) {
     if (d && pos >= 0 && (size_t)pos <= d->length) d->off = (size_t)pos;
 }
 
-static uint64_t uptime_ticks(void) {
-    char buf[32];
-    size_t n = small_read("/proc/uptime", buf, sizeof(buf) - 1);
-    uint64_t v = 0;
-    size_t i = 0;
-    while (i < n) {
-        char c = buf[i];
-        if (c < '0' || c > '9') break;
-        v = v * 10 + (uint64_t)(c - '0');
-        i++;
-    }
-    return v;
+static long civil_days(long y, long m, long d) {
+    y -= m <= 2;
+    long era = (y >= 0 ? y : y - 399) / 400;
+    long yoe = y - era * 400;
+    long doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
 }
 
 time_t time(time_t *t) {
-    time_t v = (time_t)uptime_ticks();
+    char buf[32];
+    int d[6] = { 1970, 1, 1, 0, 0, 0 };
+    size_t n = small_read("/proc/date", buf, sizeof(buf) - 1);
+    buf[n] = 0;
+    sscanf(buf, "%d-%d-%d %d:%d:%d", &d[0], &d[1], &d[2], &d[3], &d[4], &d[5]);
+    time_t v = (time_t)(civil_days(d[0], d[1], d[2]) * 86400
+        + d[3] * 3600L + d[4] * 60L + d[5]);
     if (t) *t = v;
     return v;
 }
 
 int gettimeofday(struct timeval *tv, void *tz) {
-    uint64_t v = uptime_ticks();
     if (tv) {
-        tv->tv_sec = (time_t)v;
+        tv->tv_sec = time(NULL);
         tv->tv_usec = 0;
     }
     return 0;
 }
 
 clock_t clock(void) {
-    return (clock_t)uptime_ticks();
+    return (clock_t)(syscall0(SYS_MILLIS) / 10);
 }
 
 struct tm *gmtime(const time_t *t) {
     static struct tm tm;
-    time_t v = t ? *t : 0;
-    long days = (long)v / 86400;
-    long secs = (long)v % 86400;
+    long v = t ? (long)*t : 0;
+    long days = v / 86400 - (v % 86400 < 0);
+    long secs = v - days * 86400;
+    long z = days + 719468;
+    long era = (z >= 0 ? z : z - 146096) / 146097;
+    long doe = z - era * 146097;
+    long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    long doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    long mp = (5 * doy + 2) / 153;
+    long mon = mp < 10 ? mp + 3 : mp - 9;
+    long year = yoe + era * 400 + (mon <= 2);
 
-    // Days since 1970-01-01 to a weekday and a day of the year.
-    tm.tm_wday = (int)((days + 4) % 7);
-    tm.tm_yday = (int)(days % 365);
+    tm.tm_wday = (int)(((days + 4) % 7 + 7) % 7);
+    tm.tm_yday = (int)(days - civil_days(year, 1, 1));
     tm.tm_hour = (int)(secs / 3600);
     tm.tm_min = (int)((secs / 60) % 60);
     tm.tm_sec = (int)(secs % 60);
-    tm.tm_mday = 1;
-    tm.tm_mon = 0;
-    tm.tm_year = 70;
+    tm.tm_mday = (int)(doy - (153 * mp + 2) / 5 + 1);
+    tm.tm_mon = (int)(mon - 1);
+    tm.tm_year = (int)(year - 1900);
     tm.tm_isdst = 0;
     return &tm;
+}
+
+time_t mktime(struct tm *tm) {
+    long mon = tm->tm_mon;
+    long year = 1900L + tm->tm_year + mon / 12;
+    mon %= 12;
+    if (mon < 0) {
+        mon += 12;
+        year--;
+    }
+    time_t t = (time_t)((civil_days(year, mon + 1, 1) + tm->tm_mday - 1) * 86400
+        + tm->tm_hour * 3600L + tm->tm_min * 60L + tm->tm_sec);
+    *tm = *gmtime(&t);
+    return t;
+}
+
+double difftime(time_t a, time_t b) {
+    return (double)(a - b);
 }
 
 struct tm *localtime(const time_t *t) {
@@ -513,42 +540,54 @@ struct tm *localtime(const time_t *t) {
 }
 
 size_t strftime(char *buf, size_t n, const char *fmt, const struct tm *tm) {
+    static const char *const days[] = {
+        "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+        "Saturday",
+    };
+    static const char *const months[] = {
+        "January", "February", "March", "April", "May", "June", "July",
+        "August", "September", "October", "November", "December",
+    };
     size_t w = 0;
-    const char *p = fmt;
 
-    while (*p && w < n) {
-        if (*p != '%') {
-            buf[w++] = *p++;
-            continue;
+    for (const char *p = fmt; *p; p++) {
+        char tmp[64] = { *p, 0 };
+        const char *sub = NULL;
+        if (*p == '%' && p[1]) {
+            switch (*++p) {
+            case 'Y': snprintf(tmp, sizeof tmp, "%d", 1900 + tm->tm_year); break;
+            case 'y': snprintf(tmp, sizeof tmp, "%02d", (tm->tm_year % 100 + 100) % 100); break;
+            case 'm': snprintf(tmp, sizeof tmp, "%02d", tm->tm_mon + 1); break;
+            case 'd': snprintf(tmp, sizeof tmp, "%02d", tm->tm_mday); break;
+            case 'e': snprintf(tmp, sizeof tmp, "%2d", tm->tm_mday); break;
+            case 'H': snprintf(tmp, sizeof tmp, "%02d", tm->tm_hour); break;
+            case 'I': snprintf(tmp, sizeof tmp, "%02d",
+                          (tm->tm_hour + 11) % 12 + 1); break;
+            case 'M': snprintf(tmp, sizeof tmp, "%02d", tm->tm_min); break;
+            case 'S': snprintf(tmp, sizeof tmp, "%02d", tm->tm_sec); break;
+            case 'j': snprintf(tmp, sizeof tmp, "%03d", tm->tm_yday + 1); break;
+            case 'w': snprintf(tmp, sizeof tmp, "%d", tm->tm_wday); break;
+            case 'p': strcpy(tmp, tm->tm_hour < 12 ? "AM" : "PM"); break;
+            case 'A': strcpy(tmp, days[tm->tm_wday]); break;
+            case 'a': snprintf(tmp, sizeof tmp, "%.3s", days[tm->tm_wday]); break;
+            case 'B': strcpy(tmp, months[tm->tm_mon]); break;
+            case 'b': snprintf(tmp, sizeof tmp, "%.3s", months[tm->tm_mon]); break;
+            case 'c': sub = "%a %b %e %H:%M:%S %Y"; break;
+            case 'D':
+            case 'x': sub = "%m/%d/%y"; break;
+            case 'F': sub = "%Y-%m-%d"; break;
+            case 'R': sub = "%H:%M"; break;
+            case 'T':
+            case 'X': sub = "%H:%M:%S"; break;
+            case '%': break;
+            default: tmp[0] = '%'; tmp[1] = *p; tmp[2] = 0; break;
+            }
         }
-        p++;
-        if (*p == '\0') break;
-
-        char tmp[32];
-        size_t len = 0;
-        switch (*p) {
-        case 'Y': len = 0; tmp[len++] = (char)('0' + (tm->tm_year / 100) % 10);
-                  tmp[len++] = (char)('0' + (tm->tm_year / 10) % 10);
-                  tmp[len++] = (char)('0' + tm->tm_year % 10); break;
-        case 'm': if (tm->tm_mon < 9) tmp[len++] = '0';
-                  tmp[len++] = (char)('0' + (tm->tm_mon + 1) % 10); break;
-        case 'd': if (tm->tm_mday < 10) tmp[len++] = '0';
-                  tmp[len++] = (char)('0' + tm->tm_mday % 10); break;
-        case 'H': if (tm->tm_hour < 10) tmp[len++] = '0';
-                  tmp[len++] = (char)('0' + tm->tm_hour / 10 % 10);
-                  tmp[len++] = (char)('0' + tm->tm_hour % 10); break;
-        case 'M': if (tm->tm_min < 10) tmp[len++] = '0';
-                  tmp[len++] = (char)('0' + tm->tm_min / 10 % 10);
-                  tmp[len++] = (char)('0' + tm->tm_min % 10); break;
-        case 'S': if (tm->tm_sec < 10) tmp[len++] = '0';
-                  tmp[len++] = (char)('0' + tm->tm_sec / 10 % 10);
-                  tmp[len++] = (char)('0' + tm->tm_sec % 10); break;
-        case '%': tmp[len++] = '%'; break;
-        default: tmp[len++] = *p; break;
-        }
-
-        for (size_t i = 0; i < len && w < n; i++) buf[w++] = tmp[i];
-        p++;
+        if (sub) strftime(tmp, sizeof tmp, sub, tm);
+        size_t len = strlen(tmp);
+        if (w + len >= n) return 0;
+        memcpy(buf + w, tmp, len);
+        w += len;
     }
     if (w < n) buf[w] = 0;
     return w;

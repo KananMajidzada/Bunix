@@ -376,10 +376,9 @@ ush> bnuy install doom
 ush> doom
 ```
 
-DOOM is a package, not part of the kernel image. The package holds the engine
-and its licences but no game data. Copy a WAD you have the right to use to
-`/mnt/apps/doom/` as `doom1.wad`, `doom.wad`, `doom2.wad`, `freedoom1.wad` or
-`freedoom2.wad`, or name one with `doom -iwad <file>`.
+DOOM is a package, not part of the kernel image. The package holds the engine,
+its licences and the unmodified DOOM 1.9 shareware WAD, which id Software let
+people pass on freely. To play another WAD, name it with `doom -iwad <file>`.
 
 Controls are keyboard only:
 
@@ -540,11 +539,66 @@ Installing needs a disk with a Bunix filesystem. Files land in
 program is a valid x86-64 ELF file. An installed program runs by its name;
 built-in commands and `/bin` come first. Dependencies are shown, not installed.
 
+| Package | What it is |
+|---|---|
+| `doom` | DOOM with the shareware episode |
+| `quake` | Quake with the free [LibreQuake](https://github.com/lavenderdotpet/LibreQuake) levels, 45 MB |
+| `lua` | [Lua](https://www.lua.org/) 5.4.8: `lua file.lua`, or `lua` for a prompt |
+| `js` | JavaScript by [Duktape](https://duktape.org/): `js file.js`, or `js` for a prompt |
+| `bzip2` | `bzip2 file` packs it, `bzip2 -d file.bz2` unpacks it |
+| `sqlite` | [SQLite](https://www.sqlite.org/) 3.55: `sqlite file.db`, with SQL after it or at its prompt |
+| `zork` | Zork I, the text adventure; `zork <file>` plays another Z-machine story |
+| `zork2`, `zork3` | the rest of the Zork trilogy |
+| `gameboy` | Game Boy emulator with *Tobu Tobu Girl*; `gameboy <file.gb>` plays another game |
+| `nes` | NES emulator with [*falling*](https://github.com/xram64/falling-nes); `nes <file.nes>` plays another game |
+| `figlet` | big letters: `figlet hello`, `figlet -f slant hello` |
+| `sl` | a steam locomotive for when you mistype `ls` |
+| `mines` | find the mines; right-click marks one |
+| `sudoku` | click a square, type a number |
+| `fifteen` | slide the tiles into order |
+| `net` | click to turn the pieces until everything is connected |
+| `samegame` | clear groups of the same colour |
+| `flood` | flood the grid with one colour |
+| `lightup` | place bulbs to light every square |
+| `untangle` | drag the points until no lines cross |
+| `bridges` | join the islands with bridges |
+| `loopy` | draw one loop around the numbers |
+| `pattern` | paint the hidden picture |
+| `towers` | place towers so the views match |
+| `tents` | put a tent next to every tree |
+| `dominosa` | find the dominoes in the grid |
+| `flip` | turn all the lights on |
+| `slant` | draw slanting lines without a loop |
+| `keen` | a number square with sums |
+| `galaxies` | split the grid into symmetric shapes |
+| `map` | colour the map with four colours |
+| `pegs` | jump pegs until one is left |
+| `guess` | find the hidden colour code |
+| `inertia` | slide to the gems, miss the mines |
+| `cube` | roll the cube over the blue squares |
+
+In Quake the arrows or `w` `a` `s` `d` move, Ctrl or the left mouse button
+shoots, Space jumps, F6 saves, F9 loads and Esc opens the menu. Under `wm` the
+mouse looks around; Esc gives the pointer back. `quake +map lq_e0m3` starts at a
+level. `quake -listen 4 +map lq_e0m6` hosts a game on UDP port 26000 and
+`quake +connect <address>` or `<address>:<port>` joins one. The engine is from 1996 and was not built
+for hostile servers, so join only ones you trust.
+
+On the Game Boy and the NES the arrows move, `x` is A, `z` is B, Enter is Start, Backspace
+is Select and Esc quits. `gameboy` plays original Game Boy games and
+keeps saves next to the game as `.sav`. Zork runs on
+[Frotz](https://davidgriffith.gitlab.io/frotz/); the emulators are
+[Peanut-GB](https://github.com/deltabeard/Peanut-GB) and
+[agnes](https://github.com/kgabis/agnes).
+
+The puzzles are from [Simon Tatham's collection](https://www.chiark.greenend.org.uk/~sgtatham/puzzles/)
+and need the desktop. `n` starts a new game, `u` undoes, `r` redoes and `q`
+quits; the arrows and Enter work instead of the mouse. A game size can follow
+the name, as in `mines 16x16n40`.
+
 The default repository is
 `https://raw.githubusercontent.com/odxnoj-sh/bunix-pkgs/main/`. `bnuy repo set
-<url>` changes it. `make packages` builds one in `build/repo`, ready to be
-published at that address; until something is there, `bnuy update` reports an
-error.
+<url>` changes it. `make packages` builds it in `build/repo`.
 
 Tests
 
@@ -565,8 +619,7 @@ boot, shell builtins and program starts.
 Each case creates its own disks and sockets under `tests/work`. It does not
 touch disks outside that directory and never uses the internet. The GPT case
 needs `parted` and the HTTPS cases need `openssl`; they are skipped if those are
-not installed. The DOOM case plays the game if `DOOM_WAD` names a WAD file or
-`build/doom1.wad` exists. `make test-list` names every case.
+not installed. `make test-list` names every case.
 
 If something breaks
 

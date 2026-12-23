@@ -33,6 +33,8 @@
 #define INFINITY (__builtin_inff())
 #define NAN      (__builtin_nanf(""))
 
+#define signbit(x) __builtin_signbit(x)
+
 double fabs(double x);
 double floor(double x);
 double ceil(double x);
@@ -44,11 +46,14 @@ double pow(double x, double y);
 double exp(double x);
 double log(double x);
 double log2(double x);
+double cbrt(double x);
 double log10(double x);
 double sin(double x);
 double cos(double x);
 double tan(double x);
 double atan(double x);
+double asin(double x);
+double acos(double x);
 double atan2(double y, double x);
 double ldexp(double x, int e);
 double frexp(double x, int *e);

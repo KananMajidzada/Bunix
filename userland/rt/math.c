@@ -18,37 +18,23 @@ double fabs(double x) {
     return v.d;
 }
 
-double floor(double x) {
-    dbl v; v.d = x;
-    int e = (int)((v.u >> 52) & 0x7FF);
-    if (e >= 0x7FF) return x;              // inf or nan
-    if (e == 0) return v.d;                // already below one
-    int exp = e - 1023;
-    if (exp >= 0) return x;                // no fraction to drop
-    int shift = 52 - exp;
-    unsigned long mask = (1UL << shift) - 1;
-    dbl w; w.d = x;
-    if ((w.u & mask) == 0) return x;
-    // Round toward minus infinity.
-    dbl r; r.u = (w.u & ~mask);
-    if (x < 0.0) r.d -= 1.0;
+double trunc(double x) {
+    if (!(fabs(x) < 4503599627370496.0)) return x;
+    dbl v, r;
+    v.d = x;
+    r.d = (double)(long)x;
+    r.u |= v.u & 1UL << 63;
     return r.d;
+}
+
+double floor(double x) {
+    double t = trunc(x);
+    return t > x ? t - 1.0 : t;
 }
 
 double ceil(double x) {
-    double f = floor(x);
-    return (f == x) ? x : f + 1.0;
-}
-
-double trunc(double x) {
-    dbl v; v.d = x;
-    int e = (int)((v.u >> 52) & 0x7FF);
-    if (e == 0x7FF || e == 0) return x;
-    int exp = e - 1023;
-    if (exp >= 0) return x;
-    int shift = 52 - exp;
-    dbl r; r.u = v.u & ~((1UL << shift) - 1);
-    return r.d;
+    double t = trunc(x);
+    return t < x ? t + 1.0 : t;
 }
 
 double round(double x) {
@@ -60,219 +46,144 @@ double round(double x) {
 }
 
 double fmod(double x, double y) {
-    if (y == 0.0 || x != x || y != y) return 0.0 / 0.0;
-    double q = x / y;
-    double t = trunc(q);
-    double r = x - t * y;
-    if (r < 0.0 && y > 0.0) r += y;
-    if (r >= y && y < 0.0) r -= y;
-    if (r < 0.0 && y < 0.0) r += y;
-    return r;
+    long double r = x;
+    unsigned short st;
+    do {
+        __asm__ volatile("fprem; fnstsw %1" : "+t"(r), "=a"(st) : "u"((long double)y));
+    } while (st & 0x400);
+    return (double)r;
 }
 
 double sqrt(double x) {
-    if (x != x || x < 0.0) return 0.0 / 0.0;
-    if (x == 0.0) return x;
-    if (x > 1.7976931348623157e308) return 1.0 / 0.0;
-
-    // Newton from a halving start, which converges in a dozen steps for the
-    // whole range of doubles.
-    dbl v; v.d = x;
-    int e = (int)((v.u >> 52) & 0x7FF) - 1023;
-    if (e & 1) e++;                 // make the exponent even
-    dbl guess; guess.u = ((unsigned long)(e / 2 + 1023) << 52);
-    double g = guess.d;
-    for (int i = 0; i < 40; i++) {
-        double n = 0.5 * (g + x / g);
-        if (n == g) break;
-        g = n;
-    }
-    return g;
+    __asm__("sqrtsd %0, %0" : "+x"(x));
+    return x;
 }
 
 float sqrtf(float x) { return (float)sqrt((double)x); }
 float fabsf(float x) { return (float)fabs((double)x); }
 
+static long double scale(long double x, long double n) {
+    __asm__("fscale" : "+t"(x) : "u"(n));
+    return x;
+}
+
 double ldexp(double x, int n) {
-    dbl v; v.d = x;
-    int e = (int)((v.u >> 52) & 0x7FF);
-    if (e == 0x7FF) return x;       // inf or nan
-    if (e == 0 && (v.u & 0xFFFFFFFFFFFFFUL) == 0) return x;   // zero
-
-    if (e == 0) {
-        // Subnormal: scale up by a fixed step until it is normal, then again.
-        v.d = x * 4503599627370496.0;   // 2^52
-        return ldexp(v.d, n - 52);
-    }
-
-    long ne = (long)e + n;
-    if (ne >= 0x7FF) {
-        v.u = (v.u & 0x800FFFFFFFFFFFFFUL) | (0x7FFUL << 52);
-        return v.d;
-    }
-    if (ne <= 0) {
-        v.u = (v.u & 0x800FFFFFFFFFFFFFUL) | 1UL << 52;
-        return ldexp(v.d, (int)ne - 1);
-    }
-    v.u = (v.u & 0x800FFFFFFFFFFFFFUL) | ((unsigned long)ne << 52);
-    return v.d;
+    return (double)scale(x, n);
 }
 
 double frexp(double x, int *e) {
     dbl v; v.d = x;
     int ex = (int)((v.u >> 52) & 0x7FF);
-    if (ex == 0x7FF) { *e = 0; return x; }
-    if (ex == 0 && (v.u & 0xFFFFFFFFFFFFFUL) == 0) { *e = 0; return x; }
-    int n;
+    *e = 0;
+    if (ex == 0x7FF || x == 0.0) return x;
     if (ex == 0) {
-        v.d = x * 4503599627370496.0;
-        n = (int)((v.u >> 52) & 0x7FF) - 1023 - 52;
-    } else {
-        n = ex - 1023;
-        v.u = v.u & 0x800FFFFFFFFFFFFFUL;      // drop the exponent
+        v.d = x * 18014398509481984.0;
+        ex = (int)((v.u >> 52) & 0x7FF) - 54;
     }
-    *e = n;
+    *e = ex - 1022;
+    v.u = (v.u & 0x800FFFFFFFFFFFFFUL) | 1022UL << 52;
     return v.d;
 }
 
 double modf(double x, double *ip) {
-    double i = trunc(x);
-    *ip = i;
-    return x - i;
+    *ip = trunc(x);
+    return fabs(x) == HUGE_VAL ? 0.0 : x - *ip;
 }
 
-// --- transcendental functions ---
+static long double exp2l(long double x) {
+    long double n = x, r;
+    if (x > 20000) n = x = 20000;
+    if (x < -20000) n = x = -20000;
+    __asm__("frndint" : "+t"(n));
+    r = x - n;
+    __asm__("f2xm1" : "+t"(r));
+    return scale(r + 1, n);
+}
+
+static long double log2l(long double x) {
+    long double r;
+    __asm__("fyl2x" : "=t"(r) : "0"(x), "u"(1.0L) : "st(1)");
+    return r;
+}
 
 double exp(double x) {
     if (x != x) return x;
-    if (x > 709.7) return 1.0 / 0.0;
-    if (x < -745.0) return 0.0;
-
-    // Reduce to exp(r) * 2^k with |r| small, so the series is short.
-    double k = round(x / 0.69314718055994530942);
-    double r = x - k * 0.69314718055994530942;
-    if (r > 0.5) { r -= 0.69314718055994530942; k += 1.0; }
-    if (r < -0.5) { r += 0.69314718055994530942; k -= 1.0; }
-
-    double term = 1.0, sum = 1.0;
-    for (int i = 1; i <= 16; i++) {
-        term *= r / (double)i;
-        sum += term;
-    }
-    return ldexp(sum, (int)k);
+    return (double)exp2l(x * 1.44269504088896340735992468100189214L);
 }
 
 double log(double x) {
-    if (x != x || x < 0.0) return 0.0 / 0.0;
-    if (x == 0.0) return -1.0 / 0.0;
-
-    int e;
-    double m = frexp(x, &e);            // m in [0.5, 1)
-    if (m < 0.70710678118654752440) { m *= 2.0; e -= 1; }
-    // m is now close to one; the log series converges fast.
-    double z = (m - 1.0) / (m + 1.0);
-    double z2 = z * z;
-    double sum = 0.0, p = z;
-    for (int i = 1; i <= 31; i += 2) {
-        sum += p / (double)i;
-        p *= z2;
-    }
-    return 2.0 * sum + (double)e * 0.69314718055994530942;
+    return (double)(log2l(x) * 0.693147180559945309417232121458176568L);
 }
 
-double log2(double x) { return log(x) / 0.69314718055994530942; }
-double log10(double x) { return log(x) / 2.30258509299404568402; }
+double cbrt(double x) {
+    if (x == 0 || x != x || x - x != 0) return x;
+    double r = pow(fabs(x), 1.0 / 3.0);
+    r -= (r * r * r - fabs(x)) / (3 * r * r);
+    return x < 0 ? -r : r;
+}
+
+double log2(double x) { return (double)log2l(x); }
+
+double log10(double x) {
+    return (double)(log2l(x) * 0.301029995663981195213738894724493027L);
+}
 
 double pow(double x, double y) {
-    if (y == 0.0) return 1.0;
-    if (y == 1.0) return x;
-    if (y == 2.0) return x * x;
-    if (y == 0.5) return sqrt(x);
-    if (x < 0.0) {
-        long n = (long)y;
-        if ((double)n == y) {
-            double r = exp((double)n * log(-x));
-            return (n & 1) ? -r : r;
+    if (y == 0.0 || x == 1.0) return 1.0;
+    if (x != x || y != y) return x + y;
+    int whole = trunc(y) == y;
+    int odd = whole && fabs(y) < 9007199254740992.0 && ((long)y & 1);
+    if (whole && fabs(y) <= 64.0) {
+        long double r = 1, b = x;
+        for (unsigned n = (unsigned)fabs(y); n; n >>= 1) {
+            if (n & 1) r *= b;
+            b *= b;
         }
-        return 0.0 / 0.0;
+        return (double)(y < 0.0 ? 1 / r : r);
     }
-    return exp(y * log(x));
+    double m = fabs(x);
+    if (x < 0.0 && !whole && m != HUGE_VAL) return NAN;
+    double r;
+    if (m == 0.0 || m == HUGE_VAL) {
+        r = (m == 0.0) == (y < 0.0) ? HUGE_VAL : 0.0;
+    } else if (fabs(y) == HUGE_VAL) {
+        r = m == 1.0 ? 1.0 : (m > 1.0) == (y > 0.0) ? HUGE_VAL : 0.0;
+    } else {
+        r = (double)exp2l(y * log2l(m));
+    }
+    dbl s; s.d = x;
+    return odd && s.u >> 63 ? -r : r;
 }
 
 float powf(float x, float y) { return (float)pow((double)x, (double)y); }
 
 double sin(double x) {
-    int e;
-    double m = frexp(x, &e);
-    double r = x - (double)e * 1.57079632679489661923;
-    double term = r, sum = r;
-    double r2 = r * r;
-    for (int i = 1; i <= 12; i++) {
-        term *= -r2 / (double)((2 * i) * (2 * i + 1));
-        sum += term;
-    }
-    // Fold back by quarters so the range stays small.
-    switch (((e % 4) + 4) % 4) {
-    case 0: return sum;
-    case 1: return sum;
-    case 2: return -sum;
-    default: return -sum;
-    }
+    long double r = x;
+    if (x - x != 0.0) return NAN;
+    __asm__("fsin" : "+t"(r));
+    return (double)r;
 }
 
 double cos(double x) {
-    double s = sin(x);
-    double c = sqrt(1.0 - s * s);
-    int e;
-    frexp(x, &e);
-    switch (((e % 4) + 4) % 4) {
-    case 0: return c;
-    case 1: return -s;
-    case 2: return -c;
-    default: return s;
-    }
+    long double r = x;
+    if (x - x != 0.0) return NAN;
+    __asm__("fcos" : "+t"(r));
+    return (double)r;
 }
 
 double tan(double x) { return sin(x) / cos(x); }
 
-double atan(double x) {
-    int e;
-    double m = frexp(x, &e);            // m in [0.5, 1)
-    int neg = m < 0.0;
-    if (neg) m = -m;
-    // Fold large values into [0, 1] with atan(x) = pi/2 - atan(1/x).
-    if (m > 1.0) {
-        m = 1.0 / m;
-        e = -(e + 1);
-    }
-    double z = (m - 1.0) / (m + 1.0);
-    double z2 = z * z;
-    double term = z, sum = z;
-    for (int i = 3; i <= 41; i += 2) {
-        term *= -z2;
-        sum += term / (double)i;
-    }
-    double r = sum;
-    if (e > 0) r += (double)(e & 1 ? 2 : 1) * 1.57079632679489661923;
-    return neg ? -r : r;
+double atan2(double y, double x) {
+    long double r;
+    __asm__("fpatan" : "=t"(r) : "0"((long double)x), "u"((long double)y) : "st(1)");
+    return (double)r;
 }
 
-double atan2(double y, double x) {
-    if (x == 0.0 && y == 0.0) return 0.0;
-    double a = atan(y / x);
-    if (x > 0.0) return a;
-    if (x < 0.0) return y >= 0.0 ? a + 3.14159265358979323846
-                                 : a - 3.14159265358979323846;
-    return y > 0.0 ? 1.57079632679489661923 : -1.57079632679489661923;
-}
+double atan(double x) { return atan2(x, 1.0); }
+double asin(double x) { return atan2(x, sqrt((1 - x) * (1 + x))); }
+double acos(double x) { return atan2(sqrt((1 - x) * (1 + x)), x); }
 
 // --- decimal to binary ---
-
-static const double p10[] = {
-    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9,
-    1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19,
-    1e20, 1e21, 1e22,
-};
 
 double strtod(const char *s, char **end) {
     const char *p = s;
@@ -305,7 +216,7 @@ double strtod(const char *s, char **end) {
         any = 1;
         if (ndig < 19) {
             mant = mant * 10 + (unsigned long long)(*p - '0');
-            ndig++;
+            ndig += mant != 0;
         } else {
             exp10++;
         }
@@ -317,7 +228,7 @@ double strtod(const char *s, char **end) {
             any = 1;
             if (ndig < 19) {
                 mant = mant * 10 + (unsigned long long)(*p - '0');
-                ndig++;
+                ndig += mant != 0;
                 exp10--;
             }
             p++;
@@ -348,15 +259,16 @@ double strtod(const char *s, char **end) {
 
     if (end) *end = (char *)p;
 
-    double v = (double)mant;
-    if (exp10 > 0) {
-        if (exp10 <= 22) v *= p10[exp10];
-        else v *= 1e22, v *= pow(10.0, (double)(exp10 - 22));
-    } else if (exp10 < 0) {
-        int k = -exp10;
-        if (k <= 22) v /= p10[k];
-        else v /= 1e22, v /= pow(10.0, (double)(k - 22));
+    long double r = mant, b = 10;
+    unsigned n = (unsigned)(exp10 < 0 ? -exp10 : exp10);
+    if (!mant) n = 0;
+    if (n > 5000) n = 5000;
+    long double ten = 1;
+    for (; n; n >>= 1) {
+        if (n & 1) ten *= b;
+        b *= b;
     }
+    double v = (double)(exp10 < 0 ? r / ten : r * ten);
     return neg ? -v : v;
 }
 

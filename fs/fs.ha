@@ -1191,6 +1191,16 @@ fn dock_release(owner: size) void = {
 	};
 };
 
+fn wingrab_write(data: []u8, off: u64) size = {
+	_ = off;
+	if (len(data) == 0) {
+		return 0;
+	};
+	gfx::grab_set(sched::current_id(), sched::current_session(),
+		data[0] == ('1': u8));
+	return len(data);
+};
+
 fn winmouse_read(buf: []u8, off: u64, n: size) size = {
 	_ = off;
 	return gfx::ptr_read(sched::current_session(), buf, n);
@@ -2050,6 +2060,11 @@ export fn init() void = {
 	nodes[winmouse].wdsk = &gfx::ptr_write;
 	link(dev, winmouse);
 
+	const wingrab = mknode("wingrab", false);
+	nodes[wingrab].gdsk = &gfx::grab_read;
+	nodes[wingrab].wdsk = &wingrab_write;
+	link(dev, wingrab);
+
 	const gfxdims = mknode("gfxdims", false);
 	nodes[gfxdims].wdsk = &gfx::dims_write;
 	link(dev, gfxdims);
@@ -2223,6 +2238,7 @@ export fn ns_reap(id: size) void = {
 		console::use_framebuffer(true);
 	};
 	sound::audio_release(id);
+	gfx::grab_set(id, 0, false);
 	dock_release(id);
 	if (id >= MAXNS) {
 		return;

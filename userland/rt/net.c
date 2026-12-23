@@ -489,7 +489,8 @@ static int dns_resolve(const char *name, uint32_t *out_ip) {
         pos += 10;
         if ((size_t)rdlen > (size_t)n - pos) return -1;
         if (type == 1 && rdlen == 4) {
-            memcpy(out_ip, resp + pos, 4);
+            *out_ip = (uint32_t)resp[pos] << 24 | resp[pos + 1] << 16
+                | resp[pos + 2] << 8 | resp[pos + 3];
             return 0;
         }
         pos += (size_t)rdlen;

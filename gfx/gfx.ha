@@ -341,7 +341,11 @@ export fn ptr_write(data: []u8, off: u64) size = {
 	if (ptrcount > 0) {
 		const last = (ptrhead + ptrcount - 1) % MAXPTR;
 		if (ptrs[last] >> 32 == ev >> 32) {
-			ptrs[last] = ev;
+			ptrs[last] = if (ev >> 40 == 0) ev else
+				ev & ~0xFFFFFFFF
+				| (ev + ptrs[last]) & 0xFFFF
+				| (ev & 0xFFFF0000) + (ptrs[last] & 0xFFFF0000)
+				& 0xFFFF0000;
 			return len(data);
 		};
 	};
@@ -352,6 +356,29 @@ export fn ptr_write(data: []u8, off: u64) size = {
 	ptrs[(ptrhead + ptrcount) % MAXPTR] = ev;
 	ptrcount += 1;
 	return len(data);
+};
+
+def NOGRAB: size = 0xFF;
+let grabber: size = ~0z;
+let grabses: size = NOGRAB;
+
+export fn grab_set(id: size, ses: size, on: bool) void = {
+	if (on) {
+		grabber = id;
+		grabses = ses;
+	} else if (grabber == id) {
+		grabber = ~0z;
+		grabses = NOGRAB;
+	};
+};
+
+export fn grab_read(buf: []u8, off: u64, n: size) size = {
+	_ = off;
+	if (n == 0) {
+		return 0;
+	};
+	buf[0] = grabses: u8;
+	return 1;
 };
 
 export fn ptr_read(ses: size, buf: []u8, n: size) size = {

@@ -14,6 +14,10 @@ static inline int bunix_mouse_event(uint64_t *ev) {
     return bunix_readfile("/dev/mouse", ev, sizeof(*ev)) == (ssize_t)sizeof(*ev);
 }
 
+static inline void bunix_win_grab(int on) {
+    bunix_writefile("/dev/wingrab", on ? "1" : "0", 1);
+}
+
 static inline int bunix_win_dims(uint32_t *w, uint32_t *h) {
     char buf[32];
     ssize_t n = bunix_readfile("/dev/win", buf, sizeof(buf) - 1);

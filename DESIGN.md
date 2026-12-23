@@ -178,7 +178,10 @@ pixel pointer and a surface id, with `/dev/fb` left as the fallback. `/dev/win`
 answers for the window of the program that reads it, so several programs can
 draw at once. The manager passes the pointer on through `/dev/winmouse`: it
 writes the session and one word of x, y and buttons, and the program that owns
-the window reads the word back. The program
+the window reads the word back. A program that writes `1` to `/dev/wingrab`
+takes the mouse until it writes `0` or exits: while its window has the focus the
+pointer is hidden and stays put, and the word holds signed movement, with bit 40
+set. The program
 writes pixels straight into them, and rings `/dev/flip` with
 the id when a frame is ready. Every surface has its own pending frame, and the
 write returns once the manager has taken it, so a program cannot draw into a

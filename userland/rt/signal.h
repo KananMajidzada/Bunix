@@ -10,6 +10,7 @@
 #include <stddef.h>
 
 typedef void (*sighandler_t)(int);
+typedef int sig_atomic_t;
 
 // The set of signals a handler is asked to block. Nothing is ever delivered,
 // so this only has to have the right shape.

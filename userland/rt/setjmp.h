@@ -16,8 +16,8 @@ typedef unsigned long sigjmp_buf[25];
 
 int setjmp(jmp_buf env);
 int _setjmp(jmp_buf env);
-void longjmp(jmp_buf env, int val);
-void _longjmp(jmp_buf env, int val);
+void longjmp(jmp_buf env, int val) __attribute__((noreturn));
+void _longjmp(jmp_buf env, int val) __attribute__((noreturn));
 
 #define sigsetjmp(env, savemask) setjmp(env)
 #define siglongjmp(env, val) longjmp(env, val)
