@@ -8,13 +8,12 @@ def RELOAD: str = "/usr/etc/theme.reload";
 
 const KEYS: []str = [
 	"desktop", "window_bg", "term_fg", "cursor_fg", "cursor_bg",
-	"title_bg", "title_active_fg", "title_inactive_fg",
 	"border_active", "border_inactive", "menu_bg", "menu_fg",
 	"menu_selected_bg", "menu_selected_fg", "menu_border",
 	"pointer_edge", "pointer_fill", "track", "thumb",
 ];
 
-const DEFAULT: str = "# Bunix theme\ndesktop=0xC9C9C9\nwindow_bg=0xFFFFFF\nterm_fg=0x000000\ncursor_fg=0xFFFFFF\ncursor_bg=0x000000\ntitle_bg=0x3B3B3B\ntitle_active_fg=0xFFFFFF\ntitle_inactive_fg=0xB0B0B0\nborder_active=0x000000\nborder_inactive=0x5A5A5A\nmenu_bg=0xFFFFFF\nmenu_fg=0x000000\nmenu_selected_bg=0x3B3B3B\nmenu_selected_fg=0xFFFFFF\nmenu_border=0x000000\npointer_edge=0xFFFFFF\npointer_fill=0x000000\ntrack=0xDCDCDC\nthumb=0x8C8C8C\n";
+const DEFAULT: str = "# Bunix theme\ndesktop=0x777777\nwindow_bg=0xFFFFFF\nterm_fg=0x000000\ncursor_fg=0xFFFFFF\ncursor_bg=0x000000\nborder_active=0x55AAAA\nborder_inactive=0x9EEEEE\nmenu_bg=0xEAFFEA\nmenu_fg=0x000000\nmenu_selected_bg=0x448844\nmenu_selected_fg=0xEAFFEA\nmenu_border=0x88CC88\npointer_edge=0xFFFFFF\npointer_fill=0x000000\ntrack=0x999999\nthumb=0xFFFFFF\n";
 
 let inbuf: [4096]u8 = [0...];
 let outbuf: [8192]u8 = [0...];

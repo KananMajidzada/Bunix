@@ -93,7 +93,18 @@ fn reap(id: size) void = {
 };
 
 // Once only: a killed thread may fault before the slot is reused.
-fn cleanup(id: size) void = {
+let pending_free: [MAXTHREADS]bool = [false...];
+
+fn reap_deferred() void = {
+	for (let i = 1z; i < MAXTHREADS; i += 1) {
+		if (pending_free[i] && i != current) {
+			pending_free[i] = false;
+			free_user(i);
+		};
+	};
+};
+
+fn cleanup(id: size, defer_user: bool) void = {
 	if (threads[id].cleaned) {
 		return;
 	};
@@ -102,7 +113,12 @@ fn cleanup(id: size) void = {
 	waituntil[id] = 0;
 	sleeping[id] = false;
 	alarmat[id] = 0;
-	free_user(id);
+	if (defer_user) {
+		pending_free[id] = true;
+	} else {
+		pending_free[id] = false;
+		free_user(id);
+	};
 	clear_input(id);
 	// Drop the thread's drawing session and tell the surface manager.
 	gfxof[id] = false;
@@ -112,15 +128,15 @@ fn cleanup(id: size) void = {
 
 fn free_user(id: size) void = {
 	const t = &threads[id];
-	if (t.space == 0) {
-		return;
+	if (t.stack != 0) {
+		mem::release_run(t.stack, STACK_PAGES);
+		t.stack = 0;
+		t.kernel = 0;
 	};
-	for (let i = 0u64; i < STACK_PAGES; i += 1) {
-		mem::release(t.stack + (i * 4096): uintptr);
+	if (t.space != 0) {
+		paging::space_free(t.space);
+		t.space = 0;
 	};
-	paging::space_free(t.space);
-	t.stack = 0;
-	t.space = 0;
 	t.heap = 0;
 	t.heap_end = 0;
 };
@@ -218,7 +234,7 @@ fn input_thread() size = {
 				&& threads[sh].ses == wi) {
 			return sh;
 		};
-		for (let i = 0z; i < nthreads; i += 1) {
+		for (let i = 1z; i < nthreads; i += 1) {
 			if (threads[i].alive && threads[i].ses == wi) {
 				return i;
 			};
@@ -242,6 +258,9 @@ export fn set_fg_current(v: u64) bool = {
 	if (v == ~0u64) {
 		ses_fg[wi] = MAXSES;
 	} else {
+		if (v >= (MAXTHREADS: u64) || !threads[v: size].alive) {
+			return false;
+		};
 		ses_fg[wi] = v: size;
 	};
 	return true;
@@ -257,6 +276,7 @@ fn push_input(t: size, b: u8) void = {
 			ses_ctrlc[s] = true;
 		};
 	};
+	stir(t);
 	inq[t * INQ + intail[t]] = b;
 	intail[t] = (intail[t] + 1) % INQ;
 	incount[t] += 1;
@@ -351,6 +371,10 @@ export fn current_id() size = {
 	return current;
 };
 
+export fn current_space() uintptr = {
+	return threads[current].space;
+};
+
 export fn list(buf: []u8) size = {
 	let n = 0z;
 	for (let i = 0z; i < nthreads; i += 1) {
@@ -376,13 +400,58 @@ export fn list(buf: []u8) size = {
 
 // A self-kill finishes after this call returns.
 export fn kill(id: size) bool = {
-	if (id >= nthreads || !threads[id].alive) {
+	if (id == 0 || id >= nthreads || !threads[id].alive) {
 		return false;
 	};
 	threads[id].code = 137;
 	threads[id].alive = false;
-	cleanup(id);
+	const wi = threads[id].ses;
+	if (wi < MAXSES && ses_fg[wi] == id) {
+		ses_fg[wi] = MAXSES;
+	};
+	cleanup(id, id == current);
 	return true;
+};
+
+fn under(id: size, top: size) bool = {
+	let p = threads[id].parent: size;
+	for (let n = 0z; n < MAXTHREADS && p != 0 && p < nthreads; n += 1) {
+		if (p == top) {
+			return true;
+		};
+		p = threads[p].parent: size;
+	};
+	return false;
+};
+
+export fn kill_session(ses: size) bool = {
+	if (ses >= MAXSES || ses_shell[ses] == MAXSES) {
+		return false;
+	};
+	const sh = ses_shell[ses];
+	ses_shell[ses] = MAXSES;
+	if (threads[sh].ses != ses) {
+		return false;
+	};
+	for (let i = 1z; i < nthreads; i += 1) {
+		if (threads[i].ses == ses && under(i, sh)) {
+			kill(i);
+		};
+	};
+	return kill(sh);
+};
+
+export fn drop_desktop(id: size) void = {
+	for (let i = 1z; i < nthreads; i += 1) {
+		if (gfxof[i]) {
+			kill(i);
+		};
+	};
+	for (let i = 0z; i < MAXSES; i += 1) {
+		if (ses_shell[i] != MAXSES && under(ses_shell[i], id)) {
+			kill_session(i);
+		};
+	};
 };
 
 fn put_num(buf: []u8, v: u64) size = {
@@ -447,7 +516,7 @@ export fn retire_with(code: u64) void = {
 	if (wi < MAXSES && ses_fg[wi] == current) {
 		ses_fg[wi] = MAXSES;
 	};
-	cleanup(current);
+	cleanup(current, true);
 	notify_parent(current);
 };
 
@@ -508,8 +577,9 @@ fn blank(fp: uintptr) void = {
 };
 
 fn free_slot() size = {
+	reap_deferred();
 	for (let i = 1z; i < nthreads; i += 1) {
-		if (!threads[i].alive) {
+		if (!threads[i].alive && !pending_free[i]) {
 			return i;
 		};
 	};
@@ -622,20 +692,35 @@ export fn spawn_user(
 
 export fn user_alloc(pages: u64) uintptr = {
 	const t = &threads[current];
-	if (t.space == 0 || pages == 0) {
+	if (t.space == 0 || pages == 0 || t.heap > t.heap_end) {
+		return 0;
+	};
+	const avail = t.heap_end - t.heap;
+	if (pages > (avail / 4096): u64) {
 		return 0;
 	};
 	const bytes = (pages * 4096): uintptr;
-	if (t.heap + bytes > t.heap_end) {
-		return 0;
-	};
 	const base = t.heap;
 	for (let i = 0u64; i < pages; i += 1) {
 		const frame = mem::frames_alloc(1);
 		if (frame == 0) {
+			for (let j = 0u64; j < i; j += 1) {
+				const va = base + (j * 4096): uintptr;
+				const pml4_e = *((t.space: *u64));
+				const pdpt = ((pml4_e & ~0xFFF): uintptr);
+				const pd = ((*(pdpt: *u64) & ~0xFFF): uintptr);
+				const pd_i = (va >> 21) & 0x1FF;
+				const pt = (((*((pd + pd_i * 8): *u64)) & ~0xFFF): uintptr);
+				const pt_i = (va >> 12) & 0x1FF;
+				const pe = (pt + pt_i * 8): *u64;
+				mem::release((*pe & ~0xFFF): uintptr);
+				*pe = 0;
+				paging::flush(va: u64);
+			};
 			return 0;
 		};
-		const va = t.heap + (i * 4096): uintptr;
+		architecture::store64(frame, 0, 512);
+		const va = base + (i * 4096): uintptr;
 		paging::map_user(t.space, va: u64, frame, true);
 		paging::flush(va: u64);
 	};
@@ -647,19 +732,21 @@ export fn user_alloc(pages: u64) uintptr = {
 export fn surface_map(id: size) uintptr = {
 	const t = &threads[current];
 	const count = gfx::surface_count(id);
-	if (t.space == 0 || count == 0) {
+	if (t.space == 0 || count == 0 || t.heap > t.heap_end) {
+		return 0;
+	};
+	if (count > (t.heap_end - t.heap) / 4096) {
 		return 0;
 	};
 	const bytes = (count * 4096): uintptr;
-	if (t.heap + bytes > t.heap_end) {
-		return 0;
-	};
 	const base = t.heap;
 	for (let i = 0z; i < count; i += 1) {
-		const frame = gfx::surface_frame(id, i);
-		if (frame == 0) {
+		if (gfx::surface_frame(id, i) == 0) {
 			return 0;
 		};
+	};
+	for (let i = 0z; i < count; i += 1) {
+		const frame = gfx::surface_frame(id, i);
 		const va = base + ((i * 4096): uintptr);
 		paging::map_user_shared(t.space, va: u64, frame);
 		paging::flush(va: u64);
@@ -696,9 +783,24 @@ fn finish_wait(id: size, result: u64) void = {
 	};
 };
 
+fn deadline_after(delta: u64) u64 = {
+	const now = architecture::millis();
+	if (delta > ~0u64 - now) {
+		return ~0u64;
+	};
+	return now + delta;
+};
+
+let quiet: [MAXTHREADS]bool = [false...];
+let resting: [MAXTHREADS]bool = [false...];
+let nothing = false;
+
 fn wake_expired() void = {
 	const now = architecture::millis();
 	for (let i = 0z; i < nthreads; i += 1) {
+		if (!threads[i].alive) {
+			continue;
+		};
 		if (waiting[i] && waituntil[i] != 0 && now >= waituntil[i]) {
 			finish_wait(i, ~0u64);
 		};
@@ -717,7 +819,7 @@ export fn sleep_start(ms: u64) void = {
 	const id = current;
 	waiting[id] = false;
 	sleeping[id] = true;
-	waituntil[id] = if (ms == 0) 0 else architecture::millis() + ms;
+	waituntil[id] = if (ms == 0) 0 else deadline_after(ms);
 };
 
 // Sets the caller's alarm; returns the seconds left on the old one.
@@ -728,7 +830,13 @@ export fn alarm_set(secs: u64) u64 = {
 	if (alarmat[id] != 0 && alarmat[id] > now) {
 		prev = (alarmat[id] - now + 999) / 1000;
 	};
-	alarmat[id] = if (secs == 0) 0 else now + secs * 1000;
+	if (secs == 0) {
+		alarmat[id] = 0;
+	} else if (secs > (~0u64) / 1000) {
+		alarmat[id] = ~0u64;
+	} else {
+		alarmat[id] = deadline_after(secs * 1000);
+	};
 	return prev;
 };
 
@@ -738,7 +846,7 @@ export fn wait_start(ses: size, expected: u64, timeout: u64) void = {
 	waiting[id] = true;
 	waitses[id] = ses;
 	waitexp[id] = expected;
-	waituntil[id] = if (timeout == 0) 0 else architecture::millis() + timeout;
+	waituntil[id] = if (timeout == 0) 0 else deadline_after(timeout);
 };
 
 // Woken threads see the generation they waited for.
@@ -760,20 +868,38 @@ export fn wake_session(ses: size) size = {
 
 export fn session_list(buf: []u8) size = return session::list(buf);
 
+export fn rest() void = {
+	resting[current] = quiet[current];
+	quiet[current] = true;
+};
+
+export fn stir(id: size) void = {
+	resting = [false...];
+	if (id < MAXTHREADS) {
+		quiet[id] = false;
+	};
+};
+
+export fn idle() bool = nothing;
+
 fn pick_next() uintptr = {
 	wake_expired();
 	// Save the outgoing FPU state before loading the incoming one.
 	if (fpuready[current]) {
 		architecture::fpu_save(threads[current].fpu);
 	};
-	let next = current;
+	let next = 0z;
+	nothing = true;
 	for (let i = 1z; i <= nthreads; i += 1) {
 		const j = (current + i) % nthreads;
-		if (threads[j].alive && !waiting[j] && !sleeping[j]) {
+		if (threads[j].alive && !waiting[j] && !sleeping[j]
+				&& !resting[j]) {
 			next = j;
+			nothing = false;
 			break;
 		};
 	};
+	reap_deferred();
 	current = next;
 	// Wake a waiter when no other thread can run.
 	if (sleeping[current]) {
@@ -803,8 +929,12 @@ export fn tick(regs: *architecture::registers) uintptr = {
 
 export fn fault_kill() uintptr = {
 	threads[current].code = 139;
+	const wi = threads[current].ses;
 	threads[current].alive = false;
-	cleanup(current);
+	if (wi < MAXSES && ses_fg[wi] == current) {
+		ses_fg[wi] = MAXSES;
+	};
+	cleanup(current, true);
 	notify_parent(current);
 	return pick_next();
 };

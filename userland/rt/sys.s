@@ -222,6 +222,12 @@ rt.sys_samefile:
 	int $0x80
 	ret
 
+.global rt.sys_rename
+rt.sys_rename:
+	movq $60, %rax
+	int $0x80
+	ret
+
 .global rt.sys_status
 rt.sys_status:
 	movq $37, %rax
@@ -340,6 +346,12 @@ rt.sys_sockclose:
 	int $0x80
 	ret
 
+.global rt.sys_shutdown
+rt.sys_shutdown:
+	movq $59, %rax
+	int $0x80
+	ret
+
 .global rt.sys_pollnet
 rt.sys_pollnet:
 	movq $55, %rax
@@ -355,6 +367,12 @@ rt.sys_netinfo:
 .global rt.sys_netset
 rt.sys_netset:
 	movq $57, %rax
+	int $0x80
+	ret
+
+.global rt.sys_getrandom
+rt.sys_getrandom:
+	movq $58, %rax
 	int $0x80
 	ret
 

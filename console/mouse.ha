@@ -4,7 +4,9 @@ use architecture;
 
 let mouse_ready = false;
 let mouse_got = 0z;
-let mouse_packet: [3]u8 = [0...];
+let mouse_packet: [4]u8 = [0...];
+let packet_len = 3z;
+let turned = 0;
 let mouse_accx = 0;
 let mouse_accy = 0;
 let mouse_btns: u8 = 0;
@@ -42,6 +44,8 @@ fn aux_reply() u8 = {
 	return architecture::inb(0x60);
 };
 
+const KNOCK: [3]u8 = [200, 100, 80];
+
 export fn mouse_init() void = {
 	flush();
 	wait_write();
@@ -58,6 +62,15 @@ export fn mouse_init() void = {
 	_ = aux_reply();
 	aux_write(0xF5);		// data reporting off until /dev/mouse is read
 	_ = aux_reply();
+	for (let i = 0z; i < len(KNOCK); i += 1) {
+		aux_write(0xF3);
+		_ = aux_reply();
+		aux_write(KNOCK[i]);
+		_ = aux_reply();
+	};
+	aux_write(0xF2);
+	_ = aux_reply();
+	packet_len = if (aux_reply() == 3) 4 else 3;
 	mouse_got = 0;
 	mouse_ready = true;
 };
@@ -81,9 +94,12 @@ export fn mouse_poll() void = {
 		};
 		mouse_packet[mouse_got] = b;
 		mouse_got += 1;
-		if (mouse_got == 3) {
+		if (mouse_got == packet_len) {
 			mouse_got = 0;
 			const flags = mouse_packet[0];
+			if ((flags & 0xC0) != 0) {
+				continue;
+			};
 			let dx = mouse_packet[1]: int;
 			let dy = mouse_packet[2]: int;
 			if ((flags & 0x10) != 0) {
@@ -94,7 +110,13 @@ export fn mouse_poll() void = {
 			};
 			mouse_accx += dx;
 			mouse_accy -= dy;	// screen y grows downward
-			mouse_btns = flags & 0x07;
+			if (packet_len == 4) {
+				turned += mouse_packet[3]: i8: int;
+			};
+			if (mouse_btns != (flags & 0x07)) {
+				mouse_btns = flags & 0x07;
+				break;
+			};
 		};
 	};
 	architecture::irq_restore(irq);
@@ -116,6 +138,14 @@ export fn mouse_dy() int = {
 	return v;
 };
 
+export fn mouse_turn() int = {
+	const irq = architecture::irq_save();
+	const v = turned;
+	turned = 0;
+	architecture::irq_restore(irq);
+	return v;
+};
+
 export fn mouse_buttons() u8 = mouse_btns;
 
 export fn mouse_reporting_on() bool = return reporting;
@@ -133,10 +163,13 @@ export fn mouse_enable() void = {
 // Drain pending packets and throw them away. The keyboard path uses this
 // for stray bytes while reporting is off, so they never block a key byte.
 export fn mouse_discard() void = {
-	mouse_poll();
+	for (mouse_pending()) {
+		mouse_poll();
+	};
 	const irq = architecture::irq_save();
 	mouse_accx = 0;
 	mouse_accy = 0;
+	turned = 0;
 	architecture::irq_restore(irq);
 };
 

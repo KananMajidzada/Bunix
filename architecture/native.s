@@ -120,6 +120,24 @@ architecture.pause:
 	pause
 	ret
 
+.global architecture.wait
+architecture.wait:
+	sti
+	hlt
+	ret
+
+.global architecture.resched
+architecture.resched:
+	movq $6, %rax
+	int $0x80
+	ret
+
+.global architecture.nap
+architecture.nap:
+	movq $45, %rax
+	int $0x80
+	ret
+
 /* Return RFLAGS and disable interrupts; pair with irq_restore. */
 .global architecture.irq_save
 architecture.irq_save:

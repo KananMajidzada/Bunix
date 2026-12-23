@@ -9,7 +9,7 @@ include config.mk
 SRCS = $(shell find . -name '*.ha' -o -name '*.s' -o -name '*.sc')
 
 # Programs the shell runs by name: ELF for nm, flat blob for the loader.
-PROGS = hello wc grep cp cc test_c fbtest tone wm tcc mei doom \
+PROGS = hello wc grep cp cc test_c fbtest tone wm tcc mei \
 	ls sort uniq head tail tr rev seq expr basename dirname \
 	stat du df test find tree \
 	mv nl cut paste comm diff od strings cksum file uname id split \
@@ -17,7 +17,7 @@ PROGS = hello wc grep cp cc test_c fbtest tone wm tcc mei doom \
 	sed dd cmp tee printf time pgrep killall watch less cal calc \
 	play view snap pack unpack snake chmod chown ln bao \
 	yes tac expand fold base64 sleep true false pwd echo hostname whoami mktemp truncate xargs \
-	ifconfig ping route netstat nc httpget nslookup dhcp www
+	ifconfig ping route netstat nc httpget nslookup dhcp www bnuy abaco
 
 HARE_PROGS = $(filter-out $(C_PROGS),$(PROGS))
 C_PROGS = test_c fbtest tone
@@ -28,9 +28,10 @@ PROG_BINS = $(addprefix build/prog_,$(addsuffix .bin,$(PROGS)))
 all: bunix.bin
 
 # HAREPATH=. keeps the build on this tree's runtime and modules.
-bunix: build/doom1.wad user/blob.ha user/progs.ha user/progs.s user/hdrs.ha \
+bunix: user/blob.ha user/progs.ha user/progs.s user/hdrs.ha \
 	       user/src.ha user/csrc.ha user/crt.ha user/libc.ha user/bootsec.ha \
-	       user/wad.ha user/bootwm.ha user/wad.s $(SRCS)
+	       user/bootwm.ha \
+	       user/cacert.ha user/cacert.s $(SRCS)
 	HAREPATH=. $(HARE) build -F -a$(ARCH) -o $@
 
 # QEMU wants 32-bit ELF; pass a flat image and let rt/start.s go long.
@@ -38,7 +39,8 @@ bunix.bin: bunix
 	$(OBJCOPY) -O binary bunix $@
 
 # userland/ links at a fixed address and is embedded as a flat blob for the shell.
-USER_SRCS = $(shell find userland -name '*.ha' -o -name '*.s' -o -name '*.sc')
+USER_SRCS = $(shell find userland -name '*.ha' -o -name '*.s' -o -name '*.sc') \
+	    userland/tls/bearssl.o userland/image/stb.o
 
 build/userprog: $(USER_SRCS)
 	@mkdir -p build
@@ -116,7 +118,7 @@ build/prog_%.bin: build/elf_%
 C_RT_DIR = userland/rt
 C_RT_CFLAGS = -ffreestanding -nostdlib -fno-pic -fno-pie -fno-builtin \
 	-fno-stack-protector -mno-red-zone -mfpmath=sse -O2 -fvisibility=hidden
-C_RT_SRCS = crt0.S cstart.c setjmp.S heap.c string.c stdio.c posix.c initfini.c \
+C_RT_SRCS = crt0.S syscall.S cstart.c setjmp.S heap.c string.c stdio.c posix.c initfini.c \
 	ctype.c math.c stdlib.c scan.c stubs.c net.c
 # All objects depend on the headers: a stale one keeps the old syscall ABI.
 C_RT_HDRS = $(wildcard $(C_RT_DIR)/*.h) $(wildcard $(C_RT_DIR)/sys/*.h)
@@ -157,6 +159,46 @@ user/libc.ha: $(C_RT_DIR)/libc.a tools/embed.py
 	@mkdir -p $(RT_STAGE)
 	cp $(C_RT_DIR)/libc.a $(RT_STAGE)/libc.a
 	python3 tools/embed.py $(RT_STAGE) $@ libc
+
+TLS_DIR = tools/bearssl
+TLS_OBJS = $(patsubst $(TLS_DIR)/src/%.c,build/tls/%.o,$(wildcard $(TLS_DIR)/src/*.c)) \
+	   build/tls/glue.o
+TLS_CFLAGS = $(C_RT_CFLAGS) -DBR_USE_UNIX_TIME=0 -DBR_USE_URANDOM=0 \
+	     -DBR_RDRAND=0 -I$(C_RT_DIR) -I$(TLS_DIR)/inc -I$(TLS_DIR)/src
+
+build/tls/%.o: $(TLS_DIR)/src/%.c
+	@mkdir -p build/tls
+	$(CC) $(TLS_CFLAGS) -c $< -o $@
+
+build/tls/glue.o: userland/tls/tls.c
+	@mkdir -p build/tls
+	$(CC) $(TLS_CFLAGS) -c $< -o $@
+
+userland/tls/bearssl.o: $(TLS_OBJS)
+	$(LD) -r -o $@ $(TLS_OBJS)
+	$(OBJCOPY) --wildcard --keep-global-symbol='tls_*' $@
+
+STB_DIR = tools/stb
+
+build/stb.o: userland/image/image.c $(STB_DIR)/stb_image.h
+	@mkdir -p build
+	$(CC) $(C_RT_CFLAGS) -I$(C_RT_DIR) -I$(STB_DIR) -c $< -o $@
+
+userland/image/stb.o: build/stb.o build/rt/string.o
+	$(LD) -r -o $@ $^
+	$(OBJCOPY) --keep-global-symbol=image_load $@
+
+user/cacert.ha: tools/ca/cacert.pem
+	@{ printf 'type cahdr = struct {\n\tdata: uintptr,\n\tlength: size,\n\tcapacity: size,\n};\n\n'; \
+	   printf '@symbol("user.cabytes") const cabytes: u8;\n\n'; \
+	   printf 'export fn cacert() []u8 = {\n'; \
+	   printf '\tconst h = cahdr {\n\t\tdata = &cabytes: uintptr,\n'; \
+	   printf '\t\tlength = %s,\n\t\tcapacity = %s,\n\t};\n' \
+	     "$$(wc -c < $<)" "$$(wc -c < $<)"; \
+	   printf '\treturn *(&h: *[]u8);\n};\n'; } > $@
+
+user/cacert.s: tools/ca/cacert.pem
+	@{ printf '.section .rodata\n.global user.cabytes\nuser.cabytes:\n.incbin "$<"\n'; } > $@
 
 # tcc and runtime sources are embedded so a disk boot can compile its own tools.
 CSRC_STAGE = build/csrc
@@ -248,30 +290,22 @@ build/elf_doom: $(DOOM_OBJS) $(C_RT_DIR)/libc.a
 	$(CC) -nostdlib -static -no-pie -T $(C_RT_DIR)/c.ld -o $@ \
 		$(DOOM_OBJS) $(C_RT_DIR)/libc.a
 
-build/prog_doom.bin: build/elf_doom
-	$(OBJCOPY) -O binary $< $@
+build/doom.elf: build/elf_doom
+	$(OBJCOPY) -S $< $@
 
-# doom1.wad is too big for a Hare table; it rides an .incbin like progs do.
-build/doom1.wad:
-	@mkdir -p build
-	curl -fsSL -o $@ \
-		https://github.com/Akbar30Bill/DOOM_wads/raw/master/doom1.wad
+PKG_REPO = build/repo
+PACKAGES = doom
 
-user/wad.ha: build/doom1.wad
-	@{ printf '// Generated from build/doom1.wad. Do not edit.\n\n'; \
-	   printf 'type wadhdr = struct {\n\tdata: uintptr,\n\tlength: size,\n\tcapacity: size,\n};\n\n'; \
-	   printf '@symbol("user.wadbytes") const wadbytes: u8;\n\n'; \
-	   printf 'export fn wad() []u8 = {\n'; \
-	   printf '\tconst h = wadhdr {\n\t\tdata = &wadbytes: uintptr,\n'; \
-	   printf '\t\tlength = %s,\n\t\tcapacity = %s,\n\t};\n' \
-	     "$$(wc -c < build/doom1.wad)" "$$(wc -c < build/doom1.wad)"; \
-	   printf '\treturn *(&h: *[]u8);\n};\n'; } > $@
+packages: $(addprefix package-,$(PACKAGES))
 
-user/wad.s: build/doom1.wad
-	@{ printf '.section .rodata\n.global user.wadbytes\nuser.wadbytes:\n.incbin "build/doom1.wad"\n'; } > $@
+package-doom: build/doom.elf packages/doom tools/mkpkg.py
+	$(PYTHON) tools/mkpkg.py $(PKG_REPO) packages/doom \
+		executable.elf=build/doom.elf \
+		LICENSE=$(DOOM_DIR)/LICENSE \
+		LICENSE.opl3=tools/doom/nuked-opl3/LICENSE
 
 # One blob of program bytes end to end, with a table of offsets.
-build/progs.bin: $(PROG_BINS)
+build/progs.bin: $(PROG_BINS) Makefile
 	cat $(PROG_BINS) > $@
 
 user/progs.s: build/progs.bin
@@ -293,38 +327,39 @@ user/progs.ha: build/progs.bin $(PROG_ELFS)
 
 # One audio backend feeds the PC speaker and sb16; QEMU needs gtk and pa.
 run: bunix.bin
-	GDK_BACKEND=x11 $(QEMU) -m 256 -kernel bunix.bin -display gtk,grab-on-hover=on -serial stdio \
+	GDK_BACKEND=x11 $(QEMU) -m 256 -cpu max -kernel bunix.bin -display gtk,grab-on-hover=on -serial stdio \
 	       -netdev user,id=net0 -device e1000,netdev=net0 \
 	       -audiodev pa,id=snd0 \
 	       -device sb16,audiodev=snd0 -M accel=$(QEMU_ACCEL),pcspk-audiodev=snd0
 
 run-nographic: bunix.bin
-	$(QEMU) -m 256 -kernel bunix.bin -display none -serial stdio \
+	$(QEMU) -m 256 -cpu max -kernel bunix.bin -display none -serial stdio \
 	       -netdev user,id=net0 -device e1000,netdev=net0 \
 	       -audiodev pa,id=snd0 \
 	       -device sb16,audiodev=snd0 -M accel=$(QEMU_ACCEL),pcspk-audiodev=snd0
 
 # WAV backend for checking sound without listening.
 run-wav: bunix.bin
-	GDK_BACKEND=x11 $(QEMU) -m 256 -kernel bunix.bin -display gtk,grab-on-hover=on -serial stdio \
+	GDK_BACKEND=x11 $(QEMU) -m 256 -cpu max -kernel bunix.bin -display gtk,grab-on-hover=on -serial stdio \
 	       -netdev user,id=net0 -device e1000,netdev=net0 \
 	       -audiodev wav,id=snd0,path=/tmp/bunix.wav \
 	       -device sb16,audiodev=snd0 -M accel=$(QEMU_ACCEL),pcspk-audiodev=snd0
 
 # Boots the built image with disks under tests/work; no test hooks in the kernel.
-test: bunix.bin
+test: bunix.bin packages
 	$(PYTHON) tests/run.py --kernel bunix.bin --qemu "$(QEMU)" \
-		--qemu-img "$(QEMU_IMG)"
+		--qemu-img "$(QEMU_IMG)" --display none
 
-test-quick: bunix.bin
+test-quick: bunix.bin packages
 	$(PYTHON) tests/run.py --kernel bunix.bin --qemu "$(QEMU)" \
-		--qemu-img "$(QEMU_IMG)" --quick
+		--qemu-img "$(QEMU_IMG)" --display none --quick
 
 test-list:
 	$(PYTHON) tests/run.py --list
 
 clean:
 	rm -rf bunix bunix.bin build user/blob.ha user/progs.ha user/progs.s \
-	user/bootsec.ha user/wad.ha user/wad.s user/csrc.ha
+	user/bootsec.ha user/csrc.ha \
+	user/cacert.ha user/cacert.s userland/tls/bearssl.o userland/image/stb.o
 
-.PHONY: all run run-nographic run-wav test test-quick test-list clean
+.PHONY: all packages $(addprefix package-,$(PACKAGES)) run run-nographic run-wav test test-quick test-list clean

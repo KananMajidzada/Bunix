@@ -11,8 +11,33 @@ fn updating() bool = {
 	return (inb(CMOS_DATA) & 0x80) != 0;
 };
 
+fn wait_ready() bool = {
+	for (let i = 0z; i < 100000; i += 1) {
+		if (!updating()) {
+			return true;
+		};
+		io_wait();
+	};
+	return false;
+};
+
 fn bcd(v: u8) u64 = {
 	return ((v >> 4) * 10 + (v & 0x0F)): u64;
+};
+
+fn days_in_month(year: u64, month: u64) u64 = {
+	switch (month) {
+	case 1, 3, 5, 7, 8, 10, 12 =>
+		return 31;
+	case 4, 6, 9, 11 =>
+		return 30;
+	case 2 =>
+		const leap = (year % 4 == 0 && year % 100 != 0)
+			|| (year % 400 == 0);
+		return if (leap) 29 else 28;
+	case =>
+		return 0;
+	};
 };
 
 export type clock = struct {
@@ -24,42 +49,62 @@ export type clock = struct {
 	sec: u64,
 };
 
-export fn read_clock() clock = {
-	for (updating()) {
-		io_wait();
+export fn clock_valid(c: clock) bool = {
+	if (c.year < 2024 || c.year > 2099) {
+		return false;
 	};
-	let sec = cmos(0x00);
-	let min = cmos(0x02);
-	let hour = cmos(0x04);
-	let day = cmos(0x07);
-	let month = cmos(0x08);
-	let year = cmos(0x09);
-	const regb = cmos(0x0B);
+	if (c.month < 1 || c.month > 12) {
+		return false;
+	};
+	const dim = days_in_month(c.year, c.month);
+	if (c.day < 1 || c.day > dim) {
+		return false;
+	};
+	if (c.hour > 23 || c.min > 59 || c.sec > 59) {
+		return false;
+	};
+	return true;
+};
 
-	// Read twice to avoid a tick between fields.
-	let sec2 = sec;
-	let min2 = min;
-	let hour2 = hour;
-	let day2 = day;
-	let month2 = month;
-	let year2 = year;
-	for (sec != sec2 || min != min2 || hour != hour2 || day != day2
-			|| month != month2 || year != year2) {
-		sec = sec2;
-		min = min2;
-		hour = hour2;
-		day = day2;
-		month = month2;
-		year = year2;
-		for (updating()) {
-			io_wait();
+export fn read_clock() clock = {
+	let sec = 0u8;
+	let min = 0u8;
+	let hour = 0u8;
+	let day = 0u8;
+	let month = 0u8;
+	let year = 0u8;
+	let regb = 0u8;
+	let regd = 0u8;
+	let stable = false;
+
+	// Read twice to avoid a tick rolling fields between reads.
+	for (let tries = 0z; tries < 16; tries += 1) {
+		if (!wait_ready()) {
+			return clock { year = 0, month = 0, day = 0,
+				hour = 0, min = 0, sec = 0 };
 		};
-		sec2 = cmos(0x00);
-		min2 = cmos(0x02);
-		hour2 = cmos(0x04);
-		day2 = cmos(0x07);
-		month2 = cmos(0x08);
-		year2 = cmos(0x09);
+		sec = cmos(0x00);
+		min = cmos(0x02);
+		hour = cmos(0x04);
+		day = cmos(0x07);
+		month = cmos(0x08);
+		year = cmos(0x09);
+		regb = cmos(0x0B);
+		regd = cmos(0x0D);
+		if (!wait_ready()) {
+			return clock { year = 0, month = 0, day = 0,
+				hour = 0, min = 0, sec = 0 };
+		};
+		if (sec == cmos(0x00) && min == cmos(0x02)
+				&& hour == cmos(0x04) && day == cmos(0x07)
+				&& month == cmos(0x08) && year == cmos(0x09)) {
+			stable = true;
+			break;
+		};
+	};
+	if (!stable || (regd & 0x80) == 0) {
+		return clock { year = 0, month = 0, day = 0,
+			hour = 0, min = 0, sec = 0 };
 	};
 
 	let s = sec;
@@ -76,19 +121,21 @@ export fn read_clock() clock = {
 		mo = bcd(mo): u8;
 		y = bcd(y): u8;
 	};
-	if ((regb & 0x02) == 0 && (h & 0x80) != 0) {
-		h = (((h & 0x7F) + 12) % 24): u8;
+	const pm = (h & 0x80) != 0;
+	let hr = h & 0x7F;
+	if ((regb & 0x02) == 0) {
+		if (pm && hr < 12) {
+			hr += 12;
+		} else if (!pm && hr == 12) {
+			hr = 0;
+		};
 	};
 
-	let full_year = (y: u64) + 2000;
-	if (full_year < 2020) {
-		full_year += 100;
-	};
 	return clock {
-		year = full_year,
+		year = (y: u64) + 2000,
 		month = mo: u64,
 		day = d: u64,
-		hour = (h & 0x7F): u64,
+		hour = hr: u64,
 		min = mi: u64,
 		sec = s: u64,
 	};

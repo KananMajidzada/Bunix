@@ -1,5 +1,7 @@
 """QEMU regression cases for Bunix; shell commands only, no test hooks."""
+import hashlib
 import os
+import re
 import shutil
 import socket
 import struct
@@ -7,13 +9,165 @@ import subprocess
 import time
 import zlib
 
-from qemu import Boot, SkipCase
+from qemu import (Boot, SkipCase, ppm_expected_size, ppm_near, ppm_pixels,
+                  ppm_size, ppm_text)
 
 PROMPT = "ush> "
 
 PROBE_LINES = [
     "#include <stdio.h>",
     'int main(void){printf("disk boot compile\\n");return 0;}',
+]
+
+RNG_PROBE = [
+    "#include <stdio.h>",
+    "#include <syscalls.h>",
+    "int main(void){",
+    "unsigned char b[300];",
+    "for (int i=0;i<300;i++) b[i]=0xAA;",
+    "long r=(long)syscall2(SYS_GETRANDOM,(uint64_t)b,300);",
+    "unsigned same=0;",
+    "for (int i=0;i<300;i++) if (b[i]==0xAA) same++;",
+    "int filled=same<30;",
+    "long z=(long)syscall2(SYS_GETRANDOM,(uint64_t)b,0);",
+    "long bad=(long)syscall2(SYS_GETRANDOM,0x40000000,8);",
+    'printf("r=%ld filled=%d z=%ld bad=%ld\\n",r,filled,z,bad);',
+    "return 0;",
+    "}",
+]
+
+SHTEST_PROBE = [
+    "#include <stdio.h>",
+    "#include <dev.h>",
+    "#include <syscalls.h>",
+    "int main(void){",
+    "int s=bunix_socket(1);",
+    "int c=bunix_connect(s,0x0A000202,19003);",
+    "uint64_t end=bunix_millis()+5000;",
+    "while(bunix_millis()<end && !bunix_pollnet(s,1)) bunix_yield();",
+    "long w=bunix_sendto(s,\"ping\",4,0,0);",
+    "int d=bunix_sock_shutdown(s,1);",
+    "char b[64]; uint32_t ip; uint16_t p; long r=-1;",
+    "end=bunix_millis()+5000;",
+    "while(bunix_millis()<end){",
+    "r=bunix_recvfrom(s,b,sizeof b-1,&ip,&p);",
+    "if(r>0) break;",
+    "bunix_yield();",
+    "}",
+    "if(r>0) b[r]=0; else b[0]=0;",
+    'printf("w=%ld c=%d d=%d r=%ld data=%s\\n",w,c,d,r,b);',
+    "return 0;",
+    "}",
+]
+
+BULK_PROBE = [
+    "#include <stdio.h>",
+    "#include <dev.h>",
+    "#include <syscalls.h>",
+    "int main(void){",
+    "int s=bunix_socket(1);",
+    "int c=bunix_connect(s,0x0A000202,19004);",
+    "uint64_t end=bunix_millis()+8000;",
+    "while(bunix_millis()<end && !bunix_pollnet(s,1)) bunix_yield();",
+    "static char chunk[4096];",
+    "for(int i=0;i<4096;i++) chunk[i]='A';",
+    "int left=65536;",
+    "end=bunix_millis()+15000;",
+    "while(left>0 && bunix_millis()<end){",
+    "long n=bunix_sendto(s,chunk,left<4096?left:4096,0,0);",
+    "if(n>0) left-=n; else bunix_yield();",
+    "}",
+    "int d=bunix_sock_shutdown(s,1);",
+    "char line[32]; int ln=0;",
+    "end=bunix_millis()+20000;",
+    "while(ln<31 && bunix_millis()<end){",
+    "char one; long r=bunix_recvfrom(s,&one,1,0,0);",
+    "if(r!=1){ bunix_yield(); continue; }",
+    "if(one=='\\n') break;",
+    "line[ln++]=one;",
+    "}",
+    "line[ln]=0;",
+    "long total=0; int ok=1; char tail[4]={0,0,0,0};",
+    "end=bunix_millis()+60000;",
+    "while(total<131076 && bunix_millis()<end){",
+    "char tmp[1024]; long r=bunix_recvfrom(s,tmp,sizeof tmp,0,0);",
+    "if(r<=0){ bunix_yield(); continue; }",
+    "for(long k=0;k<r;k++){",
+    "if(total<131072 && (unsigned char)tmp[k]!=(unsigned char)(total&0xFF)) ok=0;",
+    "tail[total%4]=tmp[k]; total++;",
+    "}",
+    "}",
+    'printf("c=%d d=%d left=%d line=%s total=%ld ok=%d tail=%c%c%c\\n",',
+    "c,d,left,line,total,ok,tail[0],tail[1],tail[2]);",
+    "return 0;",
+    "}",
+]
+
+SLOW_PROBE = [
+    "#include <stdio.h>",
+    "#include <dev.h>",
+    "#include <syscalls.h>",
+    "int main(void){",
+    "int s=bunix_socket(1);",
+    "bunix_connect(s,0x0A000202,19004);",
+    "while(!bunix_pollnet(s,1)) bunix_yield();",
+    "bunix_sock_shutdown(s,1);",
+    "uint64_t end=bunix_millis()+3000;",
+    "while(bunix_millis()<end) bunix_yield();",
+    "long total=0; int ok=1; int skip=6; static char tmp[700];",
+    "for(;;){",
+    "long r=bunix_recvfrom(s,tmp,sizeof tmp,0,0);",
+    "if(r==-1){ bunix_yield(); continue; }",
+    "if(r<=0) break;",
+    "for(long k=0;k<r;k++,total++){",
+    "long at=total-skip;",
+    "if(at>=0 && at<131072 && (unsigned char)tmp[k]!=(at&0xFF)) ok=0;",
+    "}",
+    "}",
+    'printf("slow total=%ld ok=%d\\n",total,ok);',
+    "return 0;",
+    "}",
+]
+
+HOLD_PROBE = [
+    "#include <syscalls.h>",
+    "int main(void){",
+    "int s=bunix_socket(1);",
+    "bunix_connect(s,0x0A000202,7);",
+    "for(;;) bunix_yield();",
+    "}",
+]
+
+THIEF_PROBE = [
+    "#include <stdio.h>",
+    "#include <syscalls.h>",
+    "int main(void){",
+    "int n=0; char c;",
+    "for(int s=0;s<32;s++){",
+    "if(bunix_recvfrom(s,&c,1,0,0)>=0) n++;",
+    "if(bunix_sendto(s,\"x\",1,0,0)>0) n++;",
+    "if(bunix_sock_shutdown(s,2)>0) n++;",
+    "if(bunix_sockclose(s)>0) n++;",
+    "}",
+    'printf("stolen=%d\\n",n);',
+    "return 0;",
+    "}",
+]
+
+USERCOPY_PROBE = [
+    "#include <stdio.h>",
+    "#include <syscalls.h>",
+    "int main(void){",
+    "char out[32];",
+    "uint64_t bad=0x40000000;",
+    "long a=bunix_readfile(\"/hello\",(void*)bad,8);",
+    "long b=bunix_readfile(\"/hello\",out,8);",
+    "long c=bunix_writefile(\"/tmp/uc.txt\",(void*)bad,8);",
+    "long d=(long)bunix_write((void*)bad,8);",
+    "long f=bunix_stat(\"/hello\",0);",
+    'printf("a=%ld b=%ld c=%ld d=%ld f=%ld\\n",a,b,c,d,f);',
+    "return 0;",
+    "}",
 ]
 
 SOURCE_READER = [
@@ -394,11 +548,22 @@ def case_disk(ctx, res):
         ask(b, res, "/mnt/diskprobe", "disk boot compile", 15, "persisted")
 
 
+def find_parted():
+    exe = shutil.which("parted")
+    if exe:
+        return exe
+    for path in ("/usr/sbin/parted", "/sbin/parted"):
+        if os.path.exists(path):
+            return path
+    return None
+
+
 def case_gpt(ctx, res):
-    if not shutil.which("parted"):
+    parted = find_parted()
+    if not parted:
         raise SkipCase("parted is not installed")
     disk = ctx.disk("gpt.img")
-    subprocess.run(["parted", "-s", disk, "mklabel", "gpt",
+    subprocess.run([parted, "-s", disk, "mklabel", "gpt",
                     "mkpart", "primary", "1MiB", "2MiB"],
                    check=True, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL)
@@ -412,7 +577,7 @@ def case_gpt(ctx, res):
         if not ask(b, res, "yes", "Bunix is on the disk", 60, "gpt_installed"):
             return
         res.check("wrote_gpt", "Writing the GPT... done." in b.serial())
-    info = subprocess.run(["parted", "-s", disk, "print"],
+    info = subprocess.run([parted, "-s", disk, "print"],
                           capture_output=True, text=True)
     res.check("host_gpt", "Partition Table: gpt" in info.stdout)
     parts = (info.stdout.count("Bunix kernel") +
@@ -769,8 +934,8 @@ def case_session(ctx, res):
         res.check("no_duplicate_prompt", "ush> ush>" not in s)
 
 
-def case_doom(ctx, res):
-    with ctx.boot("doom") as b:
+def case_boot(ctx, res):
+    with ctx.boot("boot") as b:
         if not booted(b, res):
             return
         s = b.serial()
@@ -794,19 +959,6 @@ def case_doom(ctx, res):
         ]:
             ask(b, res, cmd, want, 15, "cmd_" + cmd.split()[0])
 
-        if not ask(b, res, "doom", "I_InitGraphics", 30, "doom_spawned"):
-            return
-        time.sleep(2)
-        colored = Boot.colored(b.shot("doom"))
-        res.note("doom_colored", colored)
-        res.check("doom_visible", colored > 0)
-        b.cmd("sendkey f10")
-        b.cmd("sendkey y")
-        if not res.check("doom_returned", b.wait_text(PROMPT, 30)):
-            return
-        ask(b, res, "uname -a", "Bunix 0.1 x86_64", 15, "shell_after_doom")
-        ask(b, res, "ps", PROMPT, 15, "ps_after_doom")
-        ask(b, res, "ls /bin", "cc", 15, "programs_after_doom")
         s = b.serial()
         res.check("cannot_run", "cannot run" not in s)
         res.check("duplicate_prompt", "ush> ush>" not in s)
@@ -1057,7 +1209,7 @@ def case_theme(ctx, res):
                   "wm: starting terminal shell" in b.serial())
         time.sleep(1)
         default_shot = b.shot("default")
-        default_px = b.color_count(default_shot, (0xC9, 0xC9, 0xC9))
+        default_px = b.color_count(default_shot, (0x77, 0x77, 0x77))
         custom_px = b.color_count(default_shot, (0x10, 0x20, 0x30))
         res.note("default_pixels", default_px)
         res.check("theme_default", default_px > 10000 and custom_px == 0)
@@ -1071,13 +1223,13 @@ def case_theme(ctx, res):
         res.check("theme_applied", b.color_count(changed_shot,
                   (0x10, 0x20, 0x30)) > 10000)
         res.check("theme_default_gone", b.color_count(changed_shot,
-                  (0xC9, 0xC9, 0xC9)) == 0)
+                  (0x77, 0x77, 0x77)) == 0)
 
         ask(b, res, "theme default", "desktop will refresh", 15, "theme_reset")
         time.sleep(0.5)
         reset_shot = b.shot("reset")
         res.check("theme_reset_applied", b.color_count(reset_shot,
-                  (0xC9, 0xC9, 0xC9)) > 10000)
+                  (0x77, 0x77, 0x77)) > 10000)
 
         # Bad keys and values are ignored; the good color stays.
         write_lines(b, res, "/usr/etc/theme", [
@@ -1117,12 +1269,333 @@ def case_theme(ctx, res):
         time.sleep(0.5)
         recreated_shot = b.shot("recreated")
         res.check("theme_recreate_applied", b.color_count(recreated_shot,
-                  (0xC9, 0xC9, 0xC9)) > 10000)
+                  (0x77, 0x77, 0x77)) > 10000)
 
         ask(b, res, "version", "Bunix 0.1", 15, "shell_after_theme")
         s = b.serial().replace("\r", "")
         res.check("theme_no_cannot_run", "cannot run" not in s)
         res.check("theme_no_duplicate_prompt", "ush> ush>" not in s)
+
+
+REPAINT_PROBE = [
+    "#include <stdio.h>",
+    "#include <syscalls.h>",
+    "#include <dev.h>",
+    "int main(void){",
+    "char b[40];",
+    "for(int i=0;;i++){",
+    "bunix_sleepms(2000);",
+    "int n=sprintf(b,\"desktop=0x%06X\\n\",0x777777+(i&1));",
+    "bunix_writefile(\"/usr/etc/theme\",b,n);",
+    "}}",
+]
+
+ROWS_PROBE = [
+    "#include <stdio.h>",
+    "#include <syscalls.h>",
+    "int main(void){",
+    "unsigned r=0,c=0;",
+    "bunix_screen(&r,&c);",
+    "printf(\"rows=%u cols=%u\\n\",r,c);",
+    "return 0;",
+    "}",
+]
+
+
+BURST_PROBE = [
+    "#include <stdio.h>",
+    "#include <syscalls.h>",
+    "#include <dev.h>",
+    "int main(int argc,char**argv){",
+    "uint32_t w,h,a,b,*px; uint64_t id; (void)argc;",
+    "if(bunix_win_map(argv[1],&w,&h,&px,&id)!=0) return 1;",
+    "uint32_t c=argv[1][0]=='a'?0xFF0000:0x0000FF;",
+    "for(;;){",
+    "for(int n=0;n<120;n++){",
+    "bunix_win_dims(&w,&h);",
+    "for(uint32_t i=0;i<w*h;i++) px[i]=c^(n<<9);",
+    "bunix_flip(id); }",
+    "for(uint32_t i=0;i<w*h/2;i++) px[i]=0x00FF00;",
+    "do { bunix_sleepms(50); bunix_win_dims(&a,&b); }",
+    "while(a==w&&b==h);",
+    "}}",
+]
+
+
+def case_wm_frames(ctx, res):
+    """A window keeps the last finished frame, never one still being drawn."""
+    with ctx.boot("frames") as b:
+        if not booted(b, res):
+            return
+        if not compile_lines(b, res, "/tmp/s.c", BURST_PROBE, "/tmp/s",
+                             "burst_probe"):
+            return
+        w = Browser(b)
+        last = {"a": b"\xff\xee\x00", "b": b"\x00\xee\xff"}
+
+        def drag(x, y, x1, y1, button=1):
+            w.move(x, y)
+            b.cmd("mouse_button %d" % button, 0.15)
+            w.move(x1, y1)
+            b.cmd("mouse_button 0", 0.2)
+
+        def filled(name, x, y, x1, y1, timeout=20):
+            def test():
+                b.serdrain()
+                w.look()
+                data = ppm_pixels(w.path)
+                return all(data[(row * 1024 + x) * 3:(row * 1024 + x1) * 3]
+                           == last[name] * (x1 - x) for row in range(y, y1))
+            return until(test, timeout)
+
+        b.serdrain()
+        b.send("wm")
+        if not res.check("starts", b.wait_text(PROMPT, 20)):
+            return
+        w.move(4, 4)
+        b.send("/tmp/s a &")
+        res.check("last_frame", filled("a", 192, 184, 832, 584))
+        time.sleep(0.5)
+        w.move(400, 400)
+        w.move(4, 4)
+        res.check("unfinished_stays_hidden",
+                  filled("a", 192, 184, 832, 584, 1))
+
+        drag(188, 400, 40, 400)
+        w.move(4, 4)
+        res.check("last_frame_resized", filled("a", 44, 184, 832, 584))
+
+        drag(300, 181, 300, 401, 2)
+        w.tap(900, 230)
+        b.send("/tmp/s b &")
+        time.sleep(0.3)
+        drag(41, 650, 81, 650)
+        w.move(4, 4)
+        res.check("both_finish_b", filled("b", 192, 184, 832, 360))
+        res.check("both_finish_a", filled("a", 90, 600, 820, 740))
+
+        w.tap(900, 230)
+        ask(b, res, "killall -KILL s", PROMPT, 10, "killed")
+        time.sleep(0.5)
+        w.move(4, 4)
+        res.check("windows_gone",
+                  b.color_count(b.shot("gone"), tuple(last["a"])) == 0
+                  and b.color_count(b.shot("gone"), tuple(last["b"])) == 0)
+
+
+def case_bao(ctx, res):
+    """The tiling desktop gives every window a tile and takes it back."""
+    with ctx.boot("bao") as b:
+        if not booted(b, res):
+            return
+        if not compile_lines(b, res, "/tmp/size.c", ROWS_PROBE, "/tmp/size",
+                             "size_probe"):
+            return
+        w = Browser(b)
+
+        def pixel(x, y):
+            b.serdrain()
+            w.look()
+            at = (y * 1024 + x) * 3
+            return ppm_pixels(w.path)[at:at + 3]
+
+        b.serdrain()
+        b.send("bao")
+        if not res.check("starts", b.wait_text(PROMPT, 20)):
+            return
+        ask(b, res, "/tmp/size", "rows=44 cols=83", 10, "fills_screen")
+        b.serdrain()
+        b.send("abaco")
+        res.check("program_tiled", until(
+            lambda: pixel(400, 755) == b"\xdc\xdc\xdc", 10))
+        b.ser.sendall(b"\x1b")
+        time.sleep(0.3)
+        b.ser.sendall(b"q")
+        res.check("back_to_shell", b.wait_text(PROMPT, 10))
+        ask(b, res, "/tmp/size", "rows=44 cols=83", 10, "fills_again")
+
+
+def case_wm(ctx, res):
+    """The menu opens on the empty desktop and acts on the window picked."""
+    menu, edge, idle = (0xEA, 0xFF, 0xEA), (0x55, 0xAA, 0xAA), (0x9E, 0xEE, 0xEE)
+    new, resize, move, delete, hide, leave, first = range(7)
+    with ctx.boot("wm") as b:
+        if not booted(b, res):
+            return
+        if not compile_lines(b, res, "/tmp/r.c", REPAINT_PROBE, "/tmp/r",
+                             "repaint_probe"):
+            return
+        if not compile_lines(b, res, "/tmp/size.c", ROWS_PROBE, "/tmp/size",
+                             "size_probe"):
+            return
+        w = Browser(b)
+
+        def snap():
+            b.serdrain()
+            time.sleep(0.2)
+            w.look()
+            return ppm_pixels(w.path)
+
+        def count(rgb):
+            snap()
+            return b.color_count(w.path, rgb)
+
+        def place():
+            data = snap()
+            at = next(i for i in range(0, len(data), 3)
+                      if data[i:i + 3] == bytes(edge)) // 3
+            return at % 1024, at // 1024
+
+        def pick(item):
+            w.tap(40, 30, 2)
+            w.tap(80, 30 + 14 + 20 * item)
+
+        def drag(x, y, x1, y1, button=1):
+            w.move(x, y)
+            b.cmd("mouse_button %d" % button, 0.15)
+            w.move(x1, y1)
+            time.sleep(0.2)
+            b.cmd("mouse_button 0", 0.2)
+
+        def shells():
+            b.serdrain()
+            b.send("ps")
+            time.sleep(0.5)
+            return b.serial().rsplit("ush> ps", 1)[-1].count("/sh")
+
+        b.serdrain()
+        b.send("wm")
+        if not res.check("starts", b.wait_text(PROMPT, 20)):
+            return
+        ask(b, res, "/tmp/size", "rows=22 cols=80", 10, "program_size")
+        w.move(500, 400)
+        b.serdrain()
+        b.send("clear")
+        b.send("seq 1 60")
+        b.wait_text("60", 10)
+        bottom = snap()
+        for _ in range(3):
+            b.cmd("mouse_move 0 0 1", 0.2)
+        res.check("wheel_scrolls_back", snap() != bottom)
+        for _ in range(3):
+            b.cmd("mouse_move 0 0 -1", 0.2)
+        res.check("wheel_returns", snap() == bottom)
+        w.move(500, 400)
+        w.tap(500, 400, 2)
+        res.check("no_menu_in_window", count(menu) == 0)
+        w.tap(40, 30, 2)
+        res.check("menu_stays_open", count(menu) > 5000)
+        w.tap(400, 40)
+        res.check("click_away_closes", count(menu) == 0)
+        before = shells()
+
+        def pointer(x, y):
+            w.move(x, y)
+            data = snap()
+            return b"".join(data[(row * 1024 + x - 6) * 3:
+                                 (row * 1024 + x + 8) * 3]
+                            for row in range(y - 6, y + 8))
+
+        arrow = pointer(600, 100)
+        tools = {}
+        for item in (resize, move, delete, hide):
+            pick(item)
+            tools[item] = pointer(600, 100)
+            w.tap(600, 100)
+            res.check("tool_%d_puts_back" % item,
+                      pointer(600, 100) == arrow)
+
+        pick(new)
+        tools[new] = pointer(600, 100)
+        res.check("own_pointer_each",
+                  len(set(tools.values()) | {arrow}) == 6)
+        b.serdrain()
+        drag(300, 60, 700, 180)
+        res.check("new_shell", b.wait_text("user shell", 10))
+        ask(b, res, "/tmp/size", "rows=7 cols=31", 10, "swept_size")
+        res.check("one_more_shell", shells() == before + 1)
+        res.check("one_current", count(edge) > 0 and count(idle) > 0)
+
+        b.send("sleep 500")
+        time.sleep(0.5)
+        pick(hide)
+        w.tap(400, 100)
+        res.check("hidden", count(idle) == 0)
+        b.serdrain()
+        b.send("echo below$((1+1))")
+        res.check("focus_moves_on", b.wait_text("below2", 10))
+        pick(first)
+        res.check("shown_again", count(idle) > 0)
+        pick(delete)
+        w.tap(400, 100)
+        time.sleep(0.5)
+        res.check("delete_kills", shells() == before)
+        res.check("child_killed", "sleep 500" not in
+                  b.serial().rsplit("ush> ps", 1)[-1])
+
+        pick(resize)
+        w.move(900, 500)
+        b.cmd("mouse_button 1", 0.15)
+        w.move(500, 400)
+        res.check("tool_kept_while_used", pointer(500, 100) == tools[resize])
+        w.move(500, 400)
+        b.cmd("mouse_button 0", 0.2)
+        res.check("arrow_after_use", pointer(600, 100) == arrow)
+        ask(b, res, "/tmp/size", "rows=15 cols=46", 10, "resized")
+        pick(move)
+        drag(100, 300, 200, 400)
+        spot = place()
+        res.check("moved", spot == (122, 304), str(spot))
+        drag(200, 420, 260, 460)
+        drag(300, 420, 360, 460, 2)
+        res.check("drag_inside_is_not_move", place() == spot)
+        drag(300, 305, 340, 325, 2)
+        spot = place()
+        res.check("border_moves", spot == (162, 324), str(spot))
+
+        opened = True
+        for _ in range(12):
+            b.serdrain()
+            b.send("abaco")
+            opened = opened and until(
+                lambda: count((0xDC, 0xDC, 0xDC)) > 9000, 8)
+            b.ser.sendall(b"\x1b")
+            time.sleep(0.3)
+            b.ser.sendall(b"q")
+            opened = opened and b.wait_text(PROMPT, 8)
+        res.check("many_launches", opened)
+
+        b.send("/tmp/r &")
+        time.sleep(0.5)
+        pick(new)
+        w.tap(20, 250)
+        time.sleep(1)
+        b.send("ls /bin")
+        time.sleep(1)
+        pick(move)
+        drag(500, 400, 560, 330)
+        pick(resize)
+        drag(200, 300, 150, 350)
+        w.tap(40, 700, 2)
+        w.tap(600, 720)
+        shots = []
+        until(lambda: shots.append(snap()) or shots[-1] != shots[0], 8)
+        res.check("repainted", shots[-1] != shots[0])
+        res.check("nothing_stale", max(
+            abs(p - q) for p, q in zip(shots[-1], shots[0])) <= 1)
+
+        pick(leave)
+        b.serdrain()
+        b.send("echo console$((1+1))")
+        res.check("exit_to_console", b.wait_text("console2", 10))
+        b.send("wm")
+        res.check("starts_again", b.wait_text("user shell", 20))
+        b.serdrain()
+        b.send("killall -KILL wm")
+        time.sleep(1)
+        b.send("echo alive$((1+1))")
+        res.check("survives_kill", b.wait_text("alive2", 10))
+        res.check("console_back", count((0x77, 0x77, 0x77)) == 0)
 
 
 def mei_raw(b, data, pause=0.15):
@@ -1190,8 +1663,8 @@ def case_mei(ctx, res):
         if not open_mei(b, res, "/tmp/mei.txt", "mei_open_wide"):
             return
         mei_raw(b, b"Q" * 90, 0.5)
+        res.check("mei_wide_line_col", b.wait_text("col 91", 15))
         s = b.serial().replace("\r", "")
-        res.check("mei_wide_line_col", "col 91" in s)
         res.check("mei_wide_scroll", "<" in s and ">" in s)
         mei_raw(b, b"\x11")
         mei_raw(b, b"\x11")
@@ -1237,6 +1710,52 @@ def case_net(ctx, res):
                 pass
             conn.close()
 
+    def tcp_half():
+        srv = socket.socket()
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("0.0.0.0", 19003))
+        srv.listen(5)
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            try:
+                data = b""
+                while True:
+                    part = conn.recv(4096)
+                    if not part:
+                        break
+                    data += part
+                conn.sendall(b"final:" + data)
+            except OSError:
+                pass
+            conn.close()
+
+    def tcp_bulk():
+        srv = socket.socket()
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("0.0.0.0", 19004))
+        srv.listen(5)
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            try:
+                data = b""
+                while True:
+                    part = conn.recv(8192)
+                    if not part:
+                        break
+                    data += part
+                conn.sendall(b"got:%d\n" % len(data))
+                conn.sendall(bytes(i & 0xFF for i in range(131072)))
+                conn.sendall(b"END\n")
+            except OSError:
+                pass
+            conn.close()
+
     def udp_echo():
         srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -1268,6 +1787,8 @@ def case_net(ctx, res):
 
     threading.Thread(target=tcp_echo, daemon=True).start()
     threading.Thread(target=udp_echo, daemon=True).start()
+    threading.Thread(target=tcp_half, daemon=True).start()
+    threading.Thread(target=tcp_bulk, daemon=True).start()
     threading.Thread(
         target=lambda: HTTPServer(("0.0.0.0", 18080), Page).serve_forever(),
         daemon=True).start()
@@ -1284,6 +1805,11 @@ def case_net(ctx, res):
         ask(b, res, "dhcp", "dhcp: got 10.0.2.", 30, "dhcp")
         ask(b, res, "ping -c 2 10.0.2.2", "2 received", 20, "ping")
         ask(b, res, "nslookup localhost", "-> 127.0.0.1", 15, "nslookup")
+        ask(b, res, "nslookup nonexistent.invalid", "cannot resolve", 20,
+            "nslookup_fail")
+        ask(b, res, "nc 10.0.2.2 1", "nc: connect failed", 15, "nc_refused")
+        ask(b, res, "httpget http://10.0.2.2:1/", "cannot fetch", 15,
+            "httpget_fail")
 
         # The browser first: its serial history then proves the tags went.
         b.send("www http://10.0.2.2:18080/page")
@@ -1314,15 +1840,1488 @@ def case_net(ctx, res):
 
         ask(b, res, "httpget http://10.0.2.2:18080/page",
             "bunixwebpage", 20, "httpget")
+        if compile_lines(b, res, "/tmp/hc.c", SHTEST_PROBE, "/tmp/hc",
+                         "halfclose_compile"):
+            ask(b, res, "/tmp/hc", "c=1 d=1 r=10 data=final:ping", 20,
+                "halfclose_reply")
+            ask(b, res, "netstat", "time-wait", 15, "netstat_timewait")
+        if compile_lines(b, res, "/tmp/bulk.c", BULK_PROBE, "/tmp/bulk",
+                         "bulk_compile"):
+            ask(b, res, "/tmp/bulk",
+                "c=1 d=1 left=0 line=got:65536 total=131076 ok=1 tail=END",
+                30, "bulk_transfer")
         ask(b, res, "netstat", "addr 10.0.2.15", 15, "netstat")
         s = b.serial()
         res.check("net_no_duplicate_prompt", "ush> ush>" not in s)
+
+
+def serve(handler):
+    import threading
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+
+    def loop():
+        while True:
+            conn, _ = srv.accept()
+            try:
+                handler(conn)
+            except OSError:
+                pass
+            conn.close()
+
+    threading.Thread(target=loop, daemon=True).start()
+    return srv.getsockname()[1]
+
+
+def bulk_server(conn):
+    data = b""
+    while True:
+        part = conn.recv(8192)
+        if not part:
+            break
+        data += part
+    conn.sendall(b"got:%d\n" % len(data))
+    conn.sendall(bytes(i & 0xFF for i in range(131072)) + b"END\n")
+
+
+def echo_server(conn):
+    while True:
+        data = conn.recv(4096)
+        if not data:
+            return
+        conn.sendall(b"echo:" + data)
+
+
+def until(test, timeout=10):
+    end = time.time() + timeout
+    while time.time() < end:
+        if test():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def case_net_loss(ctx, res):
+    from ether import ACK, Wire
+    with Wire(services={19004: serve(bulk_server)}) as w, \
+            ctx.boot("loss", extra=w.args()) as b:
+        if not booted(b, res):
+            return
+        lost = []
+        w.drop_in = lambda kind, n: kind == "syn" and len(lost) < 2 \
+            and not lost.append(n)
+        if not compile_lines(b, res, "/tmp/bulk.c", BULK_PROBE, "/tmp/bulk",
+                             "bulk_compile"):
+            return
+        bulk = "c=1 d=1 left=0 line=got:65536 total=131076 ok=1 tail=END"
+        ask(b, res, "/tmp/bulk", bulk, 40, "syn_loss")
+        res.check("syn_retried", len(lost) == 2)
+        w.drop_in = lambda kind, n: kind == "data" and n % 9 == 0
+        w.drop_out = lambda kind, n: n % 7 == 0
+        ask(b, res, "/tmp/bulk", bulk, 60, "loss_both_ways")
+        w.drop_in = lambda kind, n: False
+        w.drop_out = lambda kind, n: False
+        w.swap_out = lambda n: n % 3 == 0
+        started = time.time()
+        ask(b, res, "/tmp/bulk", bulk, 40, "reordering")
+        res.note("reordered_seconds", round(time.time() - started, 1))
+        w.swap_out = lambda n: False
+
+        if compile_lines(b, res, "/tmp/slow.c", SLOW_PROBE, "/tmp/slow",
+                         "slow_compile"):
+            mark = len(w.segments)
+            ask(b, res, "/tmp/slow", "slow total=131082 ok=1", 40,
+                "slow_reader")
+            low = min(g[4] for g in w.segments[mark:] if g[3] == ACK)
+            res.check("window_closed", low < 1460, "lowest %d" % low)
+
+
+def case_net_tcp(ctx, res):
+    from ether import ACK, FIN, RST, SYN, Wire
+    with Wire(services={7: serve(echo_server), 9: "silent"}) as w, \
+            ctx.boot("tcp", extra=w.args()) as b:
+        if not booted(b, res):
+            return
+        mark = len(w.segments)
+        started = time.time()
+        ask(b, res, "nc 10.0.2.2 9", "nc: connect failed", 20,
+            "connect_timeout")
+        res.check("connect_timeout_bounded", time.time() - started < 15)
+        res.check("connect_retried", sum(
+            1 for g in w.segments[mark:] if g[3] == SYN) >= 3)
+        ask(b, res, "nc 10.0.2.2 10", "nc: connect failed", 5, "refused")
+
+        b.send("nc 10.0.2.2 7")
+        res.check("nc_open", until(lambda: any(
+            k[1] == 7 for k in w.conns)))
+        time.sleep(0.5)
+        key = [k for k in w.conns if k[1] == 7][-1]
+        conn = w.conns[key]
+        w.tcp(key, conn.nxt + 0x20000, conn.rcv, RST)
+        b.send("stillopen")
+        res.check("blind_reset_ignored", b.wait_text("echo:stillopen", 10))
+        w.tcp(key, conn.nxt, conn.rcv, RST)
+        b.send("")
+        ask(b, res, "echo afterreset", "afterreset", 10, "reset_ends_nc")
+
+        if not compile_lines(b, res, "/tmp/hold.c", HOLD_PROBE, "/tmp/hold",
+                             "hold_compile"):
+            return
+        mark = len(w.segments)
+        b.send("/tmp/hold &")
+        res.check("job_connected", until(lambda: any(
+            g[0][1] == 7 and g[3] == ACK for g in w.segments[mark:])))
+        if compile_lines(b, res, "/tmp/thief.c", THIEF_PROBE, "/tmp/thief",
+                         "thief_compile"):
+            ask(b, res, "/tmp/thief", "stolen=0", 10, "socket_ownership")
+        ask(b, res, "netstat", "established", 10, "job_still_open")
+        mark = len(w.segments)
+        ask(b, res, "killall -KILL hold", PROMPT, 10, "job_killed")
+        res.check("kill_closes_tcp", until(lambda: any(
+            g[0][1] == 7 and g[3] & (FIN | RST) for g in w.segments[mark:])))
+
+
+def case_net_udp(ctx, res):
+    from ether import Wire
+    names = {"host.test": "10.0.2.9"}
+    with Wire(names=names, lease=8) as w, \
+            ctx.boot("udp", extra=w.args()) as b:
+        if not booted(b, res):
+            return
+        ask(b, res, "ping -c 2 10.0.2.2", "2 received", 15, "ping")
+        res.check("guest_arps", w.arp_seen > 0)
+        ask(b, res, "ping -c 2 8.8.8.8", "2 received", 15, "ping_routed")
+        ask(b, res, "ifconfig", "arp 10.0.2.2 ", 10, "gateway_cached")
+        res.check("no_offlink_arp", "arp 8.8.8.8" not in b.serial())
+        before = len(w.icmp)
+        w.ip("10.0.2.2", "10.0.2.15", 1,
+             b"\x08\x00\xe5\xca\x12\x34\x00\x01")
+        res.check("idle_echo_reply", until(lambda: any(
+            p[0] == 0 for _, p in w.icmp[before:]), 5))
+        w.udp("10.0.2.2", 5000, "10.0.2.15", 4242, b"x")
+        res.check("port_unreachable", until(lambda: any(
+            p[0] == 3 and p[1] == 3 for _, p in w.icmp[before:]), 5))
+        b.cmd("set_link n0 off")
+        ask(b, res, "ifconfig", "link down", 10, "link_down")
+        ask(b, res, "ping -c 1 10.0.2.2", "0 received", 10, "ping_no_link")
+        b.cmd("set_link n0 on", 1.0)
+        ask(b, res, "ifconfig", "link up", 10, "link_up")
+        ask(b, res, "ping -c 1 10.0.2.2", "1 received", 10, "ping_relinked")
+
+        ask(b, res, "nslookup host.test", "host.test -> 10.0.2.9", 10, "dns")
+        ask(b, res, "nslookup missing.test", "cannot resolve", 3,
+            "dns_nxdomain")
+        a_rec = b"\0\1\0\1\0\0\0\x3c\0\4"
+
+        def reply(q, ask_, answers, count, flags=b"\x81\x80"):
+            return (q[:2] + flags + b"\0\1" + bytes([0, count])
+                    + b"\0\0\0\0" + ask_ + answers)
+
+        def cname(name, q, ask_):
+            alias = b"\3www\5alias\0"
+            return [reply(q, ask_, b"\xc0\x0c\0\5\0\1\0\0\0\x3c"
+                          + bytes([0, len(alias)]) + alias + alias + a_rec
+                          + bytes([10, 0, 2, 44]), 2)]
+
+        def forged(name, q, ask_):
+            bad = b"\xc0\x0c" + a_rec + bytes([6, 6, 6, 6])
+            good = b"\xc0\x0c" + a_rec + bytes([10, 0, 2, 45])
+            other = ask_.replace(b"host", b"evil")
+            return [reply(bytes([q[0] ^ 1, q[1]]), ask_, bad, 1),
+                    reply(q, other, bad, 1), b"\0" * 5,
+                    reply(q, ask_, good, 1)]
+
+        def broken(name, q, ask_):
+            return [reply(q, ask_, b"\x3f" + b"a" * 9, 9)]
+
+        def looped(name, q, ask_):
+            return [reply(q, ask_, b"\xc0\x0c\0\5\0\1\0\0\0\x3c\xff\xff",
+                          200)]
+
+        silent = []
+        for name, hook, want in [
+                ("dns_cname", cname, "-> 10.0.2.44"),
+                ("dns_forged", forged, "-> 10.0.2.45"),
+                ("dns_truncated", broken, "cannot resolve"),
+                ("dns_bad_length", looped, "cannot resolve"),
+                ("dns_retry", lambda *a: None if len(silent) > 1
+                 else silent.append(1) or [], "-> 10.0.2.9")]:
+            w.dns_hook = hook
+            ask(b, res, "nslookup host.test", want, 10, name)
+        w.dns_hook = lambda *a: []
+        started = time.time()
+        ask(b, res, "nslookup host.test", "cannot resolve", 12,
+            "dns_timeout")
+        res.check("dns_timeout_bounded", time.time() - started < 9)
+        w.dns_hook = None
+
+        w.offer = "10.0.2.77"
+        b.send("dhcp -d &")
+        res.check("dhcp_lease", b.wait_text(
+            "dhcp: got 10.0.2.77 mask 255.255.255.0 gw 10.0.2.2 dns 10.0.2.3"
+            " lease 8s", 15))
+        res.check("dhcp_from_zero", w.dhcp_seen[0][1] == "0.0.0.0")
+        res.check("dhcp_renewed", b.wait_text("dhcp: renewed 10.0.2.77", 10))
+        res.check("dhcp_renew_unicast", w.dhcp_seen[-1][1:3]
+                  == ("10.0.2.77", "10.0.2.77"))
+        w.nak = True
+        w.offer = "10.0.2.78"
+        res.check("dhcp_refused", b.wait_text("dhcp: got 10.0.2.78", 20))
+        b.serdrain()
+        ask(b, res, "killall dhcp", PROMPT, 10, "dhcp_stopped")
+        ask(b, res, "ping -c 1 10.0.2.2", "1 received", 10, "ping_new_addr")
+        ask(b, res, "nc 127.0.0.1 7", "connect failed", 5, "no_loopback")
+
+
+def case_net_ids(ctx, res):
+    from ether import Wire
+    with Wire() as w, ctx.boot("ids", extra=w.args("e1000-82545em")) as b:
+        if booted(b, res):
+            ask(b, res, "ping -c 2 10.0.2.2", "2 received", 15, "ping_82545em")
+    with Wire() as w, ctx.boot("bridge", extra=(
+            "-device", "pci-bridge,id=br0,chassis_nr=1") + tuple(
+            x.replace("netdev=n0", "netdev=n0,bus=br0,addr=3")
+            for x in w.args())) as b:
+        if booted(b, res):
+            ask(b, res, "ping -c 2 10.0.2.2", "2 received", 15, "ping_bridged")
+    with ctx.boot("none", extra=("-nic", "none")) as b:
+        if booted(b, res):
+            res.check("no_nic", "net:       none" in b.serial())
+            ask(b, res, "ping -c 1 10.0.2.2", "no socket", 10, "ping_no_nic")
+
+
+class Pki:
+    def __init__(self, path):
+        self.path = path
+        os.makedirs(path, exist_ok=True)
+        self.ca = self.authority("ca")
+        self.rogue = self.authority("rogue")
+
+    def file(self, name):
+        return os.path.join(self.path, name)
+
+    def run(self, *args):
+        subprocess.run(("openssl",) + args, check=True, cwd=self.path,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def authority(self, name):
+        self.run("req", "-x509", "-newkey", "ec", "-pkeyopt",
+                 "ec_paramgen_curve:P-256", "-nodes", "-keyout", name + ".key",
+                 "-out", name + ".pem", "-days", "3650", "-subj",
+                 "/CN=" + name, "-addext", "keyUsage=critical,keyCertSign")
+        return self.file(name + ".pem")
+
+    def cert(self, name, host, ca="ca", key="ec", dates=None):
+        with open(self.file(name + ".ext"), "w") as f:
+            f.write("subjectAltName=DNS:%s\nbasicConstraints=CA:FALSE\n"
+                    % host)
+        kind = ("rsa:2048",) if key == "rsa" else (
+            "ec", "-pkeyopt", "ec_paramgen_curve:P-256")
+        self.run("req", "-newkey", *kind, "-nodes", "-keyout", name + ".key",
+                 "-out", name + ".csr", "-subj", "/CN=" + host)
+        span = ("-days", "3650") if dates is None else (
+            "-not_before", dates[0], "-not_after", dates[1])
+        self.run("x509", "-req", "-in", name + ".csr", "-CA", ca + ".pem",
+                 "-CAkey", ca + ".key", "-CAcreateserial", "-out",
+                 name + ".pem", "-extfile", name + ".ext", *span)
+        return self.file(name + ".pem"), self.file(name + ".key")
+
+
+def web(pages, tls=None, version=None):
+    import ssl
+    import threading
+    context = None
+    if tls:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(*tls)
+        if version:
+            context.minimum_version = version
+            context.maximum_version = version
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(16)
+    seen = []
+
+    def one(conn):
+        conn.settimeout(30)
+        try:
+            if context:
+                conn = context.wrap_socket(conn, server_side=True)
+            data = b""
+            while b"\r\n\r\n" not in data:
+                part = conn.recv(4096)
+                if not part:
+                    return
+                data += part
+            path = data.split(b" ")[1].decode()
+            seen.append((path, data))
+            reply = pages(path) if callable(pages) else pages.get(path)
+            if reply is None:
+                reply = page(b"not here", status="404 Not Found")
+            for part in reply if isinstance(reply, list) else [reply]:
+                if isinstance(part, float):
+                    time.sleep(part)
+                else:
+                    conn.sendall(part)
+            if context:
+                conn = conn.unwrap()
+        except (OSError, ValueError):
+            pass
+        finally:
+            conn.close()
+
+    def loop():
+        while True:
+            conn, _ = srv.accept()
+            threading.Thread(target=one, args=(conn,), daemon=True).start()
+
+    threading.Thread(target=loop, daemon=True).start()
+    return srv.getsockname()[1], seen
+
+
+def page(body, status="200 OK", headers=(), kind="text/html"):
+    head = ["HTTP/1.1 " + status, "Content-Type: " + kind,
+            "Content-Length: %d" % len(body)] + list(headers)
+    return "\r\n".join(head).encode() + b"\r\n\r\n" + body
+
+
+def add_ca(b, res, path):
+    if not ask(b, res, "mkdir /mnt/etc", "created", 10, "ca_dir"):
+        return False
+    with open(path) as f:
+        return write_lines(b, res, "/mnt/etc/ca.pem", f.read().splitlines(),
+                           "ca written")
+
+
+def case_http(ctx, res):
+    from ether import Wire
+    big = bytes(i * 7 & 0xFF for i in range(200000))
+    raw = b"HTTP/1.1 200 OK\r\n"
+    chunks = b"Transfer-Encoding: chunked\r\n\r\n"
+    pages = {
+        "/": page(b"rootpage"),
+        "/missing": page(b"gonepage", "404 Not Found"),
+        "/chunked": [raw + chunks + b"5\r\nchu", 0.1, b"nk\r\n", 0.1,
+                     b"A;x=y\r\ned-is-good\r\n0\r\nTrailer: 1\r\n\r\n"],
+        "/badchunk": raw + chunks + b"zz\r\nhello\r\n0\r\n\r\n",
+        "/cutchunk": raw + chunks + b"20\r\nhello",
+        "/cut": raw + b"Content-Length: 100\r\n\r\nonlythis",
+        "/badlength": raw + b"Content-Length: 12x\r\n\r\nhello",
+        "/until": raw + b"\r\nuntil-close",
+        "/lf": b"HTTP/1.0 200 OK\nX: y\n\nbare-newlines",
+        "/early": b"HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\n"
+                  + page(b"after-early"),
+        "/huge": raw + b"X: " + b"a" * 9000 + b"\r\n\r\nhello",
+        "/garbage": b"\x00\x01\x02 not http at all\r\n\r\n",
+        "/empty": b"",
+        "/a/b/start": page(b"", "302 Found", ["Location: ../up?q=1"]),
+        "/a/up?q=1": page(b"moved-here"),
+        "/abs": page(b"", "301 Moved Permanently",
+                     ["Location: http://other.test/landed"]),
+        "/loop": page(b"", "302 Found", ["Location: /loop"]),
+        "/ftp": page(b"", "302 Found", ["Location: ftp://x/y"]),
+        "/big": page(big),
+        "/links": page(b'<p>linkpage</p><a href="sub/x.html">one</a>'
+                       b'<a href="?q=2">two</a><a href="//other.test/z">'
+                       b'three</a><a href="mailto:a@b">four</a>'),
+        "/sub/x.html": page(b"subpage"),
+        "/links?q=2": page(b"querypage"),
+    }
+    port, seen = web(pages)
+    other, _ = web({"/landed": page(b"landed-elsewhere"),
+                    "/z": page(b"schemeless")})
+    names = {"web.test": "10.0.2.9", "other.test": "10.0.2.10"}
+    services = {("10.0.2.9", 80): port, ("10.0.2.10", 80): other,
+                ("10.0.2.9", 81): "silent"}
+    with Wire(names=names, services=services) as w, \
+            ctx.boot("http", extra=w.args()) as b:
+        if not booted(b, res):
+            return
+        for path, want in [
+                ("", "rootpage"), ("/missing", "gonepage"),
+                ("/chunked", "chunked-is-good"),
+                ("/until", "until-close"), ("/lf", "bare-newlines"),
+                ("/early", "after-early"),
+                ("/a/b/start", "moved-here"), ("/abs", "landed-elsewhere"),
+                ("/badchunk", "bad chunked reply"),
+                ("/cutchunk", "cut short"), ("/cut", "cut short"),
+                ("/badlength", "bad content length"),
+                ("/huge", "headers are too long"),
+                ("/garbage", "not HTTP"), ("/empty", "cut short"),
+                ("/loop", "too many redirects"),
+                ("/ftp", "moved to a bad address")]:
+            ask(b, res, "httpget http://web.test" + path, want, 15,
+                "http_" + (path.strip("/").replace("/", "_") or "root"))
+        res.check("http_host", b"\r\nHost: web.test\r\n" in seen[0][1])
+        ask(b, res, "httpget http://nowhere.test/", "cannot find that host",
+            10, "http_no_host")
+        ask(b, res, "httpget -o /tmp/big http://web.test/big", PROMPT, 30,
+            "http_save")
+        want = "%d" % len(big)
+        ask(b, res, "wc -c /tmp/big", want, 10, "http_saved_size")
+        ask(b, res, "httpget -o /tmp/cut http://web.test/cut", "cut short",
+            10, "http_save_cut")
+        ask(b, res, "stat /tmp/cut", "stat: ", 10, "http_no_partial")
+        ask(b, res, "httpget -o /tmp/no http://web.test/missing",
+            "answered 404", 10, "http_save_status")
+
+        b.send("www web.test/links")
+        res.check("www_links", b.wait_text("[4] mailto:a@b", 15))
+        b.send("1")
+        res.check("www_relative", b.wait_text("subpage", 10))
+        b.send("/links")
+        res.check("www_absolute", b.wait_text("linkpage", 10))
+        b.send("2")
+        res.check("www_query", b.wait_text("querypage", 10))
+        b.send("/links")
+        res.check("www_again", b.wait_text("linkpage", 10))
+        b.send("4")
+        res.check("www_not_web", b.wait_text("bad address", 10))
+        b.send("3")
+        res.check("www_schemeless", b.wait_text("schemeless", 10))
+        ask(b, res, "q", PROMPT, 10, "www_done")
+
+
+def case_https(ctx, res):
+    import ssl
+    from ether import Wire
+    if not shutil.which("openssl"):
+        raise SkipCase("openssl not found")
+    pki = Pki(ctx.host_path("pki"))
+    pages = {"/": page(b"securepage")}
+    hosts = {
+        "ec.test": web(pages, pki.cert("ec", "ec.test")),
+        "rsa.test": web(pages, pki.cert("rsa", "rsa.test", key="rsa")),
+        "a.wild.test": web(pages, pki.cert("wild", "*.wild.test")),
+        "wrong.test": web(pages, pki.cert("wrong", "right.test")),
+        "expired.test": web(pages, pki.cert(
+            "expired", "expired.test",
+            dates=("20200101000000Z", "20210101000000Z"))),
+        "future.test": web(pages, pki.cert(
+            "future", "future.test",
+            dates=("20900101000000Z", "20910101000000Z"))),
+        "rogue.test": web(pages, pki.cert("evil", "rogue.test", ca="rogue")),
+        "new.test": web(pages, pki.cert("new", "new.test"),
+                        ssl.TLSVersion.TLSv1_3),
+    }
+    pki.run("req", "-x509", "-newkey", "ec", "-pkeyopt",
+            "ec_paramgen_curve:P-256", "-nodes", "-keyout", "self.key",
+            "-out", "self.pem", "-days", "3650", "-subj", "/CN=self.test",
+            "-addext", "subjectAltName=DNS:self.test")
+    hosts["self.test"] = web(pages, (pki.file("self.pem"),
+                                     pki.file("self.key")))
+    names, services = {}, {}
+    for i, (name, (port, _)) in enumerate(hosts.items()):
+        names[name] = "10.0.2.%d" % (20 + i)
+        services[(names[name], 443)] = port
+    disk = ctx.disk("https.img")
+    with Wire(names=names, services=services) as w, ctx.boot(
+            "https", disk=disk, extra=("-cpu", "max") + w.args()) as b:
+        if not booted(b, res):
+            return
+        ask(b, res, "httpget https://ec.test/", "not from a known authority",
+            20, "https_unknown_ca")
+        if not add_ca(b, res, pki.ca):
+            return
+        for host, want in [
+                ("ec", "securepage"), ("rsa", "securepage"),
+                ("a.wild", "securepage"), ("wrong", "for another host"),
+                ("expired", "expired or is not valid yet"),
+                ("future", "expired or is not valid yet"),
+                ("rogue", "not from a known authority"),
+                ("self", "not from a known authority"),
+                ("new", "share no secure settings")]:
+            ask(b, res, "httpget https://%s.test/" % host, want, 20,
+                "https_" + host.replace(".", "_"))
+        for host in ("wrong", "expired", "future", "rogue", "self"):
+            res.check("https_%s_sent_nothing" % host,
+                      not hosts[host + ".test"][1])
+        ask(b, res, "httpget https://10.0.2.20/", "for another host", 20,
+            "https_by_address")
+
+
+def case_https_use(ctx, res):
+    from ether import Wire
+    if not shutil.which("openssl"):
+        raise SkipCase("openssl not found")
+    pki = Pki(ctx.host_path("pki"))
+    big = bytes(i * 7 & 0xFF for i in range(200000))
+    secure, _ = web({"/": page(b"securepage"), "/big": page(big),
+                     "/cut": b"HTTP/1.1 200 OK\r\nContent-Length: 99"
+                             b"\r\n\r\nshort",
+                     "/down": page(b"", "302 Found",
+                                   ["Location: http://plain.test/"])},
+                    pki.cert("ec", "ec.test"))
+    plain, plain_seen = web({"/": page(b"plainpage"),
+                             "/up": page(b"", "301 Moved Permanently",
+                                         ["Location: https://ec.test/"])})
+    names = {"ec.test": "10.0.2.20", "plain.test": "10.0.2.21"}
+    services = {("10.0.2.20", 443): secure, ("10.0.2.21", 80): plain}
+    disk = ctx.disk("https.img")
+    with Wire(names=names, services=services) as w, ctx.boot(
+            "https", disk=disk, extra=("-cpu", "max") + w.args()) as b:
+        if not booted(b, res) or not add_ca(b, res, pki.ca):
+            return
+        ask(b, res, "httpget https://ec.test/down", "refused to leave HTTPS",
+            20, "https_no_downgrade")
+        res.check("https_plain_not_asked", not plain_seen)
+        ask(b, res, "httpget http://plain.test/up", "securepage", 20,
+            "http_to_https")
+        ask(b, res, "httpget https://ec.test/cut", "cut short", 20,
+            "https_cut")
+        ask(b, res, "httpget -o /tmp/big https://ec.test/big", PROMPT, 30,
+            "https_save")
+        ask(b, res, "cksum /tmp/big", "%d %d /tmp/big" % (cksum(big),
+                                                          len(big)),
+            10, "https_saved_bytes")
+        b.send("www https://ec.test/")
+        res.check("https_www", b.wait_text("securepage", 20))
+        ask(b, res, "q", PROMPT, 10, "https_www_done")
+    with Wire(names=names, services=services) as w, ctx.boot(
+            "norng", extra=("-cpu", "qemu64") + w.args()) as b:
+        if booted(b, res):
+            ask(b, res, "httpget https://ec.test/", "no secure random", 20,
+                "https_needs_rng")
+
+
+def cksum(data):
+    total = 0
+    for byte in data:
+        total = (total << 1 | total >> 15) & 0xFFFF
+        total = total + byte & 0xFFFF
+    return total
+
+
+RENAME_PROBE = [
+    "#include <stdio.h>",
+    "#include <string.h>",
+    "#include <syscalls.h>",
+    "int main(int c,char**v){",
+    'long r=syscall4(SYS_RENAME,(uint64_t)v[1],strlen(v[1]),(uint64_t)v[2],strlen(v[2]));',
+    'printf("rename=%ld\\n",r);',
+    "return 0;",
+    "}",
+]
+
+
+def small_disk(ctx, name, room):
+    with ctx.boot("probe", disk=ctx.disk("probe.img")) as b:
+        b.wait_text(PROMPT, 45)
+        b.send("cat /proc/disk")
+        b.wait_text("last error", 10)
+        start = int(re.search(r"filesystem at (\d+)", b.serial()).group(1))
+    return ctx.disk(name, str(start * SECT + room))
+
+
+def case_storage(ctx, res):
+    disk = small_disk(ctx, "storage.img", 5 << 20)
+    with ctx.boot("storage", disk=disk) as b:
+        if not booted(b, res):
+            return
+        ask(b, res, 'write /mnt/keep "old contents\\n"', "wrote 13", 10,
+            "keep_written")
+        if not compile_lines(b, res, "/tmp/ren.c", RENAME_PROBE, "/tmp/ren",
+                             "rename_compile"):
+            return
+        ask(b, res, "dd if=/dev/urandom of=/mnt/a bs=16384 count=1", PROMPT,
+            10, "seed")
+        started = time.time()
+        ask(b, res, "dd if=/dev/zero of=/mnt/big bs=16384 count=128; echo bigdone",
+            "\nbigdone", 30, "append_2m")
+        res.note("append_seconds", round(time.time() - started, 1))
+        ask(b, res, "wc -c /mnt/big", "2097152 ", 15, "append_size")
+        ask(b, res, "dd if=/dev/zero of=/mnt/fill bs=65536 count=400",
+            "dd: cannot write /mnt/fill", 60, "disk_full")
+        ask(b, res, "cp /mnt/big /mnt/copy", "cp: cannot write", 30,
+            "full_copy")
+        ask(b, res, "fsck", "no problems found", 30, "fsck_full")
+        ask(b, res, "cat /mnt/keep", "old contents", 10, "keep_survives")
+        ask(b, res, "rm /mnt/fill", "removed", 10, "fill_removed")
+        ask(b, res, "cp /mnt/big /mnt/copy", "copied /mnt/big to /mnt/copy",
+            30, "space_reused")
+        ask(b, res, "cmp /mnt/big /mnt/copy && echo same", "\nsame", 20,
+            "copy_matches")
+        ask(b, res, 'write /mnt/fresh "new contents\\n"', "wrote 13", 10,
+            "fresh_written")
+        ask(b, res, "/tmp/ren /mnt/fresh /mnt/keep", "rename=1", 10,
+            "rename_over")
+        ask(b, res, "cat /mnt/keep", "new contents", 10, "rename_content")
+        ask(b, res, "/tmp/ren /mnt/none /mnt/keep", "rename=0", 10,
+            "rename_missing")
+        ask(b, res, "/tmp/ren /mnt/keep /mnt", "rename=0", 10, "rename_dir")
+        ask(b, res, "/tmp/ren /mnt/keep /tmp/keep", "rename=0", 10,
+            "rename_across")
+        ask(b, res, "fsck", "no problems found", 30, "fsck_after")
+        ask(b, res, "sync", PROMPT, 10, "sync")
+    with ctx.boot("storage2", disk=disk) as b:
+        if not booted(b, res):
+            return
+        ask(b, res, "cat /mnt/keep", "new contents", 10, "rename_persisted")
+        ask(b, res, "cmp /mnt/big /mnt/copy && echo same", "\nsame", 20,
+            "copy_persisted")
+        ask(b, res, "ls /mnt", "keep", 10, "listing")
+        res.check("source_gone", "fresh" not in b.serial().split("ls /mnt")[-1])
+
+
+class Repo:
+    HOST = "raw.githubusercontent.com"
+    ROOT = "/odxnoj-sh/bunix-pkgs/main/"
+
+    def __init__(self, ctx):
+        if not shutil.which("openssl"):
+            raise SkipCase("openssl not found")
+        self.pki = Pki(ctx.host_path("pki"))
+        self.files = {}
+        self.port, self.seen = web(self.reply,
+                                   self.pki.cert("raw", self.HOST))
+        self.names = {self.HOST: "10.0.2.30"}
+        self.services = {("10.0.2.30", 443): self.port}
+
+    def reply(self, path):
+        data = self.files.get(path[len(self.ROOT):])
+        if data is None or isinstance(data, list):
+            return data
+        return page(data, kind="application/octet-stream")
+
+    def add(self, name, version, image, about="a test package", files=(),
+            arch="x86_64", abi="1", needs="", sums=None):
+        base = "packages/%s/%s/" % (name, version)
+        everything = [("executable.elf", image)] + list(files)
+        text = ["name " + name, "version " + version, "arch " + arch,
+                "abi " + abi, "exec executable.elf", "about " + about]
+        if needs:
+            text.append("needs " + needs)
+        for fname, data in everything:
+            digest = hashlib.sha256(data).hexdigest()
+            text.append("file %s %d %s" % (fname, len(data), sums or digest))
+            self.files[base + fname] = data
+        self.files[base + "manifest"] = "\n".join(text).encode() + b"\n"
+        rows = self.files.get("index", b"").decode().splitlines()
+        rows.append("%s %s %s" % (name, version, about))
+        self.files["index"] = "\n".join(rows).encode() + b"\n"
+
+    def boot(self, ctx, tag, disk, extra=()):
+        from ether import Wire
+        wire = Wire(names=self.names, services=self.services)
+        return wire, ctx.boot(tag, disk=disk, extra=("-cpu", "max")
+                              + wire.args() + tuple(extra))
+
+
+def built(name):
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "build", name), "rb") as f:
+        return f.read()
+
+
+def case_bnuy(ctx, res):
+    repo = Repo(ctx)
+    hello, other = built("elf_hello"), built("elf_hostname")
+    repo.add("demo", "1.0", hello, "greets the user",
+             files=[("NOTES", b"first notes\n"), ("OLD", b"goes away\n")],
+             needs="missinglib")
+    repo.add("tool", "0.9", other, "names the machine")
+    repo.add("ls", "1.0", hello, "wants to replace ls")
+    disk = ctx.disk("bnuy.img")
+    wire, guest = repo.boot(ctx, "bnuy", disk)
+    with wire, guest as b:
+        if not booted(b, res) or not add_ca(b, res, repo.pki.ca):
+            return
+        ask(b, res, "demo", "unknown command: demo", 10, "not_yet")
+        ask(b, res, "bnuy install demo", "run bnuy update", 10, "no_index")
+        ask(b, res, "bnuy repo list", "https://" + repo.HOST + repo.ROOT, 10,
+            "repo_list")
+        ask(b, res, "bnuy repo set http://plain.test/x",
+            "must start with https://", 10, "repo_https_only")
+        ask(b, res, "bnuy update", "3 packages listed", 20, "update")
+        ask(b, res, "bnuy search GREETS", "demo 1.0  greets the user", 10,
+            "search")
+        ask(b, res, "bnuy search zebra", "nothing matches", 10,
+            "search_none")
+        ask(b, res, "bnuy info demo", "installed  no", 10, "info_before")
+        ask(b, res, "bnuy install demo", "installed demo 1.0", 20, "install")
+        res.check("needs_shown",
+                  "demo needs missinglib" in b.serial() or
+                  b.wait_text("demo needs missinglib", 5))
+        ask(b, res, "demo", "hello", 10, "runs_by_name")
+        ask(b, res, "which demo", "demo: /mnt/apps/demo/demo", 10, "which")
+        ask(b, res, "type demo", "an installed program", 10, "type")
+        ask(b, res, "demo | wc -l", "1", 10, "in_a_pipe")
+        ask(b, res, "cat /mnt/apps/demo/NOTES", "first notes", 10,
+            "extra_file")
+        ask(b, res, "reg", "demo /mnt/apps/demo/demo bnuy", 10, "registered")
+        ask(b, res, "reg rm demo", "use bnuy", 10, "reg_leaves_it")
+        ask(b, res, "bnuy install demo", "already installed", 10,
+            "duplicate")
+        ask(b, res, "bnuy install ls", "is a command of the system", 10,
+            "builtin_kept")
+        ask(b, res, "bnuy install nothere", "no package called nothere", 10,
+            "unknown_package")
+        ask(b, res, "bnuy install demo 7.7", "does not have packages/demo",
+            10, "unknown_version")
+        ask(b, res, "bnuy install tool 0.9", "installed tool 0.9", 20,
+            "install_version")
+        ask(b, res, "tool", "bunix", 10, "second_program")
+        ask(b, res, "bnuy list", "tool 0.9", 10, "list")
+        repo.add("demo", "1.9", hello, "greets the user")
+        repo.add("demo", "1.10", other, "names it now",
+                 files=[("NOTES", b"second notes\n")])
+        ask(b, res, "bnuy update", "5 packages listed", 20, "update_again")
+        ask(b, res, "bnuy upgrade", "installed demo 1.10", 20, "upgrade")
+        ask(b, res, "demo", "bunix", 10, "upgraded_program")
+        ask(b, res, "cat /mnt/apps/demo/NOTES", "second notes", 10,
+            "upgraded_file")
+        ask(b, res, "stat /mnt/apps/demo/OLD", "stat: ", 10,
+            "old_file_gone")
+        ask(b, res, "bnuy info demo", "installed  1.10", 10, "info_after")
+        ask(b, res, "fsck", "no problems found", 30, "fsck")
+        ask(b, res, "sync", "disk flushed", 10, "sync")
+    wire, guest = repo.boot(ctx, "again", disk)
+    with wire, guest as b:
+        if not booted(b, res):
+            return
+        ask(b, res, "demo", "bunix", 10, "after_reboot")
+        ask(b, res, "write /mnt/apps/tool/mine \"kept\\n\"", "wrote 5", 10,
+            "user_file")
+        ask(b, res, "bnuy remove tool", "it has other files", 10,
+            "remove_keeps_user_files")
+        ask(b, res, "tool", "unknown command: tool", 10, "removed_program")
+        ask(b, res, "bnuy remove demo", "removed demo", 10, "remove")
+        ask(b, res, "demo", "unknown command: demo", 10, "removed_demo")
+        ask(b, res, "reg", "reg: empty", 10, "unregistered")
+        ask(b, res, "bnuy remove demo", "demo is not installed", 10,
+            "remove_twice")
+        ask(b, res, "stat /mnt/apps/demo", "stat: ", 10, "directory_gone")
+        ask(b, res, "fsck", "no problems found", 30, "fsck_after")
+
+
+def case_bnuy_bad(ctx, res):
+    repo = Repo(ctx)
+    hello = built("elf_hello")
+
+    def patched(at, value):
+        return hello[:at] + value + hello[at + len(value):]
+
+    repo.add("good", "1.0", hello)
+    repo.add("badsum", "1.0", hello, sums="ab" * 32)
+    repo.add("arm", "1.0", hello, arch="aarch64")
+    repo.add("oldabi", "1.0", hello, abi="99")
+    repo.add("armelf", "1.0", patched(18, b"\xb7\x00"))
+    repo.add("elf32", "1.0", patched(4, b"\x01"))
+    repo.add("text", "1.0", b"#!/bin/sh\necho hi\n" * 9)
+    repo.add("entry", "1.0", patched(24, b"\0" * 8))
+    repo.add("torn", "1.0", hello)
+    repo.files["packages/torn/1.0/executable.elf"] = [
+        page(hello)[:len(hello) // 2]]
+    repo.add("long", "1.0", hello)
+    repo.files["packages/long/1.0/executable.elf"] = [
+        b"HTTP/1.1 200 OK\r\n\r\n" + hello + b"more"]
+    repo.add("path", "1.0", hello)
+    m = repo.files["packages/path/1.0/manifest"]
+    repo.files["packages/path/1.0/manifest"] = m.replace(
+        b"file executable.elf", b"file ../../../usr/lib/x 1 " + b"a" * 64
+        + b"\nfile executable.elf")
+    repo.add("liar", "1.0", hello)
+    repo.files["packages/liar/1.0/manifest"] = \
+        repo.files["packages/good/1.0/manifest"]
+    repo.add("nofile", "1.0", hello)
+    del repo.files["packages/nofile/1.0/executable.elf"]
+    disk = ctx.disk("bad.img")
+    wire, guest = repo.boot(ctx, "bad", disk)
+    with wire, guest as b:
+        if not booted(b, res):
+            return
+        ask(b, res, "bnuy update", "not from a known authority", 20,
+            "untrusted_repository")
+        if not add_ca(b, res, repo.pki.ca):
+            return
+        ask(b, res, "bnuy update", "13 packages listed", 20, "update")
+        for name, want in [
+                ("badsum", "does not match its checksum"),
+                ("arm", "is for aarch64, not x86_64"),
+                ("oldabi", "another version of Bunix"),
+                ("armelf", "is not a program for this machine"),
+                ("elf32", "is not a program for this machine"),
+                ("text", "is not a program for this machine"),
+                ("entry", "is not a program for this machine"),
+                ("torn", "the download stopped"),
+                ("long", "does not match its checksum"),
+                ("path", "is not valid"), ("liar", "is not valid"),
+                ("nofile", "does not have")]:
+            ask(b, res, "bnuy install " + name, want, 20, "bad_" + name)
+            ask(b, res, name, "unknown command: " + name, 10,
+                name + "_not_runnable")
+        ask(b, res, "ls /mnt/apps", "registry", 10, "apps_listing")
+        listing = b.serial().split("ls /mnt/apps")[-1]
+        res.check("no_leftovers", "badsum" not in listing
+                  and "torn" not in listing)
+        ask(b, res, "bnuy install good", "installed good 1.0", 20, "good")
+        repo.files["index"] = b"good one ../x\nbad/name 1.0 x\n"
+        ask(b, res, "bnuy update", "package list is not valid", 20,
+            "bad_index")
+        ask(b, res, "bnuy info good", "installed  1.0", 10, "old_index_kept")
+    with ctx.boot("nodisk") as b:
+        if booted(b, res):
+            ask(b, res, "bnuy list", "bnuy: no disk", 10, "no_disk")
+
+
+def case_bnuy_full(ctx, res):
+    repo = Repo(ctx)
+    repo.add("good", "1.0", built("elf_hello"))
+    repo.add("huge", "1.0", built("elf_hostname") + bytes(3 << 19))
+    disk = small_disk(ctx, "full.img", 3 << 20)
+    wire, guest = repo.boot(ctx, "full", disk)
+    with wire, guest as b:
+        if not booted(b, res) or not add_ca(b, res, repo.pki.ca):
+            return
+        ask(b, res, "bnuy update", "2 packages listed", 20, "update")
+        ask(b, res, "bnuy install good", "installed good 1.0", 20, "good")
+        ask(b, res, "dd if=/dev/zero of=/mnt/fill bs=65536 count=400",
+            "dd: cannot write", 60, "fill")
+        ask(b, res, "bnuy install huge", "the disk is full", 40, "disk_full")
+        ask(b, res, "good", "hello", 10, "good_still_runs")
+        ask(b, res, "stat /mnt/apps/huge", "stat: ", 10, "huge_gone")
+        ask(b, res, "rm /mnt/fill", "removed", 10, "freed")
+        ask(b, res, "bnuy install huge", "installed huge 1.0", 40,
+            "huge_after_freeing")
+        ask(b, res, "huge", "bunix", 10, "huge_runs")
+        ask(b, res, "fsck", "no problems found", 30, "fsck")
+
+
+def case_doom_package(ctx, res):
+    repo = Repo(ctx)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    built_repo = os.path.join(root, "build", "repo")
+    if not os.path.exists(os.path.join(built_repo, "index")):
+        raise SkipCase("run make packages first")
+    for top, _, files in os.walk(built_repo):
+        for name in files:
+            path = os.path.join(top, name)
+            with open(path, "rb") as f:
+                repo.files[os.path.relpath(path, built_repo)] = f.read()
+    wad = os.environ.get("DOOM_WAD", os.path.join(root, "build", "doom1.wad"))
+    disk = ctx.disk("doom.img")
+    wire, guest = repo.boot(ctx, "doom", disk)
+    with wire, guest as b:
+        if os.path.exists(wad):
+            with open(wad, "rb") as f:
+                port, _ = web({"/doom1.wad": page(f.read())})
+            wire.names["wad.test"] = "10.0.2.31"
+            wire.services[("10.0.2.31", 80)] = port
+        if not booted(b, res) or not add_ca(b, res, repo.pki.ca):
+            return
+        ask(b, res, "doom", "unknown command: doom", 10, "not_in_kernel")
+        ask(b, res, "bnuy update", "1 packages listed", 20, "update")
+        if not ask(b, res, "bnuy install doom", "installed doom 1.0", 60,
+                   "install"):
+            return
+        ask(b, res, "doom", "no WAD file", 15, "asks_for_wad")
+        if not os.path.exists(wad):
+            raise SkipCase("no WAD: set DOOM_WAD to run the game")
+        ask(b, res, "httpget -o /mnt/apps/doom/doom1.wad "
+            "http://wad.test/doom1.wad && echo saved", "\nsaved", 60,
+            "wad_copied")
+        if not ask(b, res, "doom", "I_InitGraphics", 60, "doom_spawned"):
+            return
+        res.check("doom_visible", until(
+            lambda: Boot.colored(b.shot("doom")) > 0, 20))
+        b.cmd("sendkey f10")
+        b.cmd("sendkey y")
+        if not res.check("doom_returned", b.wait_text(PROMPT, 30)):
+            return
+        ask(b, res, "uname -a", "Bunix 0.1 x86_64", 15, "shell_after_doom")
+        ask(b, res, "ps", PROMPT, 15, "ps_after_doom")
+        ask(b, res, "bnuy remove doom", "it has other files", 10, "remove")
+        ask(b, res, "doom", "unknown command: doom", 10, "gone")
+        ask(b, res, "ls /mnt/apps/doom", "doom1.wad", 10, "wad_kept")
+
+
+class Browser:
+    W, H = 640, 400
+
+    def __init__(self, b):
+        self.b = b
+        self.path = os.path.join(b.dir, b.tag + "-abaco.ppm")
+        self.pointer = None
+
+    def start(self, line):
+        self.b.serdrain()
+        self.b.send("wm")
+        if not self.b.wait_text("ush> ", 20):
+            return False
+        self.move(4, 4)
+        self.b.send(line)
+        return until(lambda: "Quit" in self.look()[0], 20)
+
+    def look(self):
+        if os.path.exists(self.path):
+            os.unlink(self.path)
+        self.b.cmd("screendump " + self.path, 0.1)
+        until(lambda: os.path.exists(self.path) and
+              os.path.getsize(self.path) >= ppm_expected_size(self.path) > 0,
+              5)
+        full = ppm_size(self.path)
+        self.x = (full[0] - self.W - 8) // 2 + 4
+        self.y = (full[1] - self.H - 8) // 2 + 4
+        spots = [(4, 2), (56, 22)]
+        spots += [(18, 44 + 16 * i) for i in range(21)] + [(4, 383)]
+        return ppm_text(self.path, [(self.x + x, self.y + y)
+                                    for x, y in spots], 51)
+
+    def body(self):
+        return "\n".join(self.look()[2:-1])
+
+    def keys(self, data):
+        self.b.ser.sendall(data)
+
+    def shows(self, *needles, timeout=15):
+        def test():
+            self.last = "\n".join(self.look())
+            return all(n in self.last for n in needles)
+        found = until(test, timeout)
+        if not found:
+            print("wanted", needles, "in\n" + self.last)
+        return found
+
+    def go(self, url, *needles, timeout=15):
+        self.keys(b"l" + url.encode() + b"\n")
+        return self.shows(*needles, timeout=timeout)
+
+    def move(self, x, y):
+        if self.pointer is None:
+            for _ in range(6):
+                self.b.cmd("mouse_move -200 -200", 0.05)
+            self.pointer = (0, 0)
+        while self.pointer != (x, y):
+            step = [max(-100, min(100, to - at))
+                    for to, at in zip((x, y), self.pointer)]
+            self.b.cmd("mouse_move %d %d" % tuple(step), 0.05)
+            self.pointer = tuple(at + d for at, d in zip(self.pointer, step))
+
+    def tap(self, x, y, button=1):
+        self.move(x, y)
+        self.b.cmd("mouse_button %d" % button, 0.15)
+        self.b.cmd("mouse_button 0", 0.1)
+
+    def click(self, x, y, button=1):
+        self.tap(self.x + x, self.y + y, button)
+        self.move(4, 4)
+
+    def click_text(self, needle, button=1):
+        for i, row in enumerate(self.look()[2:-1]):
+            if needle in row:
+                self.click(18 + 12 * row.index(needle) + 6,
+                           44 + 16 * i + 8, button)
+                return True
+        return False
+
+
+ABACO_PAGE = b"""<!DOCTYPE html><HTML><head><title>Front &amp; centre</title>
+<style>p { color: red }</style><script>if (a < b) document.write("no")</script>
+</head><body><!-- hidden > words --><h1>Big heading</h1>
+<p>Some <b>bold</b>
+   text, &lt;tag&gt; caf&eacute; caf\xc3\xa9 &#8220;quoted&#x201d; a&nbsp;b
+<p>line one<br>line two
+<ul><li>apple<li><p>pear</p><ul><li>nested</ul></ul><ol><li>first<li>second</ol>
+<table><tr><th>Name</th><th>Size</th></tr><tr><td><p>alpha</p></td><td>12</td>
+</tr></table><hr><pre>
+a  b
+  c</pre>
+<a href="two.html">next to it</a> <img src="x.png" alt="a cat">
+</body></html>"""
+
+ABACO_LINKS = b"""<title>Links</title><a href="../up.html?a=1&amp;b=2">up</a>
+<a href='/root.html'>root</a> <a href=//w.test/host.html>host</a>
+<a href="?q=2">query</a> <a href="mailto:x@y.z">mail</a>
+<a href="#end">jump</a><br>""" + b"filler<br>" * 60 + b"<p id=end>the end"
+
+ABACO_BROKEN = [
+    b"<p>before <a href=\"x>after</p><b>more",
+    b"<<p>a < b && c &bogus; &#xZZ; &#99999999; &amp",
+    b"</ul></ul></table></a><li>loose<td>cell<tr><h1>head<p>plain",
+    b"<title>never closed<p>shown",
+    b"text<!-- never closed <p>gone",
+    b"\x00\xff\xfe\xc3 bytes \xe2\x82<",
+    b"<" + b"b" * 5000 + b">long name <a" + b" x" * 9000 + b">many",
+    b"<ul>" * 3000 + b"deep" + b"</ul>" * 4000 + b"out",
+    b"open tag <a href=",
+]
+
+
+def case_abaco(ctx, res):
+    from ether import Wire
+    long_page = b"".join(b"<p>row %d of the long page" % i
+                         for i in range(6000))
+    files = {
+        "/": page(ABACO_PAGE), "/two.html": page(b"<h2>Second</h2>two"),
+        "/dir/links.html": page(ABACO_LINKS), "/up.html?a=1&b=2":
+        page(b"went up"), "/root.html": page(b"at the root"),
+        "/host.html": page(b"host page"),
+        "/dir/links.html?q=2": page(b"query page"),
+        "/plain.txt": page(b"a <b>\n\n  raw", kind="text/plain"),
+        "/long.html": page(long_page),
+        "/base.html": page(b"<base href=/dir/><a href=links.html>based</a>"),
+    }
+    for i, text in enumerate(ABACO_BROKEN):
+        files["/bad%d" % i] = page(text)
+    port, seen = web(files)
+    wire = Wire(names={"w.test": "10.0.2.9"}, services={80: port})
+    with wire, ctx.boot("abaco", extra=wire.args()) as b:
+        if not booted(b, res):
+            return
+        ask(b, res, "abaco w.test", "no desktop", 10, "needs_desktop")
+        w = Browser(b)
+        if not res.check("window", w.start("abaco w.test")):
+            return
+        res.check("loaded", w.shows("http://w.test/", "Front & centre"))
+        text = w.body()
+        res.note("page", text.splitlines())
+        for name, want in [
+                ("heading", "Big heading\n\nSome bold text, <tag> cafe cafe"),
+                ("entities", "\"quoted\" a b"),
+                ("line_break", "line one\nline two\n"),
+                ("lists", "  * apple\n  * pear\n    * nested\n"),
+                ("numbered", "  1. first\n  2. second\n"),
+                ("table", "Name            Size\nalpha           12"),
+                ("preformatted", "a  b\n  c")]:
+            res.check(name, want in text)
+        res.check("nothing_hidden_shown", "hidden" not in text
+                  and "color" not in text and "write" not in text)
+        res.check("image_text", w.shows("next to it [a cat]") or
+                  (w.keys(b"\x1b[4~") or w.shows("next to it [a cat]")))
+        w.keys(b"\t")
+        res.check("link_target", w.shows("two.html"))
+        w.keys(b"\n")
+        res.check("relative_link", w.shows("w.test/two.html", "Second\n\ntwo"))
+        w.keys(b"b")
+        res.check("back", w.shows("next to it") and
+                  w.look()[1].split()[0] == "http://w.test/")
+        w.keys(b"f")
+        res.check("forward", w.shows("w.test/two.html", "two"))
+        w.keys(b"f")
+        res.check("no_more", w.shows("this is the last page"))
+        had = len(seen)
+        w.keys(b"r")
+        res.check("reload", until(lambda: len(seen) == had + 1))
+
+        res.check("typed_url", w.go("w.test/dir/links.html", "up root host"))
+        for i, (path, want) in enumerate([
+                ("/up.html?a=1&b=2", "went up"),
+                ("/root.html", "at the root"), ("/host.html", "host page"),
+                ("/dir/links.html?q=2", "query page")]):
+            w.keys(b"\t" * (i + 1) + b"\n")
+            res.check("link_%d" % i, w.shows(want) and seen[-1][0] == path)
+            w.keys(b"b")
+            w.shows("up root host")
+        w.keys(b"\t" * 5 + b"\n")
+        res.check("mail_refused", w.shows("cannot open mailto:"))
+        had = len(seen)
+        w.keys(b"\t\n")
+        res.check("anchor", w.shows("the end") and len(seen) == had)
+        w.go("w.test/base.html", "based")
+        w.keys(b"\t\n")
+        res.check("base", w.shows("up root host"))
+        res.check("plain_text", w.go("w.test/plain.txt", "a <b>\n\n  raw"))
+
+        for i, (want, foot) in enumerate([
+                ("before after\n\nmore", ""), ("<\n\na < b && c &bogus; &#xZZ;", ""),
+                ("* loose", ""), ("shown", "never closed"), ("text", ""),
+                ("bytes", ""), ("long name many", ""), ("deep", ""),
+                ("open tag", "")]):
+            res.check("broken_%d" % i, w.go("w.test/bad%d" % i, "/bad%d" % i,
+                                            want, foot))
+
+        res.check("long_page", w.go("w.test/long.html", "row 0 of"))
+        w.keys(b"\x1b[6~")
+        res.check("page_down", w.shows("row 15 of"))
+        w.keys(b"\x1b[4~")
+        res.check("page_end", w.shows("row 5999 of"))
+        w.keys(b"\x1b[1~")
+        res.check("page_home", w.shows("row 0 of"))
+        w.keys(b"q")
+        res.check("quit", b.wait_text(PROMPT, 10))
+        res.check("window_gone", "Quit" not in w.look()[0])
+        ask(b, res, "version", "Bunix 0.1", 15, "shell_after")
+
+
+def case_abaco_mouse(ctx, res):
+    from ether import Wire
+    files = {
+        "/a": page(b"<title>A</title>page a <a href=/b>to b</a>"),
+        "/b": page(b"<title>B</title>page b"),
+        "/long": page(b"".join(b"<p>row %d end" % i for i in range(300))),
+        "/big": page(b"word " * 230000),
+    }
+    port, seen = web(files)
+    wire = Wire(names={"w.test": "10.0.2.9"}, services={80: port})
+    with wire, ctx.boot("mouse", extra=wire.args()) as b:
+        if not booted(b, res):
+            return
+        w = Browser(b)
+        if not res.check("window", w.start("abaco w.test/a &")):
+            return
+        res.check("loaded", w.shows("page a to b"))
+        res.check("click_link", w.click_text("to b") and w.shows("page b"))
+        w.click(4 + 12, 10)
+        res.check("click_back", w.shows("page a to b"))
+        w.click(4 + 12 * 5, 10)
+        res.check("click_forward", w.shows("page b"))
+        w.click(4 + 12, 10)
+        w.shows("page a")
+        res.check("right_click_new_page", w.click_text("to b", 2)
+                  and w.shows("page b", "2/2"))
+        w.click(4 + 12 * 21, 10)
+        res.check("next_page", w.shows("page a", "1/2"))
+        w.click(4 + 12 * 26, 10)
+        res.check("close_page", w.shows("page b", "1/1"))
+        w.click(200, 30)
+        w.keys(b"w.test/long\n")
+        res.check("click_url", w.shows("row 0 end"))
+        w.click(5, 44 + 335)
+        res.check("scroll_bar", w.shows("row 299 end"))
+
+        w.keys(b"\x1b[1~")
+        w.shows("row 0 end")
+        w.move(500, 400)
+        b.cmd("mouse_move 0 0 -1", 0.3)
+        res.check("wheel_down", w.shows("row 6 end")
+                  and "row 0 end" not in " ".join(w.look()))
+        b.cmd("mouse_move 0 0 1", 0.3)
+        res.check("wheel_up", w.shows("row 0 end"))
+        w.keys(b"\x1b[4~")
+
+        w.tap(60, 330)
+        b.send("abaco w.test/a")
+        res.check("second_window", w.shows("page a to b", "1/1"))
+        w.keys(b"\t\n")
+        res.check("second_follows", w.shows("page b"))
+        w.keys(b"q")
+        b.wait_text(PROMPT, 5)
+
+        def free_frames():
+            w.tap(60, 330)
+            b.send("cat /proc/mem")
+            b.wait_text("frames free ", 5)
+            time.sleep(0.2)
+            n = int(re.findall(r"frames free (\d+)", b.serial())[-1])
+            w.tap(400, 190)
+            return n
+
+        w.tap(400, 190)
+        res.check("first_kept", w.shows("row 299 end"))
+        res.check("too_long", w.go("w.test/big", "over 1 MB"))
+        before = free_frames()
+        for i in range(4):
+            w.keys(b"b")
+            w.shows("row 299 end")
+            w.keys(b"f")
+            w.shows("over 1 MB")
+        after = free_frames()
+        res.note("frames", (before, after))
+        res.check("memory_reused", before == after)
+        res.check("still_answers", w.go("w.test/b", "page b"))
+
+
+JPEG = (
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcg"
+    "LikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYV"
+    "FSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09P"
+    "T09PT0//wAARCAAgADADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAT/xAAU"
+    "EAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAb/xAAUEQEAAAAA"
+    "AAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCsBJqoAAAAAAAAAB//2Q==")
+PROGRESSIVE = (
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcg"
+    "LikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYV"
+    "FSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09P"
+    "T09PT0//wgARCAAgADADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAT/xAAV"
+    "AQEBAAAAAAAAAAAAAAAAAAAABf/aAAwDAQACEAMQAAABnFiYAAAAB//EABQQAQAAAAAA"
+    "AAAAAAAAAAAAAED/2gAIAQEAAQUCR//EABQRAQAAAAAAAAAAAAAAAAAAACD/2gAIAQMB"
+    "AT8BX//EABQRAQAAAAAAAAAAAAAAAAAAACD/2gAIAQIBAT8BX//EABQQAQAAAAAAAAAA"
+    "AAAAAAAAAED/2gAIAQEABj8CR//EABQQAQAAAAAAAAAAAAAAAAAAAED/2gAIAQEAAT8h"
+    "R//aAAwDAQACAAMAAAAQAAAAAA//xAAUEQEAAAAAAAAAAAAAAAAAAAAg/9oACAEDAQE/"
+    "EF//xAAUEQEAAAAAAAAAAAAAAAAAAAAg/9oACAECAQE/EF//xAAUEAEAAAAAAAAAAAAA"
+    "AAAAAABA/9oACAEBAAE/EEf/2Q==")
+GIF = (
+    "R0lGODdhKAAYAIEAAACgAAAAAAAAAAAAACwAAAAAKAAYAEAINAABCBxIsKDBgwgTKlzI"
+    "sKHDhxAjSpxIsaLFixgzatzIsaPHjyBDihxJsqTJkyhTqlzpMCAAOw==")
+
+
+def png(width, height, pixel):
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data +
+                struct.pack(">I", zlib.crc32(kind + data)))
+    rows = (b"\0" + bytes(pixel) * width) * height
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(
+        ">IIBBBBB", width, height, 8, {3: 2, 4: 6}[len(pixel)], 0, 0, 0)) +
+        chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def case_abaco_pics(ctx, res):
+    import base64
+    from ether import Wire
+    raw = {
+        "/red.png": png(40, 30, (255, 0, 0)),
+        "/wide.png": png(2000, 100, (0, 0, 255)),
+        "/half.png": png(50, 20, (0, 0, 0, 51)),
+        "/dot.png": png(1, 1, (0, 255, 255)),
+        "/flat.jpg": base64.b64decode(JPEG),
+        "/late.jpg": base64.b64decode(PROGRESSIVE),
+        "/leaf.gif": base64.b64decode(GIF),
+        "/cut.png": png(40, 30, (255, 0, 255))[:60],
+        "/junk.png": b"\x89PNG\r\n\x1a\n" + b"\xff" * 3000,
+        "/huge.png": png(8000, 4000, (255, 0, 255)),
+        "/tall.png": png(100, 1600, (128, 64, 0)),
+    }
+    files = {name: page(data, kind="image/x") for name, data in raw.items()}
+    files["/"] = page(b"""<p>before<img src=red.png alt="a red box">after
+        <p><img src=dot.png><a href=next.html><img src=leaf.gif></a>
+        <p><img src="flat.jpg"> <img src=late.jpg><br><img src=half.png>
+        <p>last words""")
+    files["/next.html"] = page(b"next page")
+    files["/bad.html"] = page(b"""<img src=cut.png alt=one><p>
+        <img src=junk.png alt=two><p><img src=huge.png alt=three><p>
+        <img src=none.png alt=four><p><img alt=five><p>
+        <img src="mailto:x" alt=six><p><img src=red.png alt=seven>done""")
+    files["/size.html"] = page(b"""<img src=red.png width=80><p>
+        <img src=red.png width=10 height=60><p><img src=wide.png>""")
+    files["/many.html"] = page(b"<img src=tall.png>" * 40 + b"<p>end")
+    port, seen = web(files)
+    wire = Wire(names={"w.test": "10.0.2.9"}, services={80: port})
+    with wire, ctx.boot("pics", extra=wire.args()) as b:
+        if not booted(b, res):
+            return
+        w = Browser(b)
+        if not res.check("window", w.start("abaco w.test")):
+            return
+
+        def count(rgb):
+            w.look()
+            return b.color_count(w.path, rgb)
+
+        def painted(name, rgb, want, timeout=15):
+            ok = until(lambda: count(rgb) == want, timeout)
+            res.check(name, ok, "" if ok else str(count(rgb)))
+
+        painted("png", (255, 0, 0), 1200)
+        painted("gif", (0, 160, 0), 40 * 24 - 2 * (40 + 22))
+        res.check("jpeg", until(lambda: ppm_near(
+            w.look() and w.path, (250, 120, 10)) == 48 * 32))
+        res.check("progressive_jpeg", until(lambda: ppm_near(
+            w.look() and w.path, (10, 120, 250)) == 48 * 32))
+        painted("alpha", (204, 204, 204), 1000)
+        text = w.body()
+        res.check("text_around", text.startswith("before\n")
+                  and "\nafter\n" in text and "last words" in text
+                  and "red box" not in text)
+        w.click(18 + 20, 44 + 16 * 6 + 8)
+        res.check("click_picture", w.shows("next page"))
+        res.check("pictures_gone", count((255, 0, 0)) == 0)
+        w.keys(b"b")
+        painted("back", (255, 0, 0), 1200)
+
+        w.go("w.test/bad.html", "[one]")
+        painted("good_after_bad", (255, 0, 0), 1200, 20)
+        res.check("alt_kept", w.shows("[one]", "[two]", "[three]", "[four]",
+                                      "[six]", "done"))
+        w.go("w.test/size.html", "w.test/size.html")
+        painted("sizes", (255, 0, 0), 80 * 60 + 10 * 60)
+        painted("shrunk", (0, 0, 255), 612 * 30)
+        w.go("w.test/red.png", "w.test/red.png")
+        painted("opened_directly", (255, 0, 0), 1200)
+        res.check("junk_reported", w.go("w.test/junk.png",
+                                        "cannot read this picture"))
+
+        w.go("w.test/many.html", "w.test/many.html")
+        res.check("all_fetched", until(lambda: sum(
+            p == "/tall.png" for p, _ in seen) == 40, 30))
+        w.keys(b"\x1b[4~")
+        res.check("scrolls", w.shows("end"))
+        w.keys(b"r")
+        res.check("reload_keeps_place", until(lambda: sum(
+            p == "/tall.png" for p, _ in seen) == 80, 30)
+            and w.shows("end") and count((128, 64, 0)) > 0)
+        w.keys(b"r")
+        time.sleep(0.5)
+        w.keys(b"\x1b")
+        had = len(seen)
+        time.sleep(1)
+        res.check("esc_stops", len(seen) <= had + 1)
+        res.check("still_answers", w.go("w.test/next.html", "next page"))
+
+
+def case_abaco_web(ctx, res):
+    import json
+    from ether import Wire
+    if not shutil.which("openssl"):
+        raise SkipCase("openssl not found")
+    pki = Pki(ctx.host_path("pki"))
+    hits = [{"URL": "http://w.test/hit", "Title": "Tom &amp; J\u00e9rry",
+             "Snippet": "from the page", "Description": ""},
+            {"URL": "https://good.test/", "Title": "",
+             "Snippet": "no", "Description": "about \"it\""},
+            {"NextOffset": 24, "Extra": [1, {"a": [None]}, "x"]}]
+    replies = {
+        "/json/?q=plan+9%26c": page(json.dumps(hits).encode(),
+                                    kind="application/json"),
+        "/json/?q=plan+9%26c&p=2": page(b"[]", kind="application/json"),
+        "/json/?q=broken": page(b'[{"URL": "http://w.test/", "Tit',
+                                kind="application/json"),
+        "/json/?q=wrong": page(b"<html>sorry", kind="application/json"),
+        "/json/?q=busy": page(b"try later", "503 Unavailable"),
+    }
+    wiby, asked = web(replies, pki.cert("wiby", "wiby.me"))
+    good, _ = web({"/": page(b"<p>over https")},
+                  pki.cert("good", "good.test"))
+    fake, _ = web({"/": page(b"<p>never shown")},
+                  pki.cert("fake", "fake.test", ca="rogue"))
+    plain, _ = web({
+        "/hit": page(b"found it"), "/moved": page(
+            b"", "302 Found", ["Location: https://good.test/"]),
+        "/cut": [page(b"x" * 900)[:400]],
+        "/zip": page(b"PK", kind="application/zip"),
+        "/stall": [page(b"y" * 90000)[:40000], 30.0]})
+    wire = Wire(names={"w.test": "10.0.2.9", "wiby.me": "10.0.2.31",
+                       "good.test": "10.0.2.32", "fake.test": "10.0.2.33"},
+                services={("10.0.2.9", 80): plain, ("10.0.2.31", 443): wiby,
+                          ("10.0.2.32", 443): good,
+                          ("10.0.2.33", 443): fake})
+    with wire, ctx.boot("web", disk=ctx.disk("web.img"),
+                        extra=("-cpu", "max") + wire.args()) as b:
+        if not booted(b, res) or not add_ca(b, res, pki.ca):
+            return
+        w = Browser(b)
+        if not res.check("window", w.start("abaco")):
+            return
+        res.check("home", w.shows("Search with Wiby", "1/1")
+                  and not asked)
+        w.keys(b"plan 9&c\n")
+        res.check("home_search", w.shows("Search: plan 9&c", "about"))
+        w.keys(b"b")
+        res.check("back_home", w.shows("Search with Wiby"))
+        w.keys(b"f")
+        res.check("forward_again", w.shows("Search: plan 9&c"))
+        w.keys(b"w")
+        res.check("new_page_home", w.shows("Search with Wiby", "2/2"))
+        w.keys(b"\x1b")
+        time.sleep(0.3)
+        w.keys(b"x")
+        res.check("home_closed", w.shows("Search: plan 9&c", "1/1"))
+        res.check("https", w.go("https://good.test/", "over https"))
+        res.check("redirect_to_https", w.go("w.test/moved", "over https",
+                                            "https://good.test/"))
+        res.check("bad_certificate",
+                  w.go("https://fake.test/", "not from a known"))
+        res.check("page_kept", "over https" in w.body())
+        res.check("not_found", w.go("w.test/none", "not here",
+                                    "the server answered 404"))
+        res.check("no_host", w.go("nowhere.test", "cannot find that host"))
+        res.check("cut_short", w.go("w.test/cut", "cut short"))
+        res.check("unknown_kind", w.go("w.test/zip", "cannot show application"))
+        res.check("bad_address", w.go("a b/c", "bad address"))
+
+        def search(words, *needles, timeout=15):
+            w.keys(b"s" + words + b"\n")
+            return w.shows(*needles, timeout=timeout)
+
+        res.check("search", search(b"plan 9&c", "Search: plan 9&c",
+                                   "Results from wiby.me"))
+        text = w.body()
+        res.note("results", text.splitlines())
+        res.check("result", "Tom & Jerry\nhttp://w.test/hit\nfrom the page"
+                  in text)
+        res.check("result_description",
+                  "https://good.test/\nhttps://good.test/\nabout \"it\""
+                  in text)
+        w.keys(b"\t")
+        res.check("wiby_link", w.shows("https://wiby.me/"))
+        w.keys(b"\t\n")
+        res.check("open_result", w.shows("found it", "w.test/hit"))
+        w.keys(b"b")
+        res.check("back_to_results", w.shows("Tom & Jerry"))
+        w.keys(b"\t\t\t\t\n")
+        res.check("more_results", w.shows("Nothing was found.")
+                  and asked[-1][0].endswith("&p=2"))
+        res.check("broken_json", search(b"broken", "makes no sense"))
+        res.check("not_json", search(b"wrong", "makes no sense"))
+        res.check("search_error", search(b"busy", "try later",
+                                         "the server answered 503"))
+        w.keys(b"lw.test/stall\n")
+        res.check("loading", w.shows("KB (Esc stops)"))
+        res.check("timeout", w.shows("the server stopped answering",
+                                     timeout=25))
+        res.check("after_timeout", w.go("w.test/hit", "found it"))
+
+
+def case_older_disk(ctx, res):
+    disk = ctx.disk("older.img")
+    with ctx.boot("write", disk=disk) as b:
+        if not booted(b, res):
+            return
+        ask(b, res, "write /mnt/keep \"precious\\n\"", "wrote 9", 10,
+            "written")
+        ask(b, res, "cat /proc/disk", "last error", 10, "disk_info")
+        ask(b, res, "sync", "disk flushed", 10, "sync")
+        start = int(re.search(r"filesystem at (\d+)", b.serial()).group(1))
+    with open(disk, "r+b") as f:
+        f.seek(start * SECT)
+        data = f.read(1 << 20)
+        f.seek(start * SECT)
+        f.write(bytes(len(data)))
+        f.seek((start + 8192) * SECT)
+        f.write(data)
+    with ctx.boot("find", disk=disk) as b:
+        if not booted(b, res):
+            return
+        ask(b, res, "cat /mnt/keep", "\nprecious", 10, "found")
+        ask(b, res, "cat /proc/disk", "filesystem at %d" % (start + 8192),
+            10, "older_place")
+        ask(b, res, "fsck", "no problems found", 30, "fsck")
+
+
+def case_rng(ctx, res):
+    with ctx.boot("rng-hw", extra=("-cpu", "max")) as b:
+        if not booted(b, res, "rng_hw_boot"):
+            return
+        res.check("rng_hw_source", "rng:       rdseed" in b.serial())
+        ask(b, res, "dd if=/dev/urandom bs=16 count=1 > /tmp/a", PROMPT,
+            15, "rng_read_a")
+        ask(b, res, "dd if=/dev/urandom bs=16 count=1 > /tmp/b", PROMPT,
+            15, "rng_read_b")
+        ask(b, res, "cmp /tmp/a /tmp/b", "differ", 15, "rng_distinct")
+        if compile_lines(b, res, "/tmp/gr.c", RNG_PROBE, "/tmp/gr",
+                         "rng_compile"):
+            ask(b, res, "/tmp/gr", "r=300 filled=1 z=0 bad=-1", 15,
+                "rng_syscall")
+
+    with ctx.boot("rng-none") as b:
+        if not booted(b, res, "rng_none_boot"):
+            return
+        res.check("rng_none_source", "rng:       unavailable" in b.serial())
+        if compile_lines(b, res, "/tmp/gr.c", RNG_PROBE, "/tmp/gr",
+                         "rng_fail_compile"):
+            ask(b, res, "/tmp/gr", "r=-1 filled=0 z=0 bad=-1", 15,
+                "rng_syscall_fails")
+
+
+def case_usercopy(ctx, res):
+    with ctx.boot("usercopy") as b:
+        if not booted(b, res, "usercopy_boot"):
+            return
+        if not compile_lines(b, res, "/tmp/uc.c", USERCOPY_PROBE, "/tmp/uc",
+                             "usercopy_compile"):
+            return
+        ask(b, res, "/tmp/uc", "a=0 b=8 c=0 d=0 f=0", 15,
+            "usercopy_rejected")
+        ask(b, res, "echo stillalive", "stillalive", 15, "usercopy_survived")
 
 
 CASES = [
     ("shell", case_shell, False),
     ("perf", case_perf, False),
     ("top", case_top, False),
+    ("wm", case_wm, True),
+    ("bao", case_bao, True),
+    ("wm-frames", case_wm_frames, True),
     ("theme", case_theme, False),
     ("mei", case_mei, False),
     ("file-edges", case_file_edges, False),
@@ -1340,7 +3339,26 @@ CASES = [
     ("opl", case_opl, False),
     ("play", case_play, False),
     ("net", case_net, False),
-    ("doom", case_doom, True),
+    ("net-loss", case_net_loss, False),
+    ("net-tcp", case_net_tcp, False),
+    ("net-udp", case_net_udp, False),
+    ("net-ids", case_net_ids, False),
+    ("http", case_http, False),
+    ("https", case_https, False),
+    ("https-use", case_https_use, False),
+    ("storage", case_storage, False),
+    ("older-disk", case_older_disk, False),
+    ("rng", case_rng, False),
+    ("usercopy", case_usercopy, False),
+    ("boot", case_boot, False),
+    ("bnuy", case_bnuy, False),
+    ("bnuy-bad", case_bnuy_bad, False),
+    ("bnuy-full", case_bnuy_full, False),
+    ("doom", case_doom_package, True),
+    ("abaco", case_abaco, True),
+    ("abaco-mouse", case_abaco_mouse, True),
+    ("abaco-pics", case_abaco_pics, True),
+    ("abaco-web", case_abaco_web, True),
 ]
 
 

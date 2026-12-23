@@ -1,5 +1,6 @@
 use architecture;
 use mem;
+use rt;
 use sched;
 
 // IPv4 networking: config, ARP, sockets. Protocols live in ip/udp/tcp.ha.
@@ -16,13 +17,25 @@ export def TS_ESTAB: u8 = 4;
 export def TS_FINWAIT: u8 = 5;
 export def TS_CLOSEWAIT: u8 = 6;
 export def TS_LASTACK: u8 = 7;
+export def TS_TIMEWAIT: u8 = 8;
 
-export def MAXSOCK: size = 16;
+export def MAXSOCK: size = 32;
 def MAXARP: size = 16;
-def SENDBUF: size = 8192;
-def RECVBUF: size = 8192;
-def DGRAMOFF: size = 8192;
-def DGRAMSZ: size = 1024;
+def SENDBUF: size = 32768;
+def RECVBUF: size = 32768;
+def DGRAMS: size = 8;
+def DGRAMSZ: size = 1536;
+def ACCQ: size = 16;
+def OOOQ: size = 8;
+def PENDQ: size = 4;
+export def SOCK_AGAIN: i64 = -1;
+export def SOCK_DEAD: i64 = -2;
+def ARP_TTL: u64 = 300000;
+
+export type span = struct {
+	from: u32,
+	to: u32,
+};
 
 export type sock = struct {
 	used: bool,
@@ -35,32 +48,53 @@ export type sock = struct {
 	rip: u32,
 	rport: u16,
 	connected: bool,
+	failed: bool,
 	parent: i32,
 	dq_head: u8,
 	dq_count: u8,
-	dlen: [4]u16,
-	dsip: [4]u32,
-	dsport: [4]u16,
+	dlen: [DGRAMS]u16,
+	dsip: [DGRAMS]u32,
+	dsport: [DGRAMS]u16,
 	iss: u32,
 	una: u32,
 	nxt: u32,
+	max: u32,
 	rcv_nxt: u32,
+	adv: u32,
 	wnd: u32,
+	wl1: u32,
+	wl2: u32,
 	mss: u32,
 	shead: size,
 	slen: size,
 	rpos: size,
 	rlen: size,
+	ooo: [OOOQ]span,
+	nooo: size,
 	rstamp: u64,
 	rto: u32,
+	srtt: u32,
+	rttvar: u32,
+	timing: bool,
+	rtseq: u32,
+	rtstamp: u64,
 	retries: u8,
+	dups: u8,
+	cwnd: u32,
+	ssthresh: u32,
 	fin_pending: bool,
 	fin_sent: bool,
+	fin_used: bool,
+	fin_seen: bool,
 	fin_rcvd: bool,
+	finseq: u32,
+	shut_rd: bool,
 	data: uintptr,
-	accq: [4]i32,
+	pages: u64,
+	accq: [ACCQ]i32,
 	acc_head: u8,
 	acc_count: u8,
+	backlog: u32,
 };
 
 type mac6 = [6]u8;
@@ -69,20 +103,12 @@ type arpent = struct {
 	used: bool,
 	ip: u32,
 	mac: mac6,
+	stamp: u64,
 };
 
-export let socks: [MAXSOCK]sock = [sock {
-		used = false, owner = 0, kind = 0, state = 0,
-		lip = 0, lport = 0, bound = false, rip = 0, rport = 0,
-		connected = false, parent = -1, dq_head = 0, dq_count = 0,
-		dlen = [0...], dsip = [0...], dsport = [0...],
-		iss = 0, una = 0, nxt = 0, rcv_nxt = 0, wnd = 0, mss = 1460,
-		shead = 0, slen = 0, rpos = 0, rlen = 0, rstamp = 0,
-		rto = 300, retries = 0, fin_pending = false,
-		fin_sent = false, fin_rcvd = false, data = 0,
-		accq = [0...], acc_head = 0, acc_count = 0,
-	}...];
-let arp: [MAXARP]arpent = [arpent { used = false, ip = 0, mac = [0...] }...];
+export let socks: [MAXSOCK]sock = [sock { ... }...];
+let arp: [MAXARP]arpent =
+	[arpent { used = false, ip = 0, mac = [0...], stamp = 0 }...];
 
 export let myip: u32 = 0x0A00020F;
 export let mymask: u32 = 0xFFFFFF00;
@@ -92,13 +118,18 @@ export let mydns: u32 = 0x0A000203;
 let outbuf: [1600]u8 = [0...];
 let segbuf: [1500]u8 = [0...];
 let ipid: u16 = 1;
-let ephport: u16 = 0xC000;
+let weak: u32 = 0x1234;
 
-let pend_valid = false;
-let pend_pkt: [1500]u8 = [0...];
-let pend_len: size = 0;
-let pend_dst: u32 = 0;
-let pend_time: u64 = 0;
+type pending = struct {
+	used: bool,
+	hop: u32,
+	asked: u64,
+	expire: u64,
+	length: size,
+	pkt: [1500]u8,
+};
+
+let pend: [PENDQ]pending = [pending { ... }...];
 
 export fn rd16(b: []u8, off: size) u16 = {
 	if (off + 2 > len(b)) {
@@ -146,26 +177,79 @@ export fn csum_done(sum: u32) u16 = {
 
 export fn now_ms() u64 = architecture::millis();
 
+fn random32() u32 = {
+	let b: [4]u8 = [0...];
+	if (rt::getrandom(b[..])) {
+		return rd32(b[..], 0);
+	};
+	weak += 0x9E37;
+	return (now_ms(): u32) ^ (weak << 16 | weak);
+};
+
+fn arp_expired(e: *arpent) bool = {
+	return now_ms() - e.stamp >= ARP_TTL;
+};
+
+fn arp_usable_ip(ip: u32) bool = {
+	return ip != 0 && ip != 0xFFFFFFFF && (ip >> 28) != 0xE;
+};
+
+fn arp_usable_mac(m: []u8) bool = {
+	if (len(m) < 6 || (m[0] & 1) != 0) {
+		return false;
+	};
+	let any = false;
+	for (let i = 0z; i < 6; i += 1) {
+		if (m[i] != 0) {
+			any = true;
+		};
+	};
+	return any;
+};
+
 fn arp_find(ip: u32) i64 = {
 	for (let i = 0z; i < MAXARP; i += 1) {
-		if (arp[i].used && arp[i].ip == ip) {
+		if (!arp[i].used) {
+			continue;
+		};
+		if (arp_expired(&arp[i])) {
+			arp[i].used = false;
+			continue;
+		};
+		if (arp[i].ip == ip) {
 			return i: i64;
 		};
 	};
 	return -1;
 };
 
+fn arp_expire() void = {
+	for (let i = 0z; i < MAXARP; i += 1) {
+		if (arp[i].used && arp_expired(&arp[i])) {
+			arp[i].used = false;
+		};
+	};
+};
+
 fn arp_learn(ip: u32, m: []u8) void = {
-	if (ip == 0 || len(m) < 6) {
+	if (!arp_usable_ip(ip) || !arp_usable_mac(m)) {
 		return;
 	};
 	let idx = arp_find(ip);
 	if (idx < 0) {
-		let slot = 0z;
+		let slot = MAXARP;
 		for (let i = 0z; i < MAXARP; i += 1) {
 			if (!arp[i].used) {
 				slot = i;
 				break;
+			};
+		};
+		if (slot == MAXARP) {
+			slot = 0;
+			for (let i = 1z; i < MAXARP; i += 1) {
+				if (arp[i].stamp < arp[slot].stamp) {
+					slot = i;
+				};
 			};
 		};
 		idx = slot: i64;
@@ -175,21 +259,38 @@ fn arp_learn(ip: u32, m: []u8) void = {
 	for (let i = 0z; i < 6; i += 1) {
 		arp[idx: size].mac[i] = m[i];
 	};
-	if (pend_valid && pend_dst == ip) {
-		pend_valid = false;
-		for (let i = 0z; i < 6; i += 1) {
-			outbuf[i] = m[i];
-			outbuf[6 + i] = nic_mac(i);
+	arp[idx: size].stamp = now_ms();
+	for (let k = 0z; k < PENDQ; k += 1) {
+		const q = &pend[k];
+		if (q.used && q.hop == ip) {
+			q.used = false;
+			_ = eth_send(m, 0x0800, q.pkt[..q.length]);
 		};
-		wr16(outbuf[..], 12, 0x0800);
-		for (let i = 0z; i < pend_len; i += 1) {
-			outbuf[14 + i] = pend_pkt[i];
-		};
-		_ = nic_tx(outbuf[..14 + pend_len]);
 	};
 };
 
-fn arp_lookup(ip: u32) i64 = arp_find(ip);
+fn arp_hold(hop: u32, pkt: []u8) void = {
+	let q = &pend[0];
+	let asked = false;
+	for (let k = 0z; k < PENDQ; k += 1) {
+		asked ||= pend[k].used && pend[k].hop == hop;
+		if (!pend[k].used || (q.used && pend[k].expire < q.expire)) {
+			q = &pend[k];
+		};
+	};
+	const now = now_ms();
+	q.used = true;
+	q.hop = hop;
+	q.asked = now;
+	q.expire = now + 5000;
+	q.length = len(pkt);
+	for (let i = 0z; i < len(pkt); i += 1) {
+		q.pkt[i] = pkt[i];
+	};
+	if (!asked) {
+		arp_request(hop);
+	};
+};
 
 fn arp_request(ip: u32) void = {
 	for (let i = 0z; i < len(segbuf); i += 1) {
@@ -213,11 +314,30 @@ fn arp_input(p: []u8) void = {
 	if (len(p) < 28) {
 		return;
 	};
+	if (rd16(p, 0) != 1 || rd16(p, 2) != 0x0800 || p[4] != 6 || p[5] != 4) {
+		return;
+	};
 	const oper = rd16(p, 6);
+	if (oper != 1 && oper != 2) {
+		return;
+	};
 	const spa = rd32(p, 14);
 	const tpa = rd32(p, 24);
+	if (!arp_usable_ip(spa) || !arp_usable_mac(p[8..14])) {
+		return;
+	};
+	if (myip == 0 || tpa != myip) {
+		return;
+	};
+	if (oper == 2) {
+		for (let i = 0z; i < 6; i += 1) {
+			if (p[18 + i] != nic_mac(i)) {
+				return;
+			};
+		};
+	};
 	arp_learn(spa, p[8..14]);
-	if (oper == 1 && tpa == myip) {
+	if (oper == 1) {
 		for (let i = 0z; i < len(segbuf); i += 1) {
 			segbuf[i] = 0;
 		};
@@ -258,8 +378,20 @@ export fn eth_send(dstmac: []u8, etype: u16, payload: []u8) bool = {
 	return nic_tx(outbuf[..14 + len(payload)]);
 };
 
-export fn ip_send(dst: u32, proto: u8, payload: []u8) bool = {
-	if (len(payload) > 1480) {
+export fn ip_broadcast(dst: u32) bool = {
+	return dst == 0xFFFFFFFF
+		|| (mymask != 0 && ~mymask > 1 && dst == (myip | ~mymask));
+};
+
+fn on_link(ip: u32) bool = (ip & mymask) == (myip & mymask);
+
+fn routable(dst: u32) bool = {
+	return dst != 0 && dst != myip && (dst >> 24) != 127
+		&& (ip_broadcast(dst) || on_link(dst) || on_link(mygw));
+};
+
+export fn ip_send_from(src: u32, dst: u32, proto: u8, payload: []u8) bool = {
+	if (!nic_link() || len(payload) > 1480 || !routable(dst)) {
 		return false;
 	};
 	const tot = 20 + len(payload);
@@ -270,24 +402,20 @@ export fn ip_send(dst: u32, proto: u8, payload: []u8) bool = {
 	wr16(outbuf[14..], 2, tot: u16);
 	wr16(outbuf[14..], 4, ipid);
 	ipid += 1;
-	wr16(outbuf[14..], 6, 0x4000); // DF
 	outbuf[14 + 8] = 64;
 	outbuf[14 + 9] = proto;
-	wr32(outbuf[14..], 12, myip);
+	wr32(outbuf[14..], 12, src);
 	wr32(outbuf[14..], 16, dst);
 	wr16(outbuf[14..], 10, csum_done(csum(outbuf[14..14 + 20], 0)));
 	for (let i = 0z; i < len(payload); i += 1) {
 		outbuf[14 + 20 + i] = payload[i];
 	};
-	if (dst == 0xFFFFFFFF) {
+	if (ip_broadcast(dst)) {
 		let bcast: [6]u8 = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
 		return eth_send(bcast[..], 0x0800, outbuf[14..14 + tot]);
 	};
-	let hop = dst;
-	if ((dst & mymask) != (myip & mymask) && mygw != 0) {
-		hop = mygw;
-	};
-	const mi = arp_lookup(hop);
+	const hop = if (on_link(dst)) dst else mygw;
+	const mi = arp_find(hop);
 	if (mi >= 0) {
 		for (let i = 0z; i < 6; i += 1) {
 			outbuf[i] = arp[mi: size].mac[i];
@@ -298,17 +426,12 @@ export fn ip_send(dst: u32, proto: u8, payload: []u8) bool = {
 		wr16(outbuf[..], 12, 0x0800);
 		return nic_tx(outbuf[..14 + tot]);
 	};
-	// ARP miss: keep the packet, ask, flush when the reply lands.
-	for (let i = 0z; i < tot; i += 1) {
-		pend_pkt[i] = outbuf[14 + i];
-	};
-	pend_len = tot;
-	pend_dst = hop;
-	pend_time = now_ms();
-	pend_valid = true;
-	arp_request(hop);
+	arp_hold(hop, outbuf[14..14 + tot]);
 	return true;
 };
+
+export fn ip_send(dst: u32, proto: u8, payload: []u8) bool =
+	ip_send_from(myip, dst, proto, payload);
 
 export fn seg_scratch() []u8 = segbuf[..];
 
@@ -316,35 +439,44 @@ export fn handle_frame(f: []u8) void = {
 	if (len(f) < 14) {
 		return;
 	};
+	let ours = true;
+	let bcast = true;
+	for (let i = 0z; i < 6; i += 1) {
+		ours &&= f[i] == nic_mac(i);
+		bcast &&= f[i] == 0xFF;
+	};
+	if (!ours && !bcast) {
+		return;
+	};
 	const et = rd16(f, 12);
 	if (et == 0x0806) {
 		arp_input(f[14..]);
 	} else if (et == 0x0800) {
-		if (len(f) >= 14 + 20) {
-			const ihl = ((f[14] & 0xF): size) * 4;
-			if (ihl >= 20 && len(f) >= 14 + ihl) {
-				arp_learn(rd32(f[14..], 12), f[6..12]);
-			};
-		};
 		ip_input(f[14..]);
 	};
 };
 
 fn arp_retry() void = {
-	if (!pend_valid) {
-		return;
-	};
-	if (now_ms() - pend_time >= 1000) {
-		pend_time = now_ms();
-		arp_request(pend_dst);
+	const now = now_ms();
+	for (let k = 0z; k < PENDQ; k += 1) {
+		const q = &pend[k];
+		if (q.used && now >= q.expire) {
+			q.used = false;
+		};
+		if (q.used && now - q.asked >= 1000) {
+			q.asked = now;
+			arp_request(q.hop);
+		};
 	};
 };
 
-fn reap_dead() void = {
+export fn reap_owner(owner: u64) void = {
+	if (owner == 0) {
+		return;
+	};
 	for (let i = 0z; i < MAXSOCK; i += 1) {
-		if (socks[i].used && socks[i].owner != 0
-				&& !sched::alive(socks[i].owner: size)) {
-			socks[i].used = false;
+		if (socks[i].used && socks[i].owner == owner) {
+			sock_release(i);
 		};
 	};
 };
@@ -354,47 +486,83 @@ export fn poll() void = {
 		return;
 	};
 	_ = nic_poll();
+	arp_expire();
 	arp_retry();
 	tcp_timers();
-	reap_dead();
+};
+
+fn sock_slot() size = {
+	let old = MAXSOCK;
+	for (let i = 0z; i < MAXSOCK; i += 1) {
+		const s = &socks[i];
+		if (!s.used) {
+			return i;
+		};
+		if (s.state == TS_TIMEWAIT && s.owner == 0 && (old == MAXSOCK
+				|| s.rstamp < socks[old].rstamp)) {
+			old = i;
+		};
+	};
+	if (old != MAXSOCK) {
+		sock_free(old: i32);
+	};
+	return old;
 };
 
 export fn sock_alloc(kind: u8, owner: u64) i32 = {
-	for (let i = 0z; i < MAXSOCK; i += 1) {
-		if (!socks[i].used) {
-			const data = mem::frames_alloc(4);
-			if (data == 0) {
-				return -1;
-			};
-			for (let k = 0z; k < 16384; k += 1) {
-				*((data + (k: uintptr)): *u8) = 0;
-			};
-			socks[i] = sock {
-				used = true, owner = owner, kind = kind, state = TS_CLOSED,
-				lip = 0, lport = 0, bound = false, rip = 0, rport = 0,
-				connected = false, parent = -1, dq_head = 0, dq_count = 0,
-				dlen = [0...], dsip = [0...], dsport = [0...],
-				iss = 0, una = 0, nxt = 0, rcv_nxt = 0, wnd = 0, mss = 1460,
-				shead = 0, slen = 0, rpos = 0, rlen = 0, rstamp = 0,
-				rto = 300, retries = 0, fin_pending = false,
-				fin_sent = false, fin_rcvd = false, data = data,
-				accq = [0...], acc_head = 0, acc_count = 0,
-			};
-			return i: i32;
-		};
+	const i = sock_slot();
+	if (i == MAXSOCK) {
+		return -1;
 	};
-	return -1;
+	const room = if (kind == SK_STREAM) SENDBUF + RECVBUF
+		else DGRAMS * DGRAMSZ;
+	const pages = (room / 4096): u64;
+	const data = mem::frames_alloc(pages);
+	if (data == 0) {
+		return -1;
+	};
+	architecture::store64(data, 0, room / 8);
+	socks[i] = sock {
+		used = true,
+		owner = owner,
+		kind = kind,
+		parent = -1,
+		mss = 536,
+		data = data,
+		pages = pages,
+		...
+	};
+	return i: i32;
 };
 
-export fn sock_get(i: i32) *sock = {
-	return &socks[i: size];
+fn sock_mine(i: i32) (*sock | void) = {
+	if (i < 0 || (i: size) >= MAXSOCK) {
+		return;
+	};
+	const s = &socks[i: size];
+	if (s.used && s.owner == sched::current_id(): u64) {
+		return s;
+	};
 };
 
 export fn sock_free(i: i32) void = {
 	if (i < 0 || (i: size) >= MAXSOCK) {
 		return;
 	};
-	socks[i: size].used = false;
+	const s = &socks[i: size];
+	if (!s.used) {
+		return;
+	};
+	if (s.kind == SK_STREAM && s.state == TS_LISTEN) {
+		for (let k = 0z; k < MAXSOCK; k += 1) {
+			if (socks[k].used && socks[k].parent == i) {
+				socks[k].owner = 0;
+				sock_reset(k);
+			};
+		};
+	};
+	mem::release_run(s.data, s.pages);
+	*s = sock { parent = -1, ... };
 };
 
 export fn sock_create(kind: u8) i32 = {
@@ -404,28 +572,67 @@ export fn sock_create(kind: u8) i32 = {
 	if (kind != SK_STREAM && kind != SK_DGRAM && kind != SK_RAWICMP) {
 		return -1;
 	};
-	return sock_alloc(kind, sched::current_id());
+	return sock_alloc(kind, sched::current_id(): u64);
 };
 
 export fn sock_bind(i: i32, ip: u32, port: u16) bool = {
-	if (i < 0 || (i: size) >= MAXSOCK || !socks[i: size].used || port == 0) {
+	const s = match (sock_mine(i)) {
+	case let s: *sock =>
+		yield s;
+	case void =>
 		return false;
 	};
-	socks[i: size].lip = ip;
-	socks[i: size].lport = port;
-	socks[i: size].bound = true;
+	if (s.bound) {
+		return false;
+	};
+	if (port == 0) {
+		s.lip = ip;
+		if (s.kind == SK_RAWICMP) {
+			s.bound = true;
+			return true;
+		};
+		_ = sock_ephemeral(s);
+		return true;
+	};
+	for (let k = 0z; k < MAXSOCK; k += 1) {
+		if (k == i: size || !socks[k].used) {
+			continue;
+		};
+		const o = &socks[k];
+		if (o.kind != s.kind || o.lport != port) {
+			continue;
+		};
+		if (o.kind == SK_STREAM && (o.parent >= 0 || o.connected)) {
+			continue;
+		};
+		if (o.lip == 0 || ip == 0 || o.lip == ip) {
+			return false;
+		};
+	};
+	s.lip = ip;
+	s.lport = port;
+	s.bound = true;
 	return true;
+};
+
+fn port_used(port: u16) bool = {
+	for (let i = 0z; i < MAXSOCK; i += 1) {
+		if (socks[i].used && socks[i].lport == port) {
+			return true;
+		};
+	};
+	return false;
 };
 
 export fn sock_ephemeral(s: *sock) u16 = {
 	if (s.lport != 0) {
 		return s.lport;
 	};
-	ephport += 1;
-	if (ephport < 0xC000) {
-		ephport = 0xC000;
+	let port = (random32() | 0xC000): u16;
+	for (port_used(port)) {
+		port = (port + 1) | 0xC000;
 	};
-	s.lport = ephport;
+	s.lport = port;
 	s.bound = true;
 	if (s.lip == 0) {
 		s.lip = myip;
@@ -455,10 +662,12 @@ export fn sdata_set(s: *sock, off: size, v: u8) void = {
 
 export fn sock_sendto(i: i32, data: []u8, ip: u32, port: u16) i64 = {
 	poll();
-	if (i < 0 || (i: size) >= MAXSOCK || !socks[i: size].used) {
-		return -1;
+	const s = match (sock_mine(i)) {
+	case let s: *sock =>
+		yield s;
+	case void =>
+		return SOCK_DEAD;
 	};
-	const s = &socks[i: size];
 	if (s.kind == SK_DGRAM) {
 		let dip = ip;
 		let dport = port;
@@ -478,56 +687,63 @@ export fn sock_sendto(i: i32, data: []u8, ip: u32, port: u16) i64 = {
 
 export fn sock_recvfrom(i: i32, buf: []u8, ip_out: *u32, port_out: *u16) i64 = {
 	poll();
-	if (i < 0 || (i: size) >= MAXSOCK || !socks[i: size].used) {
-		return -1;
+	const s = match (sock_mine(i)) {
+	case let s: *sock =>
+		yield s;
+	case void =>
+		return SOCK_DEAD;
 	};
-	const s = &socks[i: size];
 	if (s.kind == SK_STREAM) {
 		return tcp_recv(s, buf);
 	};
 	if (s.dq_count == 0) {
-		return -1;
+		return SOCK_AGAIN;
 	};
 	const slot = s.dq_head;
 	let n = s.dlen[slot]: size;
 	if (n > len(buf)) {
 		n = len(buf);
 	};
-	sdata_get(s, DGRAMOFF + (slot: size) * DGRAMSZ, buf[..n]);
+	sdata_get(s, (slot: size) * DGRAMSZ, buf[..n]);
 	*ip_out = s.dsip[slot];
 	*port_out = s.dsport[slot];
-	let keep = s.dlen[slot]: size;
-	if (n < keep) {
-		// consumed partly: keep the rest for the next read
-		for (let k = 0z; k + n < keep; k += 1) {
-			sdata_set(s, DGRAMOFF + (slot: size) * DGRAMSZ + k,
-				sdata_byte(s, DGRAMOFF + (slot: size) * DGRAMSZ + n + k));
-		};
-	};
-	s.dlen[slot] -= n: u16;
-	if (s.dlen[slot] == 0) {
-		s.dq_head = (slot + 1) % 4;
-		s.dq_count -= 1;
-	};
+	s.dlen[slot] = 0;
+	s.dq_head = (slot + 1) % (DGRAMS: u8);
+	s.dq_count -= 1;
 	return n: i64;
+};
+
+fn dgram_put(s: *sock, src: u32, sport: u16, p: []u8) void = {
+	if (s.dq_count: size >= DGRAMS) {
+		return;
+	};
+	const slot = ((s.dq_head + s.dq_count): size) % DGRAMS;
+	sdata_put(s, slot * DGRAMSZ, p);
+	s.dlen[slot] = len(p): u16;
+	s.dsip[slot] = src;
+	s.dsport[slot] = sport;
+	s.dq_count += 1;
 };
 
 export fn sock_poll(i: i32, writable: bool) bool = {
 	poll();
-	if (i < 0 || (i: size) >= MAXSOCK || !socks[i: size].used) {
+	const s = match (sock_mine(i)) {
+	case let s: *sock =>
+		yield s;
+	case void =>
 		return false;
 	};
-	const s = &socks[i: size];
+	if (s.kind != SK_STREAM) {
+		return writable || s.dq_count > 0;
+	};
 	if (writable) {
-		if (s.kind == SK_STREAM) {
-			return s.state == TS_ESTAB && s.slen < SENDBUF;
-		};
-		return true;
+		return (s.state == TS_ESTAB || s.state == TS_CLOSEWAIT)
+			&& s.slen < SENDBUF;
 	};
-	if (s.kind == SK_STREAM) {
-		return s.rlen > 0 || s.fin_rcvd || s.state == TS_LISTEN;
+	if (s.state == TS_LISTEN) {
+		return s.acc_count > 0;
 	};
-	return s.dq_count > 0;
+	return s.rlen > 0 || s.fin_rcvd || s.failed;
 };
 
 fn tput(buf: []u8, pos: *size, txt: str) void = {
@@ -604,6 +820,9 @@ fn state_name(s: *sock) str = {
 	if (s.state == TS_LASTACK) {
 		return "last-ack";
 	};
+	if (s.state == TS_TIMEWAIT) {
+		return "time-wait";
+	};
 	return "closed";
 };
 
@@ -636,7 +855,7 @@ export fn info_text(buf: []u8) size = {
 	tputip(buf, &pos, mygw);
 	tput(buf, &pos, "\n");
 	for (let i = 0z; i < MAXARP; i += 1) {
-		if (!arp[i].used) {
+		if (!arp[i].used || arp_expired(&arp[i])) {
 			continue;
 		};
 		tput(buf, &pos, "arp ");
@@ -672,8 +891,11 @@ export fn info_text(buf: []u8) size = {
 };
 
 export fn set_cfg(ip: u32, mask: u32, gw: u32, dns: u32) void = {
-	if (ip != 0) {
+	if (ip != 0 && ip != myip) {
 		myip = ip;
+		for (let i = 0z; i < MAXARP; i += 1) {
+			arp[i].used = false;
+		};
 	};
 	if (mask != 0) {
 		mymask = mask;
@@ -695,6 +917,9 @@ fn parse_ip(data: []u8, at: *size) (u32, bool) = {
 			v = v * 10 + ((data[*at] - ('0': u8)): u32);
 			*at += 1;
 			digits += 1;
+			if (v > 255) {
+				return (0, false);
+			};
 		};
 		if (digits == 0 || v > 255) {
 			return (0, false);
@@ -788,16 +1013,6 @@ export fn netinfo_read(buf: []u8, off: u64, n: size) size = {
 	return k;
 };
 
-export fn init() bool = {
-	const ok = nic_init();
-	if (ok) {
-		for (let i = 0z; i < 6; i += 1) {
-			mac[i] = nic_mac(i);
-		};
-	};
-	return ok;
-};
-
-export fn present() bool = nic_present();
+export fn init() bool = nic_init();
 
 export fn our_ip() u32 = myip;

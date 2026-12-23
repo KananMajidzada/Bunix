@@ -110,7 +110,7 @@ type entry = struct {
 	paths: bool,
 };
 
-const MANUAL: [142]entry = [
+const MANUAL: [144]entry = [
 	entry { name = "cat", help = "print files", builtin = true , paths = true },
 	entry { name = "cd", help = "move to another directory", builtin = true , paths = false },
 	entry { name = "pwd", help = "say where this is", builtin = true , paths = false },
@@ -192,7 +192,7 @@ const MANUAL: [142]entry = [
 	entry { name = "kill", help = "stop a process", builtin = false , paths = false },
 	entry { name = "top", help = "a live process view; q quits, k kills", builtin = false , paths = false },
 	entry { name = "theme", help = "show or set desktop colors", builtin = false , paths = false },
-	entry { name = "wm", help = "start the kit desktop: wm kit or wm:kit", builtin = false , paths = false },
+	entry { name = "wm", help = "desktop with floating windows, right-click for the menu", builtin = false , paths = false },
 	entry { name = "bao", help = "the bao tiling desktop: wm bao or wm:bao", builtin = false , paths = false },
 	entry { name = "install", help = "put Bunix on a disk", builtin = false , paths = false },
 	entry { name = "fsck", help = "check the disk filesystem: --fix to repair", builtin = false , paths = false },
@@ -249,10 +249,12 @@ const MANUAL: [142]entry = [
 	entry { name = "route", help = "show the default route", builtin = false , paths = false },
 	entry { name = "netstat", help = "show the network sockets", builtin = false , paths = false },
 	entry { name = "nc", help = "copy between the keyboard and a socket", builtin = false , paths = false },
-	entry { name = "httpget", help = "fetch a page over HTTP", builtin = false , paths = false },
+	entry { name = "httpget", help = "fetch a page: httpget [-o file] <url>", builtin = false , paths = false },
 	entry { name = "nslookup", help = "look up a host name", builtin = false , paths = false },
 	entry { name = "dhcp", help = "ask a DHCP server for an address", builtin = false , paths = false },
 	entry { name = "www", help = "a text web browser: www <url>", builtin = false , paths = false },
+	entry { name = "bnuy", help = "install programs: bnuy install <name>", builtin = false , paths = false },
+	entry { name = "abaco", help = "graphical web browser: abaco [url]", builtin = false , paths = false },
 ];
 
 fn load_bin() void = {
@@ -291,6 +293,24 @@ fn is_extprog(cmd: []u8) bool = {
 		};
 	};
 	return false;
+};
+
+let appbuf: [80]u8 = [0...];
+
+fn app_path(cmd: []u8) str = {
+	const dir = *(&"/mnt/apps/": *[]u8);
+	if (len(cmd) == 0 || len(dir) + 2 * len(cmd) + 1 > len(appbuf)) {
+		return "";
+	};
+	let n = 0z;
+	const parts = [dir, cmd, *(&"/": *[]u8), cmd];
+	for (let i = 0z; i < len(parts); i += 1) {
+		appbuf[n..n + len(parts[i])] = parts[i][..];
+		n += len(parts[i]);
+	};
+	const path = appbuf[..n];
+	return if (rt::exists(*(&path: *str)) && !rt::isdir(*(&path: *str)))
+		*(&path: *str) else "";
 };
 
 export @symbol("main") fn main() void = {
@@ -2058,6 +2078,8 @@ fn run_command(line: []u8) bool = {
 	} else if (str_eq(cmd, "reboot")) {
 		rt::print("rebooting. ");
 		rt::reboot();
+	} else if (len(app_path(cmd)) > 0) {
+		_ = run(glob_for(cmd, line));
 	} else {
 		rt::print("unknown command: ");
 		rt::println(*(&cmd: *str));
@@ -2138,7 +2160,7 @@ fn run(line: []u8) u64 = {
 			if (str_eq(*(&wp: *[]u8), "/bin/bao")) {
 				rt::println("wm: starting bao");
 			} else {
-				rt::println("wm: starting kit");
+				rt::println("wm: starting");
 			};
 		};
 	};
@@ -2324,6 +2346,12 @@ fn run_type(rest: []u8) void = {
 		rt::println(": a program, in /bin");
 		return;
 	};
+	const app = app_path(cmd);
+	if (len(app) > 0) {
+		rt::write(cmd);
+		rt::println(": an installed program, in /mnt/apps");
+		return;
+	};
 	if (rt::exists(*(&cmd: *str))) {
 		rt::write(cmd);
 		rt::println(": a file");
@@ -2452,6 +2480,13 @@ fn run_which(rest: []u8) void = {
 		rt::print(": /bin/");
 		rt::write(cmd);
 		rt::println("");
+		return;
+	};
+	const app = app_path(cmd);
+	if (len(app) > 0) {
+		rt::write(cmd);
+		rt::print(": ");
+		rt::println(app);
 		return;
 	};
 	if (rt::exists(*(&cmd: *str))) {
@@ -3596,6 +3631,18 @@ fn complete(buf: []u8, at: *size, pos: *size) void = {
 			const nb = *(&nm: *[]u8);
 			if (has_prefix_b(nb, word)) {
 				comp_add(nb);
+			};
+		};
+		const dn = rt::readdir("/mnt/apps", compbuf[..]);
+		let from = 0z;
+		for (let i = 0z; i <= dn; i += 1) {
+			if (i == dn || compbuf[i] == ('\n': u8)) {
+				const nm = compbuf[from..i];
+				if (i > from && has_prefix_b(nm, word)
+						&& len(app_path(nm)) > 0) {
+					comp_add(nm);
+				};
+				from = i + 1;
 			};
 		};
 	} else {

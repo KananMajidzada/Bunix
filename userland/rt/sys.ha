@@ -56,9 +56,11 @@ type shdr = struct {
 @symbol("rt.sys_sendto") fn sys_sendto(sock: u64, ptr: uintptr, nbytes: size, ip: u32, port: u64) i64;
 @symbol("rt.sys_recvfrom") fn sys_recvfrom(sock: u64, ptr: uintptr, nbytes: size, ipptr: uintptr, portptr: uintptr) i64;
 @symbol("rt.sys_sockclose") fn sys_sockclose(sock: u64) u64;
+@symbol("rt.sys_shutdown") fn sys_shutdown(sock: u64, how: u64) u64;
 @symbol("rt.sys_pollnet") fn sys_pollnet(sock: u64, writable: u64) u64;
 @symbol("rt.sys_netinfo") fn sys_netinfo(ptr: uintptr, nbytes: size) u64;
 @symbol("rt.sys_netset") fn sys_netset(ip: u32, mask: u32, gw: u32, dns: u32) u64;
+@symbol("rt.sys_getrandom") fn sys_getrandom(buf: uintptr, n: size) i64;
 @symbol("rt.sys_readat") fn sys_readat(pptr: uintptr, plen: size, dptr: uintptr, dlen: size, off: u64) u64;
 @symbol("rt.sys_writeat") fn sys_writeat(pptr: uintptr, plen: size, dptr: uintptr, dlen: size, off: u64) u64;
 @symbol("rt.sys_appendfile") fn sys_append(
@@ -185,6 +187,19 @@ export fn readfile(path: str, dest: []u8) size = {
 	return sys_read(p.data, p.length, d.data, d.length): size;
 };
 
+// Fill buf with n secure random bytes. False when the kernel CSPRNG is
+// unavailable or the request fails.
+export fn getrandom(buf: []u8, n: size) bool = {
+	if (n > len(buf)) {
+		return false;
+	};
+	if (n == 0) {
+		return sys_getrandom(0, 0) == 0;
+	};
+	const b = *(&buf: *shdr);
+	return sys_getrandom(b.data, n) == n: i64;
+};
+
 // Scratch for the size syscall: bytes at 0, kind at 8, time at 16 and
 // mode at 24. A package-level buffer, since the call needs their addresses.
 let statbuf: [32]u8 = [0...];
@@ -223,6 +238,14 @@ export fn samefile(a: str, b: str) bool = {
 	const x = *(&a: *shdr);
 	const y = *(&b: *shdr);
 	return sys_samefile(x.data, x.length, y.data, y.length) != 0;
+};
+
+@symbol("rt.sys_rename") fn sys_rename(a: uintptr, an: size, b: uintptr, bn: size) u64;
+
+export fn rename(from: str, to: str) bool = {
+	const x = *(&from: *shdr);
+	const y = *(&to: *shdr);
+	return sys_rename(x.data, x.length, y.data, y.length) != 0;
 };
 
 export fn exists(path: str) bool = {
@@ -339,7 +362,11 @@ export fn sock_sendto(s: i64, data: []u8, ip: u32, port: u64) i64 = {
 	return sys_sendto(s: u64, d.data, d.length, ip, port);
 };
 
-// -1 when nothing is waiting; TCP gives 0 at EOF.
+export def ABI: u64 = 1;
+
+export def SOCK_AGAIN: i64 = -1;
+export def SOCK_DEAD: i64 = -2;
+
 export fn sock_recvfrom(s: i64, buf: []u8, ip_out: *u32, port_out: *u16) i64 = {
 	const d = *(&buf: *shdr);
 	return sys_recvfrom(s: u64, d.data, d.length,
@@ -347,6 +374,8 @@ export fn sock_recvfrom(s: i64, buf: []u8, ip_out: *u32, port_out: *u16) i64 = {
 };
 
 export fn sock_close(s: i64) bool = sys_sockclose(s: u64) != 0;
+
+export fn sock_shutdown(s: i64, how: u64) bool = sys_shutdown(s: u64, how) != 0;
 
 export fn sock_poll(s: i64, writable: bool) bool = {
 	const w: u64 = if (writable) 1 else 0;

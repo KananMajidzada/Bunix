@@ -29,7 +29,7 @@ fn proxy(s: i64, udp_listen: bool, peer_ip: *u32, peer_port: *u16) void = {
 			let sip = 0u32;
 			let sport = 0u16;
 			const n = rt::sock_recvfrom(s, buf[..], &sip, &sport);
-			if (n == 0) {
+			if (n == 0 || n == rt::SOCK_DEAD) {
 				return;
 			};
 			if (n > 0) {

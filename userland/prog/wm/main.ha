@@ -89,23 +89,17 @@ fn requests() bool = {
 	wmkit::set_out_win(wi);
 	let w = 0z;
 	let h = 0z;
-	wmkit::gfx_dims(&w, &h);
+	wmkit::gfx_dims(wi, &w, &h);
 	// Kernel no-session is ~0; kit wmkit::NONE is a small slot marker.
 	const answer = if (wi == wmkit::NONE) ~0z else wi;
 	let reply: [32]u8 = [0...];
 	put64(reply[..], 0, answer: u64);
 	put64(reply[..], 8, w: u64);
 	put64(reply[..], 16, h: u64);
-	put64(reply[..], 24, wmkit::gfx_surface(): u64);
+	put64(reply[..], 24, wmkit::gfx_surface(wi): u64);
 	_ = rt::writefile("/dev/gfxreply", reply[..]);
 	return true;
 };
-
-let lastframe = 0u64;
-let lastflip = 0u64;
-
-def MAXFRAME: size = 1280 * 1024 * 4;
-let frame_scratch: uintptr = 0;
 
 fn frames() bool = {
 	let hdr: [32]u8 = [0...];
@@ -113,43 +107,26 @@ fn frames() bool = {
 	if (n < 32) {
 		return false;
 	};
-	const seq = get64(hdr[..], 24);
-	if (seq == lastframe) {
-		return false;
-	};
-	lastframe = seq;
 	const wi = get64(hdr[..], 0): size;
 	const off = get64(hdr[..], 8);
 	const count = get64(hdr[..], 16): size;
-	if (wi == wmkit::NONE || count == 0 || count > MAXFRAME) {
+	const room = wmkit::frame_room(wi, off);
+	const n = if (count < room) count else room;
+	if (n == 0) {
 		return false;
 	};
-	if (frame_scratch == 0) {
-		frame_scratch = rt::page_alloc(1282);
-		if (frame_scratch == 0) {
-			return false;
-		};
-	};
-	const got = rt::readat("/dev/gfxframe", 32,
-		bytes(frame_scratch, count));
-	if (got > 0) {
-		wmkit::draw_frame(wi, bytes(frame_scratch, got), off);
-	};
+	_ = rt::readat("/dev/gfxframe", 32, bytes(wmkit::frame_at(wi, off), n));
+	wmkit::frame_ready(wi);
 	return true;
 };
 
 fn flips() bool = {
-	let hdr: [16]u8 = [0...];
-	const n = rt::readfile("/dev/flip", hdr[..]);
-	if (n < 16) {
+	let hdr: [24]u8 = [0...];
+	if (rt::readfile("/dev/flip", hdr[..]) != 24) {
 		return false;
 	};
-	const seq = get64(hdr[..], 8);
-	if (seq == lastflip) {
-		return false;
-	};
-	lastflip = seq;
-	return wmkit::surface_show(get64(hdr[..], 0): size);
+	return wmkit::surface_show(get64(hdr[..], 0): size,
+		get64(hdr[..], 8): size, get64(hdr[..], 16): size);
 };
 
 fn exits() bool = {
@@ -157,29 +134,28 @@ fn exits() bool = {
 	const n = rt::readfile("/dev/sessionexit", b[..]);
 	let i = 0z;
 	for (i + 1 < n) {
-		wmkit::release_owner(b[i]: size);
+		wmkit::release_owner(b[i]: size, b[i + 1]: size);
 		i += 2;
 	};
 	return i > 0;
 };
 
-fn on_new_window(wi: size) void = {
+fn on_new_window(wi: size) size = {
 	const s: [1]u8 = [wi: u8];
 	_ = rt::writefile("/dev/sessionspawn", s[..]);
 	const id = rt::spawn_shared("/sh");
 	if (id == ~0u64) {
-		return;
+		return wmkit::NONE;
 	};
 	const b: [2]u8 = [id: u8, wi: u8];
 	_ = rt::writefile("/dev/sessionbind", b[..]);
+	return id: size;
 };
 
-fn on_close_window(id: size) void = {
-	_ = rt::kill(id);
-};
-
-let lastw: size = ~0z;
-let lasth: size = ~0z;
+let lastw: [wmkit::MAXWIN]size = [0...];
+let lasth: [wmkit::MAXWIN]size = [0...];
+let lastrows: [wmkit::MAXWIN]size = [0...];
+let lastcols: [wmkit::MAXWIN]size = [0...];
 let lastfocus: size = ~0z;
 
 fn report_state() void = {
@@ -187,16 +163,30 @@ fn report_state() void = {
 		const one: [1]u8 = [0];
 		_ = rt::writefile("/dev/sessionfresh", one[..]);
 	};
-	let w = 0z;
-	let h = 0z;
-	wmkit::gfx_dims(&w, &h);
-	if (w != lastw || h != lasth) {
-		lastw = w;
-		lasth = h;
-		let d: [16]u8 = [0...];
-		put64(d[..], 0, w: u64);
-		put64(d[..], 8, h: u64);
-		_ = rt::writefile("/dev/gfxdims", d[..]);
+	for (let i = 0z; i < wmkit::MAXWIN; i += 1) {
+		let w = 0z;
+		let h = 0z;
+		wmkit::gfx_dims(i, &w, &h);
+		if (w != lastw[i] || h != lasth[i]) {
+			lastw[i] = w;
+			lasth[i] = h;
+			let d: [24]u8 = [0...];
+			put64(d[..], 0, i: u64);
+			put64(d[..], 8, w: u64);
+			put64(d[..], 16, h: u64);
+			_ = rt::writefile("/dev/gfxdims", d[..]);
+		};
+	};
+	for (let i = 0z; i < wmkit::MAXWIN; i += 1) {
+		let rows = 0z;
+		let cols = 0z;
+		wmkit::text_size(i, &rows, &cols);
+		const d: [3]u8 = [i: u8, rows: u8, cols: u8];
+		if (rows != lastrows[i] || cols != lastcols[i]) {
+			lastrows[i] = rows;
+			lastcols[i] = cols;
+			_ = rt::writefile("/dev/sessionsize", d[..]);
+		};
 	};
 	const wi = wmkit::focus_win();
 	if (wi != lastfocus) {
@@ -204,6 +194,16 @@ fn report_state() void = {
 		const one: [1]u8 = [wi: u8];
 		_ = rt::writefile("/dev/sessionfocus", one[..]);
 	};
+};
+
+fn send_pointer(btn: u8) void = {
+	let x = 0z;
+	let y = 0z;
+	wmkit::gfx_pointer(&x, &y);
+	let d: [16]u8 = [0...];
+	put64(d[..], 0, wmkit::focus_win(): u64);
+	put64(d[..], 8, x: u64 | y: u64 << 16 | btn: u64 << 32);
+	_ = rt::writefile("/dev/winmouse", d[..]);
 };
 
 fn arg_is(word: str) bool = {
@@ -255,7 +255,7 @@ export @symbol("main") fn main() void = {
 	};
 	wmkit::load();
 	wmkit::new_win_hook = &on_new_window;
-	wmkit::close_hook = &on_close_window;
+	wmkit::exit_hook = &rt::exit;
 	wmkit::begin(init);
 	let ev: [8]u8 = [0...];
 	for (true) {
@@ -278,13 +278,14 @@ export @symbol("main") fn main() void = {
 				break;
 			};
 			const e = *(&ev: *mouseev);
-			_ = wmkit::mouse(e.dx: int, e.dy: int, e.btn);
+			if (wmkit::mouse(e.dx: int, e.dy: int, e.btn).app) {
+				send_pointer(e.btn);
+			};
 			work = true;
 		};
 		wmkit::poll();
 		report_state();
 		wmkit::flush();
-		wmkit::sync();
 		rt::cop();
 	};
 };

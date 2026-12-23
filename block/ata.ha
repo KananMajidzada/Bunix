@@ -75,7 +75,7 @@ let last_err: u8 = 0;
 
 fn detect_table() void = {
 	let buf: [512]u8 = [0...];
-	if (read(1, buf[..])) {
+	if (nsec > 1 && read(1, buf[..])) {
 		const sig: [8]u8 = ['E': u8, 'F': u8, 'I': u8, ' ': u8,
 			'P': u8, 'A': u8, 'R': u8, 'T': u8];
 		let same = true;

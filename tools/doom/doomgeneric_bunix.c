@@ -3,7 +3,7 @@
 // Everything the game needs from the machine arrives as files, the same ones
 // any program that draws rather than types uses: the screen is /dev/fb, the
 // keyboard /dev/kbd, the clock /proc/millis, and the game's data file is
-// /apps/doom/doom1.wad in the filesystem like any other file. Four functions tie
+// /mnt/apps/doom/doom1.wad in the filesystem like any other file. Four functions tie
 // the two together: the frame the game renders is put into the window, key
 // edges are translated into DOOM's own codes, and the clock paces the game.
 //
@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <dev.h>
 
@@ -249,9 +250,20 @@ int DG_GetKey(int *pressed, unsigned char *key) {
     return 1;
 }
 
-// The game, once its data file is pointed at. The shareware WAD is in the
-// root of the filesystem; DOOM is told so unless the command line already
-// says where it is.
+static const char *find_wad(void) {
+    static const char *const wads[] = {
+        "/mnt/apps/doom/doom1.wad", "/mnt/apps/doom/doom.wad",
+        "/mnt/apps/doom/doom2.wad", "/mnt/apps/doom/freedoom1.wad",
+        "/mnt/apps/doom/freedoom2.wad",
+    };
+    for (size_t i = 0; i < sizeof wads / sizeof *wads; i++) {
+        if (access(wads[i], 0) == 0) {
+            return wads[i];
+        }
+    }
+    return NULL;
+}
+
 int main(int argc, char **argv) {
     char *args[16];
     int n = 0;
@@ -263,8 +275,14 @@ int main(int argc, char **argv) {
         args[n++] = argv[i];
     }
     if (!have_iwad) {
+        const char *wad = find_wad();
+        if (!wad) {
+            printf("doom: no WAD file: put doom1.wad in /mnt/apps/doom, "
+                   "or use doom -iwad <file>\n");
+            return 1;
+        }
         args[n++] = (char *)"-iwad";
-        args[n++] = (char *)"/apps/doom/doom1.wad";
+        args[n++] = (char *)wad;
     }
     doomgeneric_Create(n, args);
     for (;;) {

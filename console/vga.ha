@@ -25,6 +25,13 @@ fn cell(y: size, x: size) *u16 = {
 	return (MEM + 2 * (y * COLS + x): uintptr): *u16;
 };
 
+fn store(y: size, x: size, ch: u8) void = {
+	chars[y * COLS + x] = ch;
+	if (!fb::active()) {
+		*cell(y, x) = ATTR | (ch: u16);
+	};
+};
+
 fn cols() size = {
 	if (fbtext) {
 		return fbcols;
@@ -51,8 +58,7 @@ fn setch(y: size, x: size, ch: u8) void = {
 		return;
 	};
 	if (y < ROWS && x < COLS) {
-		*cell(y, x) = ATTR | (ch: u16);
-		chars[y * COLS + x] = ch;
+		store(y, x, ch);
 	};
 };
 
@@ -67,23 +73,6 @@ fn readch(y: size, x: size) u8 = {
 		return chars[y * COLS + x];
 	};
 	return ' ': u8;
-};
-
-fn repaint() void = {
-	if (!fbtext) {
-		return;
-	};
-	let y = 0z;
-	for (y < fbrows) {
-		let x = 0z;
-		for (x < fbcols) {
-			fb::cell(x * fb::CW, y * fb::CH,
-				fbchars[y * fbcols + x], fb::BLACK, fb::WHITE);
-			x += 1;
-		};
-		y += 1;
-	};
-	fb::present();
 };
 
 export fn vga_use_framebuffer(on: bool) void = {
@@ -118,8 +107,7 @@ export fn vga_init() void = {
 export fn vga_clear() void = {
 	for (let y = 0z; y < ROWS; y += 1) {
 		for (let x = 0z; x < COLS; x += 1) {
-			*cell(y, x) = ATTR | (' ': u16);
-			chars[y * COLS + x] = ' ': u8;
+			store(y, x, ' ': u8);
 		};
 	};
 	if (fbtext) {
@@ -279,23 +267,24 @@ fn scroll() void = {
 		for (let x = 0z; x < fbcols; x += 1) {
 			fbchars[(fbrows - 1) * fbcols + x] = ' ': u8;
 		};
-		repaint();
+		fb::scroll(fb::CH, fbrows * fb::CH, fb::WHITE);
 	} else {
 		for (let y = 1z; y < ROWS; y += 1) {
 			for (let x = 0z; x < COLS; x += 1) {
-				chars[(y - 1) * COLS + x] = readch(y, x);
-				*cell(y - 1, x) = ATTR | (chars[y * COLS + x]: u16);
+				store(y - 1, x, chars[y * COLS + x]);
 			};
 		};
 		for (let x = 0z; x < COLS; x += 1) {
-			chars[(ROWS - 1) * COLS + x] = ' ': u8;
-			*cell(ROWS - 1, x) = ATTR | (' ': u16);
+			store(ROWS - 1, x, ' ': u8);
 		};
 	};
 	row = rows() - 1;
 };
 
 fn sync_cursor() void = {
+	if (fb::active()) {
+		return;
+	};
 	const pos = row * cols() + col;
 	architecture::outb(0x3D4, 0x0F);
 	architecture::outb(0x3D5, (pos & 0xFF): u8);

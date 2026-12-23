@@ -1,12 +1,12 @@
 use lib;
-use posix;
 use rt;
 
 let recursive = false;
 
-// Copies files through the POSIX interface, a block at a time. With -r a
-// whole tree is copied. When more than one file is named the last name is a
-// directory the others are put in.
+let block: [16384]u8 = [0...];
+
+// With -r a whole tree is copied. When more than one file is named the last
+// name is a directory the others are put in.
 export @symbol("main") fn main() void = {
 	const a = rt::arg();
 	const arg = *(&a: *[]u8);
@@ -93,33 +93,38 @@ fn copy_one(src: []u8, dst: []u8) void = {
 
 // One file, a block at a time.
 fn copy_file(src: []u8, dst: []u8) void = {
-	const in = posix::open(*(&src: *str), posix::O_RDONLY);
-	if (in < 0) {
+	const from = *(&src: *str);
+	const to = *(&dst: *str);
+	if (!rt::exists(from)) {
 		rt::print("cp: cannot read ");
-		rt::println(*(&src: *str));
+		rt::println(from);
 		return;
 	};
-	const out = posix::open(*(&dst: *str), posix::O_WRONLY | posix::O_CREAT);
-	if (out < 0) {
-		posix::close(in);
-		rt::print("cp: cannot create ");
-		rt::println(*(&dst: *str));
+	if (rt::samefile(from, to)) {
+		rt::print("cp: the same file: ");
+		rt::println(to);
 		return;
 	};
-	let buf: [512]u8 = [0...];
-	for (true) {
-		const n = posix::read(in, buf[..]);
-		if (n == 0) {
-			break;
+	let n = rt::readat(from, 0, block[..]);
+	if (rt::writefile(to, block[..n]) != n || !rt::exists(to)) {
+		rt::print("cp: cannot write ");
+		rt::println(to);
+		return;
+	};
+	let off = 0u64;
+	for (n > 0) {
+		off += n: u64;
+		n = rt::readat(from, off, block[..]);
+		if (rt::writeat(to, block[..n], off) != n) {
+			rt::print("cp: cannot write all of ");
+			rt::println(to);
+			return;
 		};
-		_ = posix::write(out, buf[..n]);
 	};
-	posix::close(in);
-	posix::close(out);
 	rt::print("copied ");
-	rt::print(*(&src: *str));
+	rt::print(from);
 	rt::print(" to ");
-	rt::println(*(&dst: *str));
+	rt::println(to);
 };
 
 // The last part of a path.

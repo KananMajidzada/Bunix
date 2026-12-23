@@ -6,6 +6,10 @@ user/progs.ha
 user/progs.s
 user/bootsec.ha
 user/csrc.ha
+user/cacert.ha
+user/cacert.s
+userland/tls/bearssl.o
+userland/image/stb.o
 userland/rt/libc.a
 userland/rt/*.o
 userland/rt/*.ha.o

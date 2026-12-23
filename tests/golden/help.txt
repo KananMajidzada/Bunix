@@ -80,7 +80,7 @@ bunix shell. The commands are:
   kill     stop a process
   top      a live process view; q quits, k kills
   theme    show or set desktop colors
-  wm       start the kit desktop: wm kit or wm:kit
+  wm       desktop with floating windows, right-click for the menu
   bao      the bao tiling desktop: wm bao or wm:bao
   install  put Bunix on a disk
   fsck     check the disk filesystem: --fix to repair
@@ -137,7 +137,9 @@ bunix shell. The commands are:
   route    show the default route
   netstat  show the network sockets
   nc       copy between the keyboard and a socket
-  httpget  fetch a page over HTTP
+  httpget  fetch a page: httpget [-o file] <url>
   nslookup look up a host name
   dhcp     ask a DHCP server for an address
   www      a text web browser: www <url>
+  bnuy     install programs: bnuy install <name>
+  abaco    graphical web browser: abaco [url]

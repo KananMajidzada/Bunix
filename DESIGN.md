@@ -2,42 +2,42 @@
 
 ## The shape of the system
 
-Bunix is native first. The kernel offers its own system calls and models the
-machine as a set of file servers. It is not a Unix clone and does not try to be.
-Programs that expect POSIX are served by a userspace port environment that
-translates POSIX calls onto the native interface.
+Bunix is native first. The kernel offers its own system calls and an in-kernel
+file tree, and exposes devices and system state as files under `/dev` and
+`/proc`. It is not a Unix clone and does not try to be. C and Hare programs
+use runtimes that translate familiar calls onto the native interface.
 
 The layering, from bottom to top:
 
-	userland/    POSIX library, shell, and programs, built into user images
-	file servers userspace servers: /dev, /net, /proc, ...
-	namespace    per-process mount and bind tables
-	kernel       boot, memory, scheduler, IPC, drivers
+	userland/    shell, tools, window manager, C runtime and libc sources
+	user/        generated tables of program images and embedded files
+	kernel       boot, memory, scheduler, syscalls, drivers, fs, net
 
 A device, a network stack, a window system, and a process's own address space
-are all reached by walking a namespace that each process builds for itself out
-of mounts and binds. The kernel's job is to make that model fast and safe, not
-to guess what a POSIX program wants.
+are all reached through the kernel file tree and the namespace each process
+builds for itself out of the shared root, binds and grafts. The kernel's job
+is to make that model fast and safe, not to guess what a POSIX program wants.
 
-## The Bunix File Protocol
+## Files
 
-File servers are reached over the Bunix File Protocol (BFP), the system's own
-request/reply protocol. It is deliberately small: a fixed header, a handful of
-message pairs, and a per-connection handle table. Files are located by walking
-from a root handle one name at a time, and each file carries an ident so two
-names can be compared without a round trip.
+The kernel keeps a tree of nodes with names and contents. A node can be an
+ordinary memory buffer, a disk-backed file or directory, a generated virtual
+file, or a control file whose reads and writes call into a driver. Directories
+are nodes with fixed child arrays. The initial tree contains `/dev`, `/proc`,
+`/tmp`, `/usr`, `/bin` and `/dock`, plus the greeting `/hello`; a disk
+filesystem mounts at `/mnt`.
 
-The design borrows the general shape of earlier file protocols — typed
-messages, walkable names, handles — but the message set, numbering, and naming
-are ours. Nothing here is wire-compatible with another system.
+Open handles live in each process namespace and name a node by index. Paths
+are walked from the namespace root or working directory one name at a time,
+and `.` and `..` are folded away during the walk.
 
 ## Why a single kernel
 
-Bunix is a single kernel image, not a microkernel. Drivers and file servers can
-move to userspace when there is a reason to, but the scheduling, memory, and
-protocol plumbing live in the kernel where they can be simple. A microkernel
-here would trade a small amount of isolation for a large amount of IPC before
-any of it earned its keep.
+Bunix is a single kernel image, not a microkernel. Drivers, the filesystem and
+the network stack live in the kernel where direct access to memory, DMA and
+interrupts is simple. Policy such as the shell, tools and window manager stays
+in userspace. A microkernel here would trade a small amount of isolation for a
+large amount of IPC before any of it earned its keep.
 
 ## Boot
 
@@ -48,8 +48,8 @@ functions and calls `main`, which receives the physical address of the
 Multiboot information structure. One `@init` probes the primary IDE controller
 through the `block` module and learns its size, when a drive is present.
 
-There is no higher-half mapping yet. The kernel runs where it is loaded, at 1
-MiB, and moves once there is a reason to.
+There is no higher-half mapping yet. The kernel runs where it is loaded, at
+`0x04000000` (64 MiB), and moves once there is a reason to.
 
 Bunix can also start itself, from a disk it was installed onto. That path has
 two stages, because one sector is not enough.
@@ -63,8 +63,8 @@ megabyte of memory.
 
 The second stage is 8 KiB at 0x8000. It has its own driver for the ATA
 controller, polling the data port a sector at a time, because the BIOS read
-service cannot reach the kernel either. It loads the kernel to 1 MiB, puts the
-machine into 32-bit protected mode, builds the multiboot information
+service cannot reach the kernel either. It loads the kernel to `0x04000000`,
+puts the machine into 32-bit protected mode, builds the multiboot information
 structure, and jumps to the kernel. It has to switch to protected mode
 first: jumping into a 64-bit kernel while the CPU is still in real mode
 resets the machine, which looks exactly like a boot that does not work.
@@ -112,13 +112,14 @@ any byte offset is translated into whole sectors, with read-modify-write for
 partial ones.
 
 A second, higher layer keeps the file tree on the drive. The tree that lives
-under `/mnt` is disk-backed: a superblock in sector 0 (magic, root directory,
-next free block), directory blocks that hold up to eight 42-byte entries of
-type, name, data block, and length, and contiguous data blocks for file
-contents. Every create, write, and remove writes straight through to the
-sectors, so the same file is there on the next boot. Dirs and files created
-anywhere else in the initial tree are still memory-only. The raw `/dev/disk`
-node is unfenced, so writing it can scribble on the format.
+under `/mnt` is disk-backed in `BUNX4`: a superblock block holds two checked
+copies of the generation, root block and next free block plus a directory log;
+directory blocks hold up to ten 48-byte entries of type, name, data block,
+length, time and mode, and chain up to sixteen blocks; file contents live in
+contiguous data blocks. Every create, write, and remove writes straight through
+to the sectors, so the same file is there on the next boot. Dirs and files
+created anywhere else in the initial tree are still memory-only. The raw
+`/dev/disk` node is unfenced, so writing it can scribble on the format.
 
 QEMU backs the drive with a raw file, so a sector written today stays in the
 file and is still there on the next boot.
@@ -145,11 +146,13 @@ redraw that follows. The yield path polls as well, so the pointer keeps moving
 while a spawned program runs.
 
 `/wm` is a small rio-style window manager over the frame buffer: a stack of
-overlapping terminals, each with a title bar, a border, and a scrollbar. The
-middle and right buttons raise a pop-up menu holding `new`, `resize`, `move`,
-`delete`, `hide`, and `exit`; the left button selects text in a window, drags
-the window by its title, or grabs a border once the pointer rests against it
-and the frame turns black. Console output goes to whatever window has focus.
+overlapping terminals, each with a border and a scrollbar on the left. The
+right button on the empty desktop raises a menu holding `New`, `Resize`,
+`Move`, `Delete`, `Hide`, and `Exit`; a choice becomes the pointer until it has
+been used once. The left button on a border resizes and the right button moves.
+Deleting a window writes its session to `/dev/sessionkill`, which kills the
+shell and everything started from it. Console output goes to whatever window
+has focus.
 Opening a window makes a fresh shell for it, so a new terminal is ready to type
 in.
 
@@ -171,18 +174,21 @@ through a file. The manager makes a surface the size of the screen with system
 call 28, maps it with 29, and gives the program its id in the fourth word of
 `/dev/gfxreply` and the third number of `/dev/win`. `bunix_win_map()` in the
 program runtime asks for the window, maps that id, and hands the program a
-pixel pointer and a surface id, with `/dev/fb` left as the fallback. The program
+pixel pointer and a surface id, with `/dev/fb` left as the fallback. `/dev/win`
+answers for the window of the program that reads it, so several programs can
+draw at once. The manager passes the pointer on through `/dev/winmouse`: it
+writes the session and one word of x, y and buttons, and the program that owns
+the window reads the word back. The program
 writes pixels straight into them, and rings `/dev/flip` with
-the id when a frame is ready. The manager reads the id and a sequence number,
-composites that surface into its shadow, and presents the picture's rectangle
-to the device in one write. A flip already composes the overlays that sit on
-the picture, so it does not repaint the whole desktop again at the end of the
-loop. System call 30 gives the frames back when the window is closed. Shared
-mappings are marked so a process leaving does not free frames the manager still
-reads, and a new surface comes zeroed. The size is taken from the screen once,
-so dragging a window changes the part of the surface that is shown without
-remapping it or changing its id; a resize clears only the strips the old
-picture left behind, not the whole surface. Programs that do not map a surface
+the id when a frame is ready. Every surface has its own pending frame, and the
+write returns once the manager has taken it, so a program cannot draw into a
+frame that is being read. The manager reads the id and the size the program
+last saw, copies the frame, and repaints only the damaged rectangles; a picture
+drawn for an old size is never shown with the wrong row length. A window slot
+keeps its surface for the next program, and all surfaces go back when the
+manager exits. Shared mappings are marked so a process leaving does not free
+frames the manager still reads. The size is taken from the screen once, so
+resizing a window does not remap the surface or change its id. Programs that do not map a surface
 keep using `/dev/fb`, so a serial-only boot and another manager still work.
 
 Which manager starts is a choice, not a kernel setting: `make BOOT_WM=/mywm`
@@ -235,20 +241,27 @@ game knows nothing about port I/O or the card.
 Kernel threads are scheduled round-robin by the timer. Each thread carries a
 stack and a saved register frame; the timer interrupt swaps frames to switch.
 
+Waiting programs poll and yield. A thread that yields twice with nothing but
+empty polls in between rests until an interrupt arrives or another thread makes
+a call that does something. When every thread is resting or asleep the boot
+thread halts the processor until the next interrupt.
+
 User processes run in ring 3. The GDT carries ring-3 code and data segments plus
 a TSS that holds the kernel stack used when a trap enters the kernel. System
 calls arrive on `int 0x80`, with the number in `rax` and arguments in `rdi`,
 `rsi`, `rdx`, and `rcx`.
 
-Every process has its own page tables. The kernel identity maps the first
-gigabyte supervisor-only in each address space, so traps and system calls keep
-working after the switch, while a private 2 MiB window at `0x400000` is mapped
-user-accessible through a dedicated page table. The scheduler loads the right
-page tables on each switch. User memory is handed out by mapping fresh frames
-into that window. A process that touches supervisor memory or an unmapped
-address is killed, and the rest of the system keeps running. When a process
-exits or is killed, its page tables, every frame mapped into its window, its
-kernel stack, and its private file nodes go back to their allocators.
+Every process has its own page tables. The first gigabyte of physical memory
+is identity mapped supervisor-only except for the user window slots, so traps,
+system calls and DMA buffers stay reachable after the switch. The user window
+is sixteen 2 MiB slots from 4 MiB to 36 MiB; each process maps its image
+starting at `0x400000`, its heap, an argument page and a 16-page stack into
+those slots through dedicated page tables. The scheduler loads the right page
+tables on each switch. User memory is handed out by mapping fresh frames into that
+window. A process that touches supervisor memory or an unmapped address is
+killed, and the rest of the system keeps running. When a process exits or is
+killed, its page tables, every frame mapped into its window, its kernel stack,
+and its private file nodes go back to their allocators.
 
 ## Namespaces
 
@@ -256,8 +269,9 @@ Each process also carries a file namespace: its own handle table and its own
 flavor of the root directory. `init` and the kernel live on the shared root,
 which holds `/dev`, `/proc`, and the files anyone creates there. A freshly
 spawned process instead gets a private root with `/dev` and `/proc` bound in
-and its own `/tmp`, so its files are private to it. The BFP server keeps one
-handle table per namespace and starts every attach at that namespace's root.
+and its own `/tmp`, so its files are private to it. The kernel file tree keeps
+one handle table per namespace and starts every attach at that namespace's
+root.
 
 A namespace also holds the directory its process is in. A path that starts
 with a slash is looked for from the root of the namespace; a path that does
@@ -284,28 +298,30 @@ kernel holds names, never copies of the service's files.
 ## The port environment
 
 The kernel speaks its own calls; a POSIX layer shoved into it would be the
-wrong thing to put there. The shim lives in userspace instead, in
-`userland/posix`, and links into the user program. It is the one place that
-keeps the mismatch between POSIX and the native interface.
+wrong thing to put there. The shims live in userspace instead. The C runtime
+and libc in `userland/rt` wrap the native calls with `open`, `read`, `write`,
+`close`, `socket` and the rest of the familiar C interface; the Hare shim in
+`userland/posix` offers the same file shape to Hare programs.
 
 The native calls move whole files: `readfile` fills a buffer and `writefile`
-drains one. On top of them the shim offers `open`, `read`, `write`, `close`,
-and `lseek`. Opening for read slurps the file into a buffer and hands out
+drains one. Opening for read slurps the file into a buffer and hands out
 slices of it; opening for write collects bytes and flushes them on close.
 Descriptors 0, 1, and 2 are the console, and a read from 0 waits on the
-keyboard.
+keyboard. Socket descriptors live in the C networking layer and are routed
+back to the socket syscalls.
 
-Programs written against the shim used to run as command bodies in the one user
-image; now each has an image of its own. `userland/prog/<name>` is built and
-linked at the same base as the shell, and the images are folded into the kernel
-as raw bytes beside a table naming each one. When a process asks for a program,
-the loader picks an image by the first word of the command line — a path is
-stripped to its last element — and starts it in the caller's namespace, so it
-opens the same files the caller would. If no image matches, the shell image
-runs instead, so the built-ins and the single-image commands are unaffected.
+Each program has an image of its own. `userland/prog/<name>` is built and
+linked at BASE (`0x400000`), and the images are folded into the kernel as raw
+bytes beside a table naming each one; `/bin` exposes the same names. When a
+process asks for a program, the loader picks an image by the first word of the
+command line — a path is stripped to its last element — and starts it in the
+caller's namespace, so it opens the same files the caller would. A path naming
+an executable ELF file on disk is read and mapped directly. If no image
+matches, the shell image runs instead, so built-ins keep working.
 
-A `/bin` that programs are discovered through is there now, and so is a C
-compiler driver that compiles against the shim.
+`/bin/cc` is the C compiler driver. It runs the bundled Tiny C Compiler against
+the Bunix headers, crt and libc archive to produce an ELF executable that the
+loader can run from disk.
 
 ## The shell
 
@@ -338,15 +354,6 @@ the names that match take its place. Only a command that takes paths is
 looked at this way, since the text of a write is not a path and a `*` in it
 is just a `*`. A word that matches nothing is left as it was, so the program
 can say that it cannot find it.
-
-The output of a command can be sent to a file, with `>` to start the file
-over and with `>>` to add to what is in it. The redirection is done by the
-kernel rather than by the shell, because the shell is not the only thing
-whose output can be redirected: a program with an image of its own writes
-through the same call. The kernel keeps the file and the place in it per
-thread, and a program started while the output is going to a file inherits
-it, so `ls /usr > /tmp/list` puts the listing of the directory in the file,
-and not just the echo of it.
 
 The output of a command can be sent to a file, with `>` to start the file
 over and with `>>` to add to what is in it. The redirection is done by the
@@ -392,8 +399,8 @@ Done: the boot path, serial and VGA consoles, the Multiboot memory map, a
 physical frame allocator, timer interrupts with an IDT, a runtime heap, kernel
 threads, a first userspace process, per-process address spaces, several
 processes running at once, a user-mode init with an interactive shell, an
-in-memory file tree served over the Bunix File Protocol with create, read,
-write, and remove, a per-process namespace that binds in the shared /dev and
+in-memory file tree with create, read, write, and remove, a per-process
+namespace that binds in the shared /dev and
 /proc while giving every process private space of its own, full reclamation of
 a process's memory, page tables, and files when it leaves, and an ATA PIO
 driver that turns an IDE drive into a persistent raw `/dev/disk`, and a
@@ -464,22 +471,37 @@ session bell to change the tag and wake waiters; another can park in a wait
 until the generation moves on or a deadline passes. The kernel does no window
 policy here, and the shell has no special command for it.
 
-Started: the port environment. A POSIX shim in userspace gives the user program
-`open`, `read`, `write`, `close`, and `lseek` over the native whole-file calls.
-`wc`, `grep`, and `cp` are written against it, and each is a loadable image of
-its own.
+Done also: the port environment. The C runtime and libc in `userland/rt` and
+the Hare shim in `userland/posix` give programs `open`, `read`, `write`,
+`close`, and `lseek` over the native whole-file calls. Programs are separate
+images embedded in the kernel or loaded from disk ELF files, and `/bin/cc`
+compiles C against the Bunix headers, crt and libc.
 
-Next: a C compiler driver for the port environment.
+Done also: networking. An e1000 driver and ARP, IPv4, ICMP, UDP and TCP live
+in the kernel, with socket syscalls, `/dev/netcfg` and `/dev/netinfo`, and
+userland tools for DHCP, configuration, ping, DNS, TCP/UDP, HTTP and status.
+TLS is BearSSL in `tools/bearssl`, linked into the programs that need it through
+`userland/tls`; `userland/http` is the one HTTP client they share.
+The stack is poll-driven and deliberately minimal; the supported hardware and
+current limits are in [README.md](README.md) and [HARDWARE.md](HARDWARE.md).
+
+Done also: packages. A repository is plain files: `index` has a line `name
+version about` per package, and `packages/<name>/<version>/manifest` has the
+keys `name`, `version`, `arch`, `abi`, `exec`, `about`, `needs` and one `file
+<name> <bytes> <sha256>` per file. `bnuy` downloads each file next to its final
+place, checks it, and renames it with system call 60 once all are good.
+Installed programs are lines in the registry `reg` already used, and the loader
+looks in `/mnt/apps/<name>/<name>` only when nothing else has the name.
 
 ## Roadmap
 
 1. Console, memory map, and a physical page allocator. [done]
 2. Interrupts, a timer, and a scheduler. [done]
 3. Kernel threads and a first userspace process. [done]
-4. A file-server core and a per-process namespace. [done]
+4. An in-kernel file tree and a per-process namespace. [done]
 5. `/dev`, `/proc`, and an init process. [done]
 6. The port environment: a POSIX library, a shell, and a C compiler driver.
-   [shim, loader, and first programs done; compiler driver next]
+   [done; `userland/rt` libc and `/bin/cc`]
 7. A filesystem with persistence. [done]
 8. A working directory for every process, and a shell that follows it.
    [done]
@@ -493,3 +515,6 @@ Next: a C compiler driver for the port environment.
 13. Private grafts and a service dock reached through control files. [done]
 14. Shared drawing surfaces with a flip doorbell for programs that draw.
     [done]
+15. An e1000 network card, IPv4/ARP/ICMP/UDP/TCP, socket syscalls and
+    userland network tools.
+    [done; poll-driven, limits in README.md and HARDWARE.md]

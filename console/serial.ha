@@ -5,6 +5,8 @@ def COM1: u16 = 0x3F8;
 // Probe the scratch register: a missing UART can be written, but never reports
 // transmit-ready.
 let present: bool = false;
+let depth: size = 1;
+let space: size = 0;
 
 export fn serial_init() void = {
 	architecture::outb(COM1 + 3, 0x03);	// divisor latch off
@@ -19,6 +21,9 @@ export fn serial_init() void = {
 	architecture::outb(COM1 + 1, 0x00);	// divisor high
 	architecture::outb(COM1 + 3, 0x03);	// 8 bits, no parity, one stop
 	architecture::outb(COM1 + 2, 0x01);	// enable FIFOs, keep the receive queue
+	if ((architecture::inb(COM1 + 2) & 0xC0) == 0xC0) {
+		depth = 16;
+	};
 };
 
 export fn serial_putc(ch: u8) void = {
@@ -33,8 +38,12 @@ export fn serial_putc(ch: u8) void = {
 
 fn serial_out(ch: u8) void = {
 	// No timeout: a real UART drains, and a bound drops bytes on a slow peer.
-	for ((architecture::inb(COM1 + 5) & 0x20) == 0) void;
+	if (space == 0) {
+		for ((architecture::inb(COM1 + 5) & 0x20) == 0) void;
+		space = depth;
+	};
 	architecture::outb(COM1, ch);
+	space -= 1;
 };
 
 export fn serial_has_data() bool = {

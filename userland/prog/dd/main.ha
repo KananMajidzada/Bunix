@@ -137,7 +137,11 @@ fn value_of(val: []u8) u64 = {
 // screen when no output file was named.
 fn emit(ofpath: []u8, data: []u8, outoff: *u64) void = {
 	if (len(ofpath) > 0) {
-		_ = rt::writeat(*(&ofpath: *str), data, *outoff);
+		if (rt::writeat(*(&ofpath: *str), data, *outoff) != len(data)) {
+			rt::print("dd: cannot write ");
+			rt::println(*(&ofpath: *str));
+			rt::exit_with(1);
+		};
 	} else {
 		rt::write(data);
 	};

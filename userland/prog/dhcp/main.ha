@@ -1,244 +1,266 @@
 use lib;
 use rt;
 
-// Asks a DHCP server for an address and sets it with /dev/netcfg.
-fn ip_at(p: []u8, off: size) u32 = {
+def DISCOVER: u8 = 1;
+def OFFER: u8 = 2;
+def REQUEST: u8 = 3;
+def ACK: u8 = 5;
+def NAK: u8 = 6;
+def BROADCAST: u32 = 0xFFFFFFFF;
+
+type lease = struct {
+	kind: u8,
+	addr: u32,
+	server: u32,
+	mask: u32,
+	gw: u32,
+	dns: u32,
+	secs: u32,
+	renew: u32,
+	rebind: u32,
+};
+
+let mac: [6]u8 = [0...];
+let sock: i64 = -1;
+
+fn get32(p: []u8, off: size) u32 = {
 	return ((p[off]: u32) << 24) | ((p[off + 1]: u32) << 16)
 		| ((p[off + 2]: u32) << 8) | (p[off + 3]: u32);
 };
 
-fn put_ip(buf: []u8, at: *size, ip: u32) void = {
-	const n = lib::fmt_ip(ip, buf[*at..]);
-	*at += n;
+fn put32(p: []u8, off: size, v: u32) void = {
+	p[off] = (v >> 24): u8;
+	p[off + 1] = (v >> 16): u8;
+	p[off + 2] = (v >> 8): u8;
+	p[off + 3] = v: u8;
 };
 
-// Returns the DHCP message type (53 option), 0 when there is none.
-fn scan_opts(p: []u8, server: *u32, mask: *u32, gw: *u32, dns: *u32) u8 = {
-	let msg: u8 = 0;
+fn option32(p: []u8, at: *size, code: u8, v: u32) void = {
+	p[*at] = code;
+	p[*at + 1] = 4;
+	put32(p, *at + 2, v);
+	*at += 6;
+};
+
+fn send(xid: u32, kind: u8, l: *lease, to: u32) bool = {
+	let p: [300]u8 = [0...];
+	const bound = to != BROADCAST || l.kind == ACK;
+	p[0] = 1;
+	p[1] = 1;
+	p[2] = 6;
+	put32(p, 4, xid);
+	if (bound) {
+		put32(p, 12, l.addr);
+	} else {
+		p[10] = 0x80;
+	};
+	p[28..34] = mac[..];
+	put32(p, 236, 0x63825363);
+	p[240] = 53;
+	p[241] = 1;
+	p[242] = kind;
+	let at = 243z;
+	if (kind == REQUEST && !bound) {
+		option32(p, &at, 50, l.addr);
+		option32(p, &at, 54, l.server);
+	};
+	p[at] = 55;
+	p[at + 1] = 6;
+	const want: [6]u8 = [1, 3, 6, 51, 58, 59];
+	p[at + 2..at + 8] = want[..];
+	p[at + 8] = 255;
+	return rt::sock_sendto(sock, p[..], to, 67) > 0;
+};
+
+fn parse(p: []u8, xid: u32, l: *lease) bool = {
+	if (len(p) < 241 || p[0] != 2 || get32(p, 4) != xid
+			|| !lib::str_eq(p[28..34], mac[..])
+			|| get32(p, 236) != 0x63825363) {
+		return false;
+	};
+	*l = lease { addr = get32(p, 16), secs = 3600, ... };
 	let o = 240z;
-	for (o + 1 < len(p)) {
-		const code = p[o];
-		if (code == 255) {
-			break;
-		};
-		if (code == 0) {
+	for (o < len(p) && p[o] != 255) {
+		if (p[o] == 0) {
 			o += 1;
 			continue;
 		};
-		const l = p[o + 1]: size;
-		if (o + 2 + l > len(p)) {
+		if (o + 1 >= len(p) || p[o + 1]: size > len(p) - o - 2) {
 			break;
 		};
-		if (code == 53 && l >= 1) {
-			msg = p[o + 2];
-		} else if (code == 54 && l >= 4) {
-			*server = ip_at(p, o + 2);
-		} else if (code == 1 && l >= 4) {
-			*mask = ip_at(p, o + 2);
-		} else if (code == 3 && l >= 4) {
-			*gw = ip_at(p, o + 2);
-		} else if (code == 6 && l >= 4) {
-			*dns = ip_at(p, o + 2);
+		const n = p[o + 1]: size;
+		if (p[o] == 53 && n == 1) {
+			l.kind = p[o + 2];
 		};
-		o += 2 + l;
+		if (n >= 4) {
+			const v = get32(p, o + 2);
+			switch (p[o]) {
+			case 1 =>
+				l.mask = v;
+			case 3 =>
+				l.gw = v;
+			case 6 =>
+				l.dns = v;
+			case 51 =>
+				l.secs = v;
+			case 54 =>
+				l.server = v;
+			case 58 =>
+				l.renew = v;
+			case 59 =>
+				l.rebind = v;
+			case => void;
+			};
+		};
+		o += 2 + n;
 	};
-	return msg;
+	return l.kind != 0;
 };
 
-fn build(pkt: []u8, xid: u32, mac: []u8, mtype: u8, want: u32, server: u32) void = {
-	for (let i = 0z; i < len(pkt); i += 1) {
-		pkt[i] = 0;
+fn receive(xid: u32, want: u8, l: *lease) bool = {
+	const end = rt::millis() + 3000;
+	for (rt::millis() < end && lib::wait_readable(sock, end - rt::millis())) {
+		let p: [1472]u8 = [0...];
+		let ip = 0u32;
+		let port = 0u16;
+		const n = rt::sock_recvfrom(sock, p[..], &ip, &port);
+		let r = lease { ... };
+		if (n <= 0 || port != 67 || !parse(p[..n: size], xid, &r)) {
+			continue;
+		};
+		if (r.kind == NAK && want == ACK) {
+			l.kind = NAK;
+			return false;
+		};
+		if (r.kind == want && r.addr != 0) {
+			*l = r;
+			return true;
+		};
 	};
-	pkt[0] = 1;
-	pkt[1] = 1;
-	pkt[2] = 6;
-	pkt[4] = (xid >> 24): u8;
-	pkt[5] = (xid >> 16): u8;
-	pkt[6] = (xid >> 8): u8;
-	pkt[7] = xid: u8;
-	pkt[10] = 0x80;
-	for (let i = 0z; i < 6 && i < len(mac); i += 1) {
-		pkt[28 + i] = mac[i];
+	return false;
+};
+
+fn acquire(l: *lease) bool = {
+	for (let try = 0; try < 4; try += 1) {
+		const xid = lib::random32();
+		*l = lease { ... };
+		rt::println("dhcp: sending discover");
+		if (!send(xid, DISCOVER, l, BROADCAST)) {
+			rt::println("dhcp: send failed");
+			return false;
+		};
+		if (!receive(xid, OFFER, l)) {
+			continue;
+		};
+		rt::print("dhcp: offer ");
+		lib::print_ip(l.addr);
+		rt::println("");
+		const server = l.server;
+		if (send(xid, REQUEST, l, BROADCAST) && receive(xid, ACK, l)) {
+			l.server = if (l.server == 0) server else l.server;
+			return true;
+		};
 	};
-	pkt[236] = 99;
-	pkt[237] = 130;
-	pkt[238] = 83;
-	pkt[239] = 99;
-	let o = 240z;
-	pkt[o] = 53;
-	pkt[o + 1] = 1;
-	pkt[o + 2] = mtype;
-	o += 3;
-	if (want != 0) {
-		pkt[o] = 50;
-		pkt[o + 1] = 4;
-		pkt[o + 2] = (want >> 24): u8;
-		pkt[o + 3] = (want >> 16): u8;
-		pkt[o + 4] = (want >> 8): u8;
-		pkt[o + 5] = want: u8;
-		o += 6;
+	return false;
+};
+
+fn renew(l: *lease, to: u32) bool = {
+	const xid = lib::random32();
+	let r = *l;
+	if (!send(xid, REQUEST, l, to) || !receive(xid, ACK, &r)) {
+		l.kind = r.kind;
+		return false;
 	};
-	if (server != 0 && mtype == 3) {
-		pkt[o] = 54;
-		pkt[o + 1] = 4;
-		pkt[o + 2] = (server >> 24): u8;
-		pkt[o + 3] = (server >> 16): u8;
-		pkt[o + 4] = (server >> 8): u8;
-		pkt[o + 5] = server: u8;
-		o += 6;
+	r.server = if (r.server == 0) l.server else r.server;
+	*l = r;
+	return true;
+};
+
+fn apply(l: *lease) bool = {
+	l.mask = if (l.mask == 0) 0xFFFFFF00 else l.mask;
+	l.dns = if (l.dns == 0) l.gw else l.dns;
+	let cfg: [64]u8 = [0...];
+	let at = 0z;
+	const fields = [l.addr, l.mask, l.gw, l.dns];
+	for (let i = 0z; i < len(fields); i += 1) {
+		at += lib::fmt_ip(fields[i], cfg[at..]);
+		cfg[at] = if (i < 3) ' ' else '\n';
+		at += 1;
 	};
-	pkt[o] = 55;
-	pkt[o + 1] = 3;
-	pkt[o + 2] = 1;
-	pkt[o + 3] = 3;
-	pkt[o + 4] = 6;
-	o += 5;
-	pkt[o] = 255;
+	if (rt::writefile("/dev/netcfg", cfg[..at]) != at) {
+		rt::println("dhcp: cannot set the address");
+		return false;
+	};
+	return true;
+};
+
+fn report(what: str, l: *lease) void = {
+	rt::print(what);
+	lib::print_ip(l.addr);
+	rt::print(" mask ");
+	lib::print_ip(l.mask);
+	rt::print(" gw ");
+	lib::print_ip(l.gw);
+	rt::print(" dns ");
+	lib::print_ip(l.dns);
+	rt::print(" lease ");
+	rt::printnum(l.secs);
+	rt::println("s");
+};
+
+fn pause(ms: u64) void = {
+	if (rt::sleep_ms(ms) != 0 && rt::sigpending() != 0) {
+		rt::exit_with(1);
+	};
+};
+
+fn hold(l: *lease) void = {
+	const start = rt::millis();
+	const t1 = (if (l.renew != 0) l.renew else l.secs / 2): u64 * 1000;
+	const t2 = (if (l.rebind != 0) l.rebind
+		else l.secs / 8 * 7): u64 * 1000;
+	const end = l.secs: u64 * 1000;
+	pause(t1);
+	for (rt::millis() - start < end && l.kind != NAK) {
+		const late = rt::millis() - start >= t2;
+		if (renew(l, if (late) BROADCAST else l.server)) {
+			if (apply(l)) {
+				report("dhcp: renewed ", l);
+			};
+			return;
+		};
+		pause(end / 16 + 1);
+	};
+	rt::println(if (l.kind == NAK) "dhcp: lease refused"
+		else "dhcp: lease expired");
+	for (!acquire(l) || !apply(l)) {
+		pause(10000);
+	};
+	report("dhcp: got ", l);
 };
 
 export @symbol("main") fn main() void = {
-	let mac: [6]u8 = [0...];
-	_ = lib::our_mac(mac[..]);
-	const s = rt::socket_new(2);
-	if (s < 0 || !rt::sock_bind(s, 0, 68)) {
+	const a = rt::arg();
+	const stay = a == "-d";
+	if (len(a) != 0 && !stay) {
+		rt::println("usage: dhcp [-d]");
+		rt::exit_with(1);
+	};
+	sock = rt::socket_new(2);
+	if (sock < 0 || !rt::sock_bind(sock, 0, 68) || !lib::our_mac(mac[..])) {
 		rt::println("dhcp: no socket (is a NIC present?)");
 		rt::exit_with(1);
 	};
-	const xid_base = ((rt::millis() ^ (rt::mypid() << 16)): u32) | 1;
-	let pkt: [300]u8 = [0...];
-	let offered = 0u32;
-	let server = 0u32;
-	let mask = 0u32;
-	let gw = 0u32;
-	let dns = 0u32;
-	let finished = false;
-	for (let attempt = 0; attempt < 3 && !finished; attempt += 1) {
-		const xid = xid_base + (attempt: u32);
-		build(pkt[..], xid, mac[..], 1, 0, 0);
-		rt::println("dhcp: sending discover");
-		if (rt::sock_sendto(s, pkt[..], 0xFFFFFFFF, 67) < 0) {
-			rt::println("dhcp: send failed");
-			rt::exit_with(1);
-		};
-		if (!lib::wait_readable(s, 5000)) {
-			continue;
-		};
-		let resp: [512]u8 = [0...];
-		let sip = 0u32;
-		let sport = 0u16;
-		const n = rt::sock_recvfrom(s, resp[..], &sip, &sport);
-		if (n < 240) {
-			continue;
-		};
-		const m = n: size;
-		if (resp[0] != 2) {
-			continue;
-		};
-		const rx = ip_at(resp[..], 4);
-		if (rx != xid) {
-			continue;
-		};
-		const yi = ip_at(resp[..], 16);
-		if (yi == 0) {
-			continue;
-		};
-		let srv = 0u32;
-		let mk = 0u32;
-		let g = 0u32;
-		let dn = 0u32;
-		if (scan_opts(resp[..m], &srv, &mk, &g, &dn) != 2) {
-			continue;
-		};
-		offered = yi;
-		server = srv;
-		mask = mk;
-		gw = g;
-		dns = dn;
-		rt::print("dhcp: offer ");
-		lib::print_ip(yi);
-		rt::println("");
-		// Request the offered address, then wait for the ACK. A fresh
-		// offer while waiting means: request that one instead.
-		build(pkt[..], xid, mac[..], 3, offered, server);
-		if (rt::sock_sendto(s, pkt[..], 0xFFFFFFFF, 67) < 0) {
-			continue;
-		};
-		let acked = false;
-		let resends = 0;
-		let deadline = rt::millis() + 5000;
-		for (rt::millis() < deadline && !acked) {
-			if (!lib::wait_readable(s, 500)) {
-				continue;
-			};
-			const n2 = rt::sock_recvfrom(s, resp[..], &sip, &sport);
-			if (n2 < 240) {
-				continue;
-			};
-			const m2 = n2: size;
-			if (ip_at(resp[..], 4) != xid) {
-				continue;
-			};
-			let srv2 = 0u32;
-			let mk2 = 0u32;
-			let g2 = 0u32;
-			let dn2 = 0u32;
-			const mt = scan_opts(resp[..m2], &srv2, &mk2, &g2, &dn2);
-			if (mt == 5) {
-				if (mk2 != 0) {
-					mask = mk2;
-				};
-				if (g2 != 0) {
-					gw = g2;
-				};
-				if (dn2 != 0) {
-					dns = dn2;
-				};
-				acked = true;
-			} else if (mt == 2 && resends < 3) {
-				const yi2 = ip_at(resp[..], 16);
-				if (yi2 != 0) {
-					offered = yi2;
-					server = srv2;
-				};
-				resends += 1;
-				build(pkt[..], xid, mac[..], 3, offered, server);
-				_ = rt::sock_sendto(s, pkt[..], 0xFFFFFFFF, 67);
-			};
-		};
-		if (acked) {
-			finished = true;
-		};
-	};
-	_ = rt::sock_close(s);
-	if (!finished) {
+	let l = lease { ... };
+	if (!acquire(&l)) {
 		rt::println("dhcp: no answer from a server");
 		rt::exit_with(1);
 	};
-	if (mask == 0) {
-		mask = 0xFFFFFF00;
+	if (!apply(&l)) {
+		rt::exit_with(1);
 	};
-	let cfg: [64]u8 = [0...];
-	let at = 0z;
-	put_ip(cfg[..], &at, offered);
-	cfg[at] = (' ': u8);
-	at += 1;
-	put_ip(cfg[..], &at, mask);
-	cfg[at] = (' ': u8);
-	at += 1;
-	put_ip(cfg[..], &at, gw);
-	cfg[at] = (' ': u8);
-	at += 1;
-	put_ip(cfg[..], &at, dns);
-	cfg[at] = ('\n': u8);
-	at += 1;
-	_ = rt::writefile("/dev/netcfg", cfg[..at]);
-	rt::print("dhcp: got ");
-	lib::print_ip(offered);
-	rt::print(" mask ");
-	lib::print_ip(mask);
-	rt::print(" gw ");
-	lib::print_ip(gw);
-	rt::print(" dns ");
-	lib::print_ip(dns);
-	rt::println("");
+	report("dhcp: got ", &l);
+	for (stay) {
+		hold(&l);
+	};
 };

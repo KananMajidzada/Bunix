@@ -121,11 +121,11 @@ export @symbol("main") fn main() void = {
 			dnext = MAXBLOCKS;
 		};
 	};
-	if (rle(sb[..], LOGCRC) != crc(sb[..LOGCRC])
-			&& rle(sb[..], LOGCRC) != 0) {
+	if (rle(sb[..], SBLOG + LOGCRC) != crc(sb[SBLOG..SBLOG + LOGCRC])
+			&& rle(sb[..], SBLOG + LOGCRC) != 0) {
 		rt::println("write-ahead log: checksum is bad");
 		structural += 1;
-	} else if (rle(sb[..], LOGCRC) != 0) {
+	} else if (rle(sb[..], SBLOG + LOGCRC) != 0) {
 		rt::println("write-ahead log: an entry is waiting for the next mount");
 	};
 
@@ -371,7 +371,7 @@ fn fix_superblock(g1: u32, g2: u32) void = {
 		fixbuf[i] = 0;
 	};
 	// Keep a valid log for kernel replay.
-	const logok = rle(sb[..], LOGCRC) == crc(sb[..LOGCRC]);
+	const logok = rle(sb[..], SBLOG + LOGCRC) == crc(sb[SBLOG..SBLOG + LOGCRC]);
 	if (logok) {
 		for (let i = 0z; i < LOGLEN; i += 1) {
 			fixbuf[SBLOG + i] = sb[SBLOG + i];

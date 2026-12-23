@@ -18,10 +18,20 @@ let mmslot: [4]u64 = [~0u64...];
 let mmcount: size = 0;
 
 export fn map_mmio(paddr: uintptr, bytes: u64) void = {
+	if (bytes == 0) {
+		return;
+	};
 	const base = (paddr: u64) & ~0x1FFFFFu64;
 	const slot = (base >> 30) & 0x1FF;
 	const first = (base >> 21) & 0x1FF;
-	const pages = (bytes + 0x1FFFFF) >> 21;
+	const off = (paddr: u64) & 0x1FFFFFu64;
+	if (off > ~0u64 - bytes || bytes + off > ~0u64 - 0x1FFFFFu64) {
+		return;
+	};
+	let pages = (bytes + off + 0x1FFFFF) >> 21;
+	if (first + pages > 512) {
+		pages = 512 - first;
+	};
 	let pd: uintptr = 0;
 	for (let i = 0z; i < mmcount; i += 1) {
 		if (mmslot[i] == slot) {
@@ -34,6 +44,9 @@ export fn map_mmio(paddr: uintptr, bytes: u64) void = {
 			return;
 		};
 		pd = mem::frames_alloc(1);
+		if (pd == 0) {
+			return;
+		};
 		zero(pd, 4096);
 		mmpd[mmcount] = pd;
 		mmslot[mmcount] = slot;
@@ -85,6 +98,10 @@ export fn space_new() uintptr = {
 	const pd = mem::frames_alloc(1);
 	const pts = mem::frames_alloc(WINS);
 	if (pml4 == 0 || pdpt == 0 || pd == 0 || pts == 0) {
+		mem::release(pml4);
+		mem::release(pdpt);
+		mem::release(pd);
+		mem::release_run(pts, WINS);
 		return 0;
 	};
 	zero(pml4, 4096);
@@ -108,12 +125,64 @@ export fn space_new() uintptr = {
 	return pml4;
 };
 
+fn in_user_window(vaddr: u64) bool = {
+	return vaddr >= (WIN0 << 21) && vaddr < ((WIN0 + WINS) << 21);
+};
+
+export fn user_ok(space: uintptr, ptr: uintptr, n: size, writable: bool) bool = {
+	if (n == 0) {
+		return true;
+	};
+	if (space == 0 || space == boot) {
+		return false;
+	};
+	const start = ptr: u64;
+	const sz = n: u64;
+	if (sz > ~0u64 - start) {
+		return false;
+	};
+	const end = start + sz;
+	if (start < (WIN0 << 21) || end > ((WIN0 + WINS) << 21)) {
+		return false;
+	};
+	const pml4_e = get(space, 0);
+	if ((pml4_e & (ENTRY_P | ENTRY_U)) != (ENTRY_P | ENTRY_U)) {
+		return false;
+	};
+	const pdpt = (pml4_e & ~0xFFF): uintptr;
+	const pdpt_e = get(pdpt, 0);
+	if ((pdpt_e & (ENTRY_P | ENTRY_U)) != (ENTRY_P | ENTRY_U)) {
+		return false;
+	};
+	const pd = (pdpt_e & ~0xFFF): uintptr;
+	const want = ENTRY_P | ENTRY_U | (if (writable) ENTRY_W else 0u64);
+	let va = start & ~0xFFFu64;
+	const last = (end - 1) & ~0xFFFu64;
+	for (va <= last) {
+		const pd_e = get(pd, (va >> 21) & 0x1FF);
+		if ((pd_e & (ENTRY_P | ENTRY_U)) != (ENTRY_P | ENTRY_U)
+				|| (pd_e & ENTRY_PS) != 0) {
+			return false;
+		};
+		const pt = (pd_e & ~0xFFF): uintptr;
+		const pt_e = get(pt, (va >> 12) & 0x1FF);
+		if ((pt_e & want) != want) {
+			return false;
+		};
+		va += 4096;
+	};
+	return true;
+};
+
 export fn map_user(
 	space: uintptr,
 	vaddr: u64,
 	paddr: uintptr,
 	writable: bool,
 ) void = {
+	if (space == 0 || !in_user_window(vaddr)) {
+		return;
+	};
 	const pml4_i = (vaddr >> 39) & 0x1FF;
 	const pdpt_i = (vaddr >> 30) & 0x1FF;
 	const pd_i = (vaddr >> 21) & 0x1FF;
@@ -134,6 +203,9 @@ export fn map_user_shared(
 	vaddr: u64,
 	paddr: uintptr,
 ) void = {
+	if (space == 0 || !in_user_window(vaddr)) {
+		return;
+	};
 	map_user(space, vaddr, paddr, true);
 	const pml4_i = (vaddr >> 39) & 0x1FF;
 	const pdpt_i = (vaddr >> 30) & 0x1FF;
@@ -154,24 +226,33 @@ export fn leave(space: uintptr) void = {
 };
 
 export fn space_free(space: uintptr) void = {
+	if (space == 0 || space == boot) {
+		return;
+	};
 	const pml4 = space;
 	const pdpt = (get(pml4, 0) & ~0xFFF): uintptr;
-	const pd = (get(pdpt, 0) & ~0xFFF): uintptr;
-	for (let slot = WIN0; slot < WIN0 + WINS; slot += 1) {
-		const pt = (get(pd, slot) & ~0xFFF): uintptr;
-		if (pt == 0) {
-			continue;
-		};
-		for (let i = 0u64; i < 512; i += 1) {
-			const e = get(pt, i);
-			if ((e & ENTRY_P) != 0 && (e & ENTRY_U) != 0
-					&& (e & ENTRY_SH) == 0) {
-				mem::release((e & ~0xFFF): uintptr);
-			};
-		};
-		mem::release(pt);
+	if (pdpt == 0) {
+		mem::release(pml4);
+		return;
 	};
-	mem::release(pd);
+	const pd = (get(pdpt, 0) & ~0xFFF): uintptr;
+	if (pd != 0) {
+		for (let slot = WIN0; slot < WIN0 + WINS; slot += 1) {
+			const pt = (get(pd, slot) & ~0xFFF): uintptr;
+			if (pt == 0) {
+				continue;
+			};
+			for (let i = 0u64; i < 512; i += 1) {
+				const e = get(pt, i);
+				if ((e & ENTRY_P) != 0 && (e & ENTRY_U) != 0
+						&& (e & ENTRY_SH) == 0) {
+					mem::release((e & ~0xFFF): uintptr);
+				};
+			};
+			mem::release(pt);
+		};
+		mem::release(pd);
+	};
 	mem::release(pdpt);
 	mem::release(pml4);
 };

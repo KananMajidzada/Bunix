@@ -1,18 +1,12 @@
 // reg - registry for programs built inside Bunix. No kernel or shell special case.
 
 use lib;
+use registry;
 use rt;
 
-def REGSIZE: size = 4096;
 def PATHSIZE: size = 512;
 def CHUNK: size = 512;
 
-const ROOT: str = "/mnt/apps";
-const REG: str = "/mnt/apps/registry";
-
-let regbuf: [REGSIZE]u8 = [0...];
-let outbuf: [REGSIZE]u8 = [0...];
-let linebuf: [PATHSIZE + 64]u8 = [0...];
 let cmdline: [1024]u8 = [0...];
 
 fn put(buf: []u8, at: *size, s: []u8) void = {
@@ -44,98 +38,12 @@ fn space(c: u8) bool = {
 };
 
 fn ready() bool = {
-	if (!rt::exists("/mnt")) {
-		rt::println("reg: no disk");
-		return false;
+	const why = registry::ready();
+	if (len(why) > 0) {
+		rt::print("reg: ");
+		rt::println(why);
 	};
-	if (!rt::exists(ROOT)) {
-		if (!rt::mkdir(ROOT)) {
-			rt::println("reg: cannot make /mnt/apps");
-			return false;
-		};
-	} else if (!rt::isdir(ROOT)) {
-		rt::println("reg: /mnt/apps is not a directory");
-		return false;
-	};
-	if (!rt::exists(REG)) {
-		if (!rt::create(REG)) {
-			rt::println("reg: cannot make the registry");
-			return false;
-		};
-	};
-	return true;
-};
-
-fn readreg() []u8 = {
-	const n = rt::readfile(REG, regbuf[..]);
-	return regbuf[..n];
-};
-
-fn fields(line: []u8, out: *[3][]u8) size = {
-	let n = 0z;
-	let i = 0z;
-	for (i < len(line) && n < len(out)) {
-		for (i < len(line) && space(line[i])) {
-			i += 1;
-		};
-		if (i >= len(line)) {
-			break;
-		};
-		const start = i;
-		for (i < len(line) && !space(line[i])) {
-			i += 1;
-		};
-		out[n] = line[start..i];
-		n += 1;
-	};
-	return n;
-};
-
-fn find_entry(data: []u8, name: []u8, dest: []u8) size = {
-	let start = 0z;
-	for (let i = 0z; i <= len(data); i += 1) {
-		if (i == len(data) || data[i] == ('\n': u8)) {
-			const line = data[start..i];
-			let f: [3][]u8 = [[]...];
-			const n = fields(line, &f);
-			if (n > 1 && lib::str_eq(f[0], name)) {
-				let k = 0z;
-				put(dest, &k, f[1]);
-				return k;
-			};
-			start = i + 1;
-		};
-	};
-	return 0;
-};
-
-fn rewrite(name: []u8, replacement: []u8) bool = {
-	const old = readreg();
-	let n = 0z;
-	let start = 0z;
-	for (let i = 0z; i <= len(old); i += 1) {
-		if (i == len(old) || old[i] == ('\n': u8)) {
-			const line = old[start..i];
-			let f: [3][]u8 = [[]...];
-			const nf = fields(line, &f);
-			if (!(nf > 0 && lib::str_eq(f[0], name))) {
-				put(outbuf[..], &n, line);
-				if (n > 0 && n < len(outbuf)) {
-					outbuf[n] = ('\n': u8);
-					n += 1;
-				};
-			};
-			start = i + 1;
-		};
-	};
-	if (len(replacement) > 0) {
-		put(outbuf[..], &n, replacement);
-		if (n < len(outbuf)) {
-			outbuf[n] = ('\n': u8);
-			n += 1;
-		};
-	};
-	return rt::writefile(REG, outbuf[..n]) == n;
+	return len(why) == 0;
 };
 
 fn good_name(name: []u8) bool = {
@@ -188,10 +96,22 @@ fn copy_file(src: []u8, dst: []u8) bool = {
 
 fn app_path(name: []u8, buf: []u8) size = {
 	let n = 0z;
-	puts(buf, &n, ROOT);
+	puts(buf, &n, registry::ROOT);
 	puts(buf, &n, "/");
 	put(buf, &n, name);
 	return n;
+};
+
+fn packaged(name: []u8) bool = {
+	let p: [PATHSIZE]u8 = [0...];
+	let n = app_path(name, p[..]);
+	puts(p[..], &n, "/manifest");
+	const file = p[..n];
+	if (!rt::exists(*(&file: *str))) {
+		return false;
+	};
+	rt::println("reg: bnuy installed that, use bnuy to change it");
+	return true;
 };
 
 fn add(name: []u8, image: []u8, source: []u8) void = {
@@ -207,7 +127,7 @@ fn add(name: []u8, image: []u8, source: []u8) void = {
 		rt::println("reg: not an executable");
 		return;
 	};
-	if (!ready()) {
+	if (!ready() || packaged(name)) {
 		return;
 	};
 
@@ -229,17 +149,8 @@ fn add(name: []u8, image: []u8, source: []u8) void = {
 		return;
 	};
 
-	let n = 0z;
-	put(linebuf[..], &n, name);
-	puts(linebuf[..], &n, " ");
-	put(linebuf[..], &n, target[..tl]);
-	puts(linebuf[..], &n, " ");
-	if (len(source) > 0) {
-		put(linebuf[..], &n, source);
-	} else {
-		puts(linebuf[..], &n, "-");
-	};
-	if (!rewrite(name, linebuf[..n])) {
+	const from = if (len(source) > 0) source else *(&"-": *[]u8);
+	if (!registry::set(name, target[..tl], from)) {
 		rt::println("reg: cannot write the registry");
 		return;
 	};
@@ -251,7 +162,7 @@ fn list() void = {
 	if (!ready()) {
 		return;
 	};
-	const data = readreg();
+	const data = registry::text();
 	if (len(data) == 0) {
 		rt::println("reg: empty");
 		return;
@@ -263,24 +174,38 @@ fn path(name: []u8) void = {
 	if (!ready()) {
 		return;
 	};
-	let p: [PATHSIZE]u8 = [0...];
-	const n = find_entry(readreg(), name, p[..]);
-	if (n == 0) {
+	const p = registry::find(name);
+	if (len(p) == 0) {
 		rt::print("reg: not registered: ");
 		sayln(name);
 		return;
 	};
-	sayln(p[..n]);
+	sayln(p);
 };
 
 fn remove(name: []u8) void = {
 	if (!ready()) {
 		return;
 	};
-	if (!rewrite(name, [])) {
+	if (packaged(name)) {
+		return;
+	};
+	if (!registry::drop(name)) {
 		rt::println("reg: cannot write the registry");
 		return;
 	};
+	let p: [PATHSIZE]u8 = [0...];
+	const dl = app_path(name, p[..]);
+	let n = dl;
+	puts(p[..], &n, "/");
+	put(p[..], &n, name);
+	const image = p[..n];
+	if (rt::exists(*(&image: *str)) && !rt::remove(*(&image: *str))) {
+		rt::println("reg: cannot remove the image");
+		return;
+	};
+	const dir = p[..dl];
+	_ = rt::remove(*(&dir: *str));
 	rt::print("removed ");
 	sayln(name);
 };
@@ -289,15 +214,14 @@ fn run(name: []u8, args: [][]u8) void = {
 	if (!ready()) {
 		return;
 	};
-	let p: [PATHSIZE]u8 = [0...];
-	const n = find_entry(readreg(), name, p[..]);
-	if (n == 0) {
+	const p = registry::find(name);
+	if (len(p) == 0) {
 		rt::print("reg: not registered: ");
 		sayln(name);
 		return;
 	};
 	let at = 0z;
-	put(cmdline[..], &at, p[..n]);
+	put(cmdline[..], &at, p);
 	for (let i = 0z; i < len(args); i += 1) {
 		puts(cmdline[..], &at, " ");
 		put(cmdline[..], &at, args[i]);

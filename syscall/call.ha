@@ -6,8 +6,11 @@ use fs;
 use session;
 use loader;
 use net;
+use paging;
 use rt;
 use sched;
+
+def CHUNK: size = 4096;
 
 export def EXIT: u64 = 0;
 export def WRITE: u64 = 1;
@@ -67,6 +70,9 @@ export def SOCKCLOSE: u64 = 54;
 export def POLLNET: u64 = 55;
 export def NETINFO: u64 = 56;
 export def NETSET: u64 = 57;
+export def GETRANDOM: u64 = 58;
+export def SHUTDOWN: u64 = 59;
+export def RENAME: u64 = 60;
 
 // Diagnostic calls need a magic word as well as the call number.
 def PANIC_MAGIC: u64 = 0x42554E49;
@@ -81,7 +87,20 @@ export fn init() void = {
 	architecture::syscall_hook = &handle;
 };
 
+export fn tick(regs: *architecture::registers) uintptr = {
+	net::poll();
+	sched::stir(sched::NOID);
+	return sched::tick(regs);
+};
+
+fn ucheck(ptr: uintptr, n: size, writable: bool) bool = {
+	return paging::user_ok(sched::current_space(), ptr, n, writable);
+};
+
 fn asstr(ptr: uintptr, n: size) str = {
+	if (n == 0) {
+		return "";
+	};
 	let r = raw {
 		data = ptr: *[*]u8,
 		length = n,
@@ -91,6 +110,9 @@ fn asstr(ptr: uintptr, n: size) str = {
 };
 
 fn asbuf(ptr: uintptr, n: size) []u8 = {
+	if (n == 0) {
+		return [];
+	};
 	let r = raw {
 		data = ptr: *[*]u8,
 		length = n,
@@ -100,12 +122,20 @@ fn asbuf(ptr: uintptr, n: size) []u8 = {
 };
 
 fn readfile(regs: *architecture::registers) u64 = {
+	if (!ucheck(regs.rdi: uintptr, regs.rsi: size, false)
+			|| !ucheck(regs.rdx: uintptr, regs.rcx: size, true)) {
+		return 0;
+	};
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	const dest = asbuf(regs.rdx: uintptr, regs.rcx: size);
 	return fs::read(path, dest): u64;
 };
 
 fn writefile(regs: *architecture::registers) u64 = {
+	if (!ucheck(regs.rdi: uintptr, regs.rsi: size, false)
+			|| !ucheck(regs.rdx: uintptr, regs.rcx: size, false)) {
+		return 0;
+	};
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	const data = asstr(regs.rdx: uintptr, regs.rcx: size);
 	const b = *(&data: *[]u8);
@@ -113,6 +143,10 @@ fn writefile(regs: *architecture::registers) u64 = {
 };
 
 fn appendfile(regs: *architecture::registers) u64 = {
+	if (!ucheck(regs.rdi: uintptr, regs.rsi: size, false)
+			|| !ucheck(regs.rdx: uintptr, regs.rcx: size, false)) {
+		return 0;
+	};
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	const data = asstr(regs.rdx: uintptr, regs.rcx: size);
 	const b = *(&data: *[]u8);
@@ -121,6 +155,9 @@ fn appendfile(regs: *architecture::registers) u64 = {
 
 // mode 1 truncates the file; other nonzero modes append.
 fn redirectpath(regs: *architecture::registers) u64 = {
+	if (!ucheck(regs.rdi: uintptr, regs.rsi: size, false)) {
+		return 0;
+	};
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	const mode = regs.rdx;
 	const id = sched::current_id();
@@ -149,11 +186,19 @@ fn redirectpath(regs: *architecture::registers) u64 = {
 };
 
 fn writeout(regs: *architecture::registers) u64 = {
+	if (!ucheck(regs.rdi: uintptr, regs.rsi: size, false)) {
+		return 0;
+	};
 	const id = sched::current_id();
 	const path = sched::redirect_path(id);
 	if (len(path) == 0) {
-		console::write_raw(regs.rdi: uintptr, regs.rsi: size);
-		return regs.rsi: u64;
+		const n = regs.rsi: size;
+		for (let at = 0z; at < n; at += CHUNK) {
+			const k = if (n - at < CHUNK) n - at else CHUNK;
+			fs::await_desktop(k);
+			console::write_raw(regs.rdi: uintptr + at: uintptr, k);
+		};
+		return n: u64;
 	};
 	const data = asbuf(regs.rdi: uintptr, regs.rsi: size);
 	const n = fs::append_at(path, data, sched::redirect_place(id));
@@ -162,17 +207,34 @@ fn writeout(regs: *architecture::registers) u64 = {
 };
 
 fn createpath(regs: *architecture::registers) u64 = {
+	if (!ucheck(regs.rdi: uintptr, regs.rsi: size, false)) {
+		return 0;
+	};
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	return if (fs::create(path, regs.rdx != 0)) 1 else 0;
 };
 
 fn removepath(regs: *architecture::registers) u64 = {
+	if (!ucheck(regs.rdi: uintptr, regs.rsi: size, false)) {
+		return 0;
+	};
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	return if (fs::remove(path)) 1 else 0;
 };
 
 // rdx receives the size; rcx receives 1 for a directory, 0 for a file.
 fn statpath(regs: *architecture::registers) u64 = {
+	if (!ucheck(regs.rdi: uintptr, regs.rsi: size, false)
+			|| !ucheck(regs.rdx: uintptr, 8, true)
+			|| !ucheck(regs.rcx: uintptr, 4, true)) {
+		return 0;
+	};
+	if (regs.r8 != 0 && !ucheck(regs.r8: uintptr, 8, true)) {
+		return 0;
+	};
+	if (regs.r9 != 0 && !ucheck(regs.r9: uintptr, 4, true)) {
+		return 0;
+	};
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
 	if (!fs::stat(path, &st)) {
@@ -190,6 +252,10 @@ fn statpath(regs: *architecture::registers) u64 = {
 };
 
 fn readdirpath(regs: *architecture::registers) u64 = {
+	if (!ucheck(regs.rdi: uintptr, regs.rsi: size, false)
+			|| !ucheck(regs.rdx: uintptr, regs.rcx: size, true)) {
+		return 0;
+	};
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	const data = fs::list_path(path);
 	let n = len(data);
@@ -204,6 +270,9 @@ fn readdirpath(regs: *architecture::registers) u64 = {
 };
 
 fn spawnpath(regs: *architecture::registers) u64 = {
+	if (!ucheck(regs.rdi: uintptr, regs.rsi: size, false)) {
+		return sched::NOID: u64;
+	};
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	const id = loader::run_fresh(path): u64;
 	inherit_redirect(id);
@@ -211,6 +280,9 @@ fn spawnpath(regs: *architecture::registers) u64 = {
 };
 
 fn spawnpath_shared(regs: *architecture::registers) u64 = {
+	if (!ucheck(regs.rdi: uintptr, regs.rsi: size, false)) {
+		return sched::NOID: u64;
+	};
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	const id = loader::run(path): u64;
 	inherit_redirect(id);
@@ -234,18 +306,31 @@ fn inherit_redirect(id: size) void = {
 };
 
 fn pslist(regs: *architecture::registers) u64 = {
+	if (!ucheck(regs.rdi: uintptr, regs.rsi: size, true)) {
+		return 0;
+	};
 	const n = sched::list(asbuf(regs.rdi: uintptr, regs.rsi: size));
 	return n: u64;
 };
 
-fn killpid(regs: *architecture::registers) u64 = {
+fn killpid(regs: *architecture::registers) uintptr = {
 	// Signal zero and nine stop the thread outright. Any other signal is
 	// queued for the thread's own shim to deliver or ignore.
 	const sig = regs.rsi;
-	if (sig != 0 && sig != 9) {
-		return if (sched::sigsend(regs.rdi: size, sig)) 1 else 0;
+	if (regs.rdi == 0) {
+		regs.rax = 0;
+		return regs: uintptr;
 	};
-	return if (sched::kill(regs.rdi: size)) 1 else 0;
+	if (sig != 0 && sig != 9) {
+		regs.rax = if (sched::sigsend(regs.rdi: size, sig)) 1 else 0;
+		return regs: uintptr;
+	};
+	if (regs.rdi: size == sched::current_id()) {
+		sched::retire_with(137);
+		return sched::tick(regs);
+	};
+	regs.rax = if (sched::kill(regs.rdi: size)) 1 else 0;
+	return regs: uintptr;
 };
 
 // ~0 means "the session this program is running in"; any other value is an
@@ -283,6 +368,9 @@ fn session_bell(regs: *architecture::registers) u64 = {
 	if (n > session::TAGLEN) {
 		n = session::TAGLEN;
 	};
+	if (!ucheck(regs.rdi: uintptr, n, false)) {
+		return ~0u64;
+	};
 	const s = asstr(regs.rdi: uintptr, n);
 	const tag = *(&s: *[]u8);
 	const gen = session::bell(ses, tag);
@@ -291,17 +379,28 @@ fn session_bell(regs: *architecture::registers) u64 = {
 };
 
 fn session_records(regs: *architecture::registers) u64 = {
+	if (!ucheck(regs.rdi: uintptr, regs.rsi: size, true)) {
+		return 0;
+	};
 	return session::list(asbuf(regs.rdi: uintptr, regs.rsi: size)): u64;
 };
 
 // r8 carries the offset (fifth syscall argument).
 fn readat(regs: *architecture::registers) u64 = {
+	if (!ucheck(regs.rdi: uintptr, regs.rsi: size, false)
+			|| !ucheck(regs.rdx: uintptr, regs.rcx: size, true)) {
+		return 0;
+	};
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	const dest = asbuf(regs.rdx: uintptr, regs.rcx: size);
 	return fs::read_at(path, regs.r8: u64, dest): u64;
 };
 
 fn writeat(regs: *architecture::registers) u64 = {
+	if (!ucheck(regs.rdi: uintptr, regs.rsi: size, false)
+			|| !ucheck(regs.rdx: uintptr, regs.rcx: size, false)) {
+		return 0;
+	};
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	const data = asstr(regs.rdx: uintptr, regs.rcx: size);
 	const b = *(&data: *[]u8);
@@ -309,11 +408,17 @@ fn writeat(regs: *architecture::registers) u64 = {
 };
 
 fn changepath(regs: *architecture::registers) u64 = {
+	if (!ucheck(regs.rdi: uintptr, regs.rsi: size, false)) {
+		return 0;
+	};
 	const path = asstr(regs.rdi: uintptr, regs.rsi: size);
 	return if (fs::chdir(path)) 1 else 0;
 };
 
 fn cwdpath(regs: *architecture::registers) u64 = {
+	if (!ucheck(regs.rdi: uintptr, regs.rsi: size, true)) {
+		return 0;
+	};
 	const p = fs::cwd();
 	const b = *(&p: *[]u8);
 	const n = len(b);
@@ -336,6 +441,33 @@ fn sleepcall(regs: *architecture::registers) uintptr = {
 };
 
 fn handle(regs: *architecture::registers) uintptr = {
+	const nr = regs.rax;
+	const id = sched::current_id();
+	if (nr == YIELD && (regs.cs & 3) != 0) {
+		sched::rest();
+		return sched::tick(regs);
+	};
+	const frame = call(regs);
+	if (!idle_poll(nr, regs.rax)) {
+		sched::stir(id);
+	};
+	return frame;
+};
+
+fn idle_poll(nr: u64, ret: u64) bool = {
+	switch (nr) {
+	case READCHR, PEEKIN, FRESH, READFILE, READAT =>
+		return ret == 0;
+	case ALIVE =>
+		return ret != 0;
+	case MILLIS =>
+		return true;
+	case =>
+		return false;
+	};
+};
+
+fn call(regs: *architecture::registers) uintptr = {
 	switch (regs.rax) {
 	case EXIT =>
 		sched::retire_with(regs.rdi & 0xFF);
@@ -375,16 +507,39 @@ fn handle(regs: *architecture::registers) uintptr = {
 		regs.rax = readdirpath(regs);
 		return regs: uintptr;
 	case SAMEFILE =>
+		if (!ucheck(regs.rdi: uintptr, regs.rsi: size, false)
+				|| !ucheck(regs.rdx: uintptr, regs.rcx: size, false)) {
+			regs.rax = 0;
+			return regs: uintptr;
+		};
 		const a = asstr(regs.rdi: uintptr, regs.rsi: size);
 		const b = asstr(regs.rdx: uintptr, regs.rcx: size);
 		regs.rax = if (fs::samefile(a, b)) 1 else 0;
+		return regs: uintptr;
+	case RENAME =>
+		if (!ucheck(regs.rdi: uintptr, regs.rsi: size, false)
+				|| !ucheck(regs.rdx: uintptr, regs.rcx: size, false)) {
+			regs.rax = 0;
+			return regs: uintptr;
+		};
+		const from = asstr(regs.rdi: uintptr, regs.rsi: size);
+		const to = asstr(regs.rdx: uintptr, regs.rcx: size);
+		regs.rax = if (fs::rename(from, to)) 1 else 0;
 		return regs: uintptr;
 	case STAT =>
 		regs.rax = statpath(regs);
 		return regs: uintptr;
 	case SCREEN =>
-		*((regs.rdi: uintptr): *u32) = console::screen_rows(): u32;
-		*((regs.rsi: uintptr): *u32) = console::screen_cols(): u32;
+		if (!ucheck(regs.rdi: uintptr, 4, true)
+				|| !ucheck(regs.rsi: uintptr, 4, true)) {
+			regs.rax = 0;
+			return regs: uintptr;
+		};
+		let rows = console::screen_rows();
+		let cols = console::screen_cols();
+		session::text_size(sched::current_session(), &rows, &cols);
+		*((regs.rdi: uintptr): *u32) = rows: u32;
+		*((regs.rsi: uintptr): *u32) = cols: u32;
 		regs.rax = 1;
 		return regs: uintptr;
 	case HALT =>
@@ -418,8 +573,7 @@ fn handle(regs: *architecture::registers) uintptr = {
 		regs.rax = pslist(regs);
 		return regs: uintptr;
 	case KILL =>
-		regs.rax = killpid(regs);
-		return regs: uintptr;
+		return killpid(regs);
 	case READAT =>
 		regs.rax = readat(regs);
 		return regs: uintptr;
@@ -468,15 +622,28 @@ fn handle(regs: *architecture::registers) uintptr = {
 		regs.rax = sched::sig_take();
 		return regs: uintptr;
 	case SYMLINK =>
+		if (!ucheck(regs.rdi: uintptr, regs.rsi: size, false)
+				|| !ucheck(regs.rdx: uintptr, regs.rcx: size, false)) {
+			regs.rax = 0;
+			return regs: uintptr;
+		};
 		const target = asstr(regs.rdx: uintptr, regs.rcx: size);
 		const linkpath = asstr(regs.rdi: uintptr, regs.rsi: size);
 		regs.rax = if (fs::symlink(target, linkpath)) 1 else 0;
 		return regs: uintptr;
 	case CHMOD =>
+		if (!ucheck(regs.rdi: uintptr, regs.rsi: size, false)) {
+			regs.rax = 0;
+			return regs: uintptr;
+		};
 		const mpath = asstr(regs.rdi: uintptr, regs.rsi: size);
 		regs.rax = if (fs::chmod(mpath, regs.rdx: u32)) 1 else 0;
 		return regs: uintptr;
 	case CHOWN =>
+		if (!ucheck(regs.rdi: uintptr, regs.rsi: size, false)) {
+			regs.rax = 0;
+			return regs: uintptr;
+		};
 		const opath = asstr(regs.rdi: uintptr, regs.rsi: size);
 		regs.rax = if (fs::chown(opath, regs.rdx: u8)) 1 else 0;
 		return regs: uintptr;
@@ -514,12 +681,22 @@ fn handle(regs: *architecture::registers) uintptr = {
 			regs.rdx: u16)) 1 else 0;
 		return regs: uintptr;
 	case SENDTO =>
+		if (!ucheck(regs.rsi: uintptr, regs.rdx: size, false)) {
+			regs.rax = 0xFFFFFFFFFFFFFFFF;
+			return regs: uintptr;
+		};
 		const sdata = asbuf(regs.rsi: uintptr, regs.rdx: size);
 		const sent = net::sock_sendto(regs.rdi: i32, sdata, regs.rcx: u32,
 			regs.r8: u16);
 		regs.rax = sent: u64;
 		return regs: uintptr;
 	case RECVFROM =>
+		if (!ucheck(regs.rsi: uintptr, regs.rdx: size, true)
+				|| (regs.rcx != 0 && !ucheck(regs.rcx: uintptr, 4, true))
+				|| (regs.r8 != 0 && !ucheck(regs.r8: uintptr, 2, true))) {
+			regs.rax = 0xFFFFFFFFFFFFFFFF;
+			return regs: uintptr;
+		};
 		const rbuf = asbuf(regs.rsi: uintptr, regs.rdx: size);
 		let rip: u32 = 0;
 		let rport: u16 = 0;
@@ -535,10 +712,17 @@ fn handle(regs: *architecture::registers) uintptr = {
 	case SOCKCLOSE =>
 		regs.rax = if (net::sock_close(regs.rdi: i32)) 1 else 0;
 		return regs: uintptr;
+	case SHUTDOWN =>
+		regs.rax = if (net::sock_shutdown(regs.rdi: i32, regs.rsi)) 1 else 0;
+		return regs: uintptr;
 	case POLLNET =>
 		regs.rax = if (net::sock_poll(regs.rdi: i32, regs.rsi != 0)) 1 else 0;
 		return regs: uintptr;
 	case NETINFO =>
+		if (!ucheck(regs.rdi: uintptr, regs.rsi: size, true)) {
+			regs.rax = 0;
+			return regs: uintptr;
+		};
 		const ibuf = asbuf(regs.rdi: uintptr, regs.rsi: size);
 		net::poll();
 		regs.rax = net::info_text(ibuf): u64;
@@ -547,6 +731,18 @@ fn handle(regs: *architecture::registers) uintptr = {
 		net::set_cfg(regs.rdi: u32, regs.rsi: u32, regs.rdx: u32,
 			regs.rcx: u32);
 		regs.rax = 1;
+		return regs: uintptr;
+	case GETRANDOM =>
+		if (!ucheck(regs.rdi: uintptr, regs.rsi: size, true)) {
+			regs.rax = 0xFFFFFFFFFFFFFFFF;
+			return regs: uintptr;
+		};
+		const buf = asbuf(regs.rdi: uintptr, regs.rsi: size);
+		if (!rt::getrandom(buf)) {
+			regs.rax = 0xFFFFFFFFFFFFFFFF;
+			return regs: uintptr;
+		};
+		regs.rax = regs.rsi: u64;
 		return regs: uintptr;
 	case =>
 		regs.rax = 0xFFFFFFFFFFFFFFFF;

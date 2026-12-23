@@ -168,6 +168,12 @@ export fn poll_mouse() void = {
 		mouse_note(dx, dy, b);
 		lastbtn = b;
 	};
+	let turn = mouse_turn();
+	for (turn != 0) {
+		mouse_note(0, 0, b | (if (turn < 0) 0x08u8 else 0x10u8));
+		mouse_note(0, 0, b);
+		turn += if (turn < 0) 1 else -1;
+	};
 	in_poll = false;
 };
 

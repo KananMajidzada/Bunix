@@ -1,6 +1,6 @@
 /* net.c - BSD sockets over the Bunix socket syscalls.
  *
- * Kernel socket ids are 0..15; this layer hands out fds from 1000 up
+ * Kernel socket ids are 0..31; this layer hands out fds from 1000 up
  * so they never collide with the file descriptors posix.c manages.
  * read/write/close/poll on such an fd are routed back here.
  */
@@ -18,10 +18,11 @@
 static uint64_t millis_now(void) { return syscall0(SYS_MILLIS); }
 
 int bunix_sock_closefd(int fd);
-static uint32_t dns_from_cfg(void);
+static uint32_t local_ip_from_cfg(void);
 
 #define SOCKFD_BASE 1000
-#define MAXKERN 16
+#define MAXKERN 32
+#define SOCK_DEAD (-2)
 
 static uint8_t kern_used[MAXKERN];
 static uint8_t kern_type[MAXKERN];
@@ -72,9 +73,11 @@ int bind(int fd, const struct sockaddr *addr, socklen_t len) {
     int k = fd_to_kern(fd);
     if (k < 0 || !addr) return -1;
     const struct sockaddr_in *sin = (const struct sockaddr_in *)addr;
+    if (!bunix_bind((uint64_t)k, sin->sin_addr.s_addr, sin->sin_port))
+        return -1;
     kern_lip[k] = sin->sin_addr.s_addr;
     kern_lport[k] = sin->sin_port;
-    return bunix_bind((uint64_t)k, sin->sin_addr.s_addr, sin->sin_port) ? 0 : -1;
+    return 0;
 }
 
 int listen(int fd, int backlog) {
@@ -108,15 +111,16 @@ int connect(int fd, const struct sockaddr *addr, socklen_t len) {
     int k = fd_to_kern(fd);
     if (k < 0 || !addr) return -1;
     const struct sockaddr_in *sin = (const struct sockaddr_in *)addr;
-    kern_rip[k] = sin->sin_addr.s_addr;
-    kern_rport[k] = sin->sin_port;
     if (!bunix_connect((uint64_t)k, sin->sin_addr.s_addr, sin->sin_port))
         return -1;
+    kern_rip[k] = sin->sin_addr.s_addr;
+    kern_rport[k] = sin->sin_port;
     if (kern_type[k] != 1) return 0; /* udp/raw: done */
     uint64_t end = millis_now() + 30000;
     while (millis_now() < end) {
         bunix_dispatch_signals();
         if (bunix_pollnet((uint64_t)k, 1)) return 0; /* established */
+        if (bunix_pollnet((uint64_t)k, 0)) return -1; /* reset/closed */
         bunix_yield();
     }
     return -1;
@@ -135,7 +139,7 @@ ssize_t sendto(int fd, const void *buf, size_t len, int flags,
         port = sin->sin_port;
     }
     long n = bunix_sendto((uint64_t)k, buf, len, ip, port);
-    return (ssize_t)n;
+    return n < 0 ? -1 : (ssize_t)n;
 }
 
 ssize_t recvfrom(int fd, void *buf, size_t len, int flags,
@@ -145,9 +149,16 @@ ssize_t recvfrom(int fd, void *buf, size_t len, int flags,
     if (k < 0) return -1;
     uint32_t ip = 0;
     uint16_t port = 0;
-    long n = bunix_recvfrom((uint64_t)k, buf, len, &ip, &port);
-    if (n >= 0) fill_addr(addr, addrlen, ip, port);
-    return (ssize_t)n;
+    for (;;) {
+        bunix_dispatch_signals();
+        long n = bunix_recvfrom((uint64_t)k, buf, len, &ip, &port);
+        if (n >= 0) {
+            fill_addr(addr, addrlen, ip, port);
+            return (ssize_t)n;
+        }
+        if (n == SOCK_DEAD) return -1;
+        bunix_yield();
+    }
 }
 
 ssize_t send(int fd, const void *buf, size_t len, int flags) {
@@ -159,8 +170,9 @@ ssize_t recv(int fd, void *buf, size_t len, int flags) {
 }
 
 int shutdown(int fd, int how) {
-    (void)how;
-    return bunix_sock_closefd(fd);
+    int k = fd_to_kern(fd);
+    if (k < 0) return -1;
+    return bunix_sock_shutdown((uint64_t)k, (uint64_t)how);
 }
 
 int setsockopt(int fd, int level, int optname, const void *optval,
@@ -192,7 +204,7 @@ int getsockname(int fd, struct sockaddr *addr, socklen_t *len) {
     int k = fd_to_kern(fd);
     if (k < 0) return -1;
     uint32_t ip = kern_lip[k];
-    if (ip == 0) ip = 0x0A00020F; /* matches the kernel default */
+    if (ip == 0) ip = local_ip_from_cfg();
     fill_addr(addr, len, ip, kern_lport[k]);
     return 0;
 }
@@ -228,6 +240,7 @@ ssize_t bunix_sock_read(int fd, void *buf, size_t count) {
         uint16_t port = 0;
         long n = bunix_recvfrom((uint64_t)k, buf, count, &ip, &port);
         if (n >= 0) return (ssize_t)n; /* 0 = TCP EOF */
+        if (n == SOCK_DEAD) return -1;
         bunix_yield();
     }
 }
@@ -245,7 +258,7 @@ ssize_t bunix_sock_write(int fd, const void *buf, size_t count) {
             done += (size_t)n;
             continue;
         }
-        if (millis_now() >= end) break;
+        if (n == SOCK_DEAD || millis_now() >= end) break;
         bunix_yield();
     }
     if (done == 0) return -1;
@@ -261,15 +274,16 @@ uint32_t inet_addr(const char *cp) {
         uint32_t v = 0;
         while (*cp >= '0' && *cp <= '9') {
             v = v * 10 + (uint32_t)(*cp - '0');
+            if (v > 255) return 0xFFFFFFFFu;
             cp++;
         }
-        if (v > 255) return 0xFFFFFFFFu;
         ip = (ip << 8) | v;
         if (part < 3) {
             if (*cp != '.') return 0xFFFFFFFFu;
             cp++;
         }
     }
+    if (*cp != '\0') return 0xFFFFFFFFu;
     return ip;
 }
 
@@ -313,24 +327,15 @@ const char *inet_ntop(int af, const void *src, char *dst, socklen_t size) {
 
 /* --- DNS --- */
 
-static uint32_t dns_cached = 0;
-
-uint32_t bunix_dns_addr(void) {
-    if (!dns_cached) dns_cached = dns_from_cfg();
-    return dns_cached;
-}
-
-static uint32_t dns_from_cfg(void) {
+static int read_cfg_fields(uint32_t *fields) {
     char buf[96];
-    size_t n = bunix_readfile("/dev/netcfg", buf, sizeof(buf) - 1);
-    if (n == 0) return 0x0A000203u;
+    ssize_t n = bunix_readfile("/dev/netcfg", buf, sizeof(buf) - 1);
+    if (n <= 0) return 0;
     buf[n] = '\0';
-    /* fields: ip mask gw dns */
-    uint32_t fields[4] = {0, 0, 0, 0};
     int got = 0;
     char *p = buf;
     while (*p && got < 4) {
-        while (*p == ' ' || *p == '\t' || *p == '\n') p++;
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
         if (!*p) break;
         uint32_t v = 0;
         int ok = 1;
@@ -341,8 +346,9 @@ static uint32_t dns_from_cfg(void) {
                 octet = octet * 10 + (uint32_t)(*p - '0');
                 p++;
                 digits++;
+                if (octet > 255) { ok = 0; break; }
             }
-            if (digits == 0) { ok = 0; break; }
+            if (digits == 0 || !ok || octet > 255) { ok = 0; break; }
             v = (v << 8) | octet;
             if (part < 3) {
                 if (*p != '.') { ok = 0; break; }
@@ -352,9 +358,21 @@ static uint32_t dns_from_cfg(void) {
         if (!ok) break;
         fields[got++] = v;
     }
+    return got;
+}
+
+uint32_t bunix_dns_addr(void) {
+    uint32_t fields[4] = {0, 0, 0, 0};
+    int got = read_cfg_fields(fields);
     if (got == 4 && fields[3]) return fields[3];
     if (got >= 3 && fields[2]) return fields[2];
     return 0x0A000203u;
+}
+
+static uint32_t local_ip_from_cfg(void) {
+    uint32_t fields[4] = {0, 0, 0, 0};
+    if (read_cfg_fields(fields) >= 1 && fields[0]) return fields[0];
+    return 0x0A00020Fu;
 }
 
 static int dns_resolve(const char *name, uint32_t *out_ip) {
@@ -364,7 +382,7 @@ static int dns_resolve(const char *name, uint32_t *out_ip) {
         *out_ip = numeric;
         return 0;
     }
-    uint32_t dns = dns_from_cfg();
+    uint32_t dns = bunix_dns_addr();
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) return -1;
     static unsigned char query[256];
@@ -388,7 +406,7 @@ static int dns_resolve(const char *name, uint32_t *out_ip) {
         const char *dot = s;
         while (*dot && *dot != '.') dot++;
         size_t lab = (size_t)(dot - s);
-        if (lab == 0 || o + lab + 1 >= sizeof(query)) {
+        if (lab == 0 || lab > 63 || o + lab + 1 >= sizeof(query)) {
             close(fd);
             return -1;
         }
@@ -396,6 +414,10 @@ static int dns_resolve(const char *name, uint32_t *out_ip) {
         memcpy(query + o, s, lab);
         o += lab;
         s = (*dot == '.') ? dot + 1 : dot;
+    }
+    if (o + 5 > sizeof(query)) {
+        close(fd);
+        return -1;
     }
     query[o++] = 0;
     query[o++] = 0;
@@ -414,34 +436,59 @@ static int dns_resolve(const char *name, uint32_t *out_ip) {
     }
     uint64_t end = millis_now() + 4000;
     ssize_t n = -1;
+    int k = fd_to_kern(fd);
     while (millis_now() < end) {
+        struct sockaddr_in from;
+        socklen_t fromlen = sizeof(from);
         bunix_dispatch_signals();
-        n = recv(fd, resp, sizeof(resp), 0);
-        if (n >= 12) break;
-        bunix_yield();
+        if (!bunix_pollnet((uint64_t)k, 0)) {
+            bunix_yield();
+            continue;
+        };
+        memset(&from, 0, sizeof(from));
+        n = recvfrom(fd, resp, sizeof(resp), 0,
+                     (struct sockaddr *)&from, &fromlen);
+        if (n >= 12 && from.sin_addr.s_addr == dns && from.sin_port == 53)
+            break;
+        n = -1;
     }
     close(fd);
     if (n < 12) return -1;
     if (resp[0] != query[0] || resp[1] != query[1]) return -1;
+    if ((resp[2] & 0x80) == 0) return -1;
+    if (resp[3] & 0x0F) return -1;
     size_t pos = 12;
     int qd = (resp[4] << 8) | resp[5];
     for (int q = 0; q < qd; q++) {
-        while (pos < (size_t)n && resp[pos]) pos += resp[pos] + 1;
+        while (pos < (size_t)n && resp[pos] != 0) {
+            unsigned char lab = resp[pos++];
+            if (lab > 63 || pos + lab > (size_t)n) return -1;
+            pos += lab;
+        }
+        if (pos + 5 > (size_t)n || resp[pos] != 0) return -1;
         pos += 5;
     }
     int an = (resp[6] << 8) | resp[7];
     for (int a = 0; a < an; a++) {
-        if (pos + 12 > (size_t)n) break;
-        if ((resp[pos] & 0xC0) == 0xC0) pos += 2;
-        else {
-            while (pos < (size_t)n && resp[pos]) pos += resp[pos] + 1;
+        if (pos >= (size_t)n) return -1;
+        if ((resp[pos] & 0xC0) == 0xC0) {
+            if (pos + 2 > (size_t)n) return -1;
+            pos += 2;
+        } else {
+            while (pos < (size_t)n && resp[pos] != 0) {
+                unsigned char lab = resp[pos++];
+                if (lab > 63 || pos + lab > (size_t)n) return -1;
+                pos += lab;
+            }
+            if (pos >= (size_t)n) return -1;
             pos += 1;
         }
-        if (pos + 10 > (size_t)n) break;
+        if (pos + 10 > (size_t)n) return -1;
         int type = (resp[pos] << 8) | resp[pos + 1];
         int rdlen = (resp[pos + 8] << 8) | resp[pos + 9];
         pos += 10;
-        if (type == 1 && rdlen == 4 && pos + 4 <= (size_t)n) {
+        if ((size_t)rdlen > (size_t)n - pos) return -1;
+        if (type == 1 && rdlen == 4) {
             memcpy(out_ip, resp + pos, 4);
             return 0;
         }

@@ -3,12 +3,47 @@
 @symbol("sched.bind_shell") fn sched_bind(id: size, ses: size) void;
 @symbol("sched.set_spawn_ses") fn sched_set_spawn(wi: size) void;
 
-def MAXOUT: size = 8192;
+def MAXOUT: size = 65536;
 
 let out: [MAXOUT]u8 = [0...];
 let outhead: size = 0;
 let outtail: size = 0;
 let outcount: size = 0;
+let watched = false;
+
+export fn watch(on: bool) void = {
+	watched = on;
+	outhead = 0;
+	outtail = 0;
+	outcount = 0;
+	exith = 0;
+	exitt = 0;
+	exitn = 0;
+	sizes = [0...];
+};
+
+let sizes: [MAXSESSIONS * 2]u8 = [0...];
+
+export fn size_write(data: []u8, off: u64) size = {
+	_ = off;
+	if (len(data) < 3 || data[0]: size >= MAXSESSIONS) {
+		return 0;
+	};
+	sizes[data[0] * 2] = data[1];
+	sizes[data[0] * 2 + 1] = data[2];
+	return len(data);
+};
+
+export fn text_size(ses: size, rows: *size, cols: *size) bool = {
+	if (ses >= MAXSESSIONS || sizes[ses * 2] == 0) {
+		return false;
+	};
+	*rows = sizes[ses * 2]: size;
+	*cols = sizes[ses * 2 + 1]: size;
+	return true;
+};
+
+export fn room() size = (MAXOUT - outcount) / 2;
 
 let focused: size = 0;
 let targetses: size = ~0z;
@@ -138,7 +173,7 @@ export fn list(buf: []u8) size = {
 
 // Two bytes per character: session, then byte.
 export fn putc(ch: u8, ses: size) void = {
-	if (outcount + 2 > len(out)) {
+	if (!watched || outcount + 2 > len(out)) {
 		return;
 	};
 	out[outtail] = ses: u8;

@@ -20,7 +20,10 @@ let free_head: uintptr = 0;
 let cur: uintptr = 0;
 let end: uintptr = 0;
 
-fn alignup(n: size) size = {
+fn alignup(n: size) (size | void) = {
+	if (n > ~0z - (ALIGN - 1)) {
+		return;
+	};
 	return (n + (ALIGN - 1)) & ~(ALIGN - 1);
 };
 
@@ -28,6 +31,9 @@ fn grow(min: uintptr) bool = {
 	let want = min;
 	if (want < CHUNK) {
 		want = CHUNK;
+	};
+	if (want > ~0z: uintptr - (PAGESZ - 1)) {
+		return false;
 	};
 	const pages = ((want + PAGESZ - 1) / PAGESZ): u64;
 	const base = mem::frames_alloc(pages);
@@ -40,9 +46,17 @@ fn grow(min: uintptr) bool = {
 };
 
 export fn malloc(n: size) nullable *opaque = {
-	let need = alignup(n);
+	let need = match (alignup(n)) {
+	case let v: size =>
+		yield v;
+	case void =>
+		return null;
+	};
 	if (need == 0) {
 		need = ALIGN;
+	};
+	if (need > ~0z - size(block)) {
+		return null;
 	};
 
 	let prev: uintptr = 0;
@@ -120,9 +134,15 @@ export fn ensure(s: *slice, membsz: size) bool = {
 	for (cap < s.length) {
 		if (cap == 0) {
 			cap = s.length;
+		} else if (cap > ~0z / 2) {
+			cap = s.length;
+			break;
 		} else {
 			cap *= 2;
 		};
+	};
+	if (membsz != 0 && cap > ~0z / membsz) {
+		return false;
 	};
 	const bytes = cap * membsz;
 	const data = realloc(s.data, bytes);

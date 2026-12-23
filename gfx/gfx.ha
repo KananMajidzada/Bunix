@@ -9,6 +9,7 @@ def FRAME: size = 1280 * 1024 * 4;
 let frame: [FRAME]u8 = [0...];
 let framed: size = 0;
 let frameseq: u64 = 0;
+let frameseen = 0u64;
 let frameses: size = 0;
 let frameoff: u64 = 0;
 
@@ -24,7 +25,7 @@ let surf_base: [MAXSURF]uintptr = [0...];
 
 // Both sides map the same frames; they live until release.
 export fn surface_new(w: size, h: size) size = {
-	if (w == 0 || h == 0) {
+	if (w == 0 || h == 0 || w > 4096 || h > 4096) {
 		return 0;
 	};
 	const pages = ((w * h * 4 + 4095) / 4096);
@@ -62,10 +63,20 @@ export fn surface_release(id: size) bool = {
 	};
 	surf_base[i] = 0;
 	surf_used[i] = false;
+	stages[i] = stage::IDLE;
 	surf_count[i] = 0;
 	surf_w[i] = 0;
 	surf_h[i] = 0;
 	return true;
+};
+
+export fn surface_drop() void = {
+	for (let id = 1z; id <= MAXSURF; id += 1) {
+		surface_release(id);
+	};
+	surfaces = [0...];
+	dimw = [0...];
+	dimh = [0...];
 };
 
 export fn surface_count(id: size) size = {
@@ -97,8 +108,9 @@ export fn frame_write(ses: size, off: u64, data: []u8) size = {
 		return 0;
 	};
 	let n = len(data);
-	if (off + (n: u64) > (FRAME: u64)) {
-		n = ((FRAME: u64) - off): size;
+	const room = ((FRAME: u64) - off): size;
+	if (n > room) {
+		n = room;
 	};
 	architecture::memcpy((&frame[off: size]: uintptr),
 			(&data[0]: uintptr), n);
@@ -129,6 +141,10 @@ export fn frame_read(buf: []u8, off: u64, n: size) size = {
 		return 0;
 	};
 	if (off < 32) {
+		if (frameseq == frameseen) {
+			return 0;
+		};
+		frameseen = frameseq;
 		let hdr: [32]u8 = [0...];
 		put64(hdr[..], 0, frameses: u64);
 		put64(hdr[..], 8, frameoff);
@@ -209,7 +225,11 @@ export fn reply_write(data: []u8, off: u64) size = {
 		reply[i] = data[i];
 	};
 	// Publish the size here; a reader must not race the compositor's loop.
-	set_dims(get64(reply[..], 8): size, get64(reply[..], 16): size);
+	const ses = reply_session();
+	set_dims(ses, get64(reply[..], 8): size, get64(reply[..], 16): size);
+	if (ses < MAXSES) {
+		surfaces[ses] = get64(reply[..], 24): size;
+	};
 	has_answer = true;
 	return len(data);
 };
@@ -218,46 +238,128 @@ export fn answered() bool = has_answer;
 
 export fn reply_session() size = get64(reply[..], 0): size;
 
-export fn reply_surface() size = get64(reply[..], 24): size;
+def MAXSES: size = 8;
+let surfaces: [MAXSES]size = [0...];
+let dimw: [MAXSES]size = [0...];
+let dimh: [MAXSES]size = [0...];
 
-// /dev/flip is a doorbell: surface id and sequence, no pixels.
-let flipid: u64 = 0;
-let flipseq: u64 = 0;
+export fn surface_of(ses: size) size = if (ses < MAXSES) surfaces[ses] else 0;
 
-export fn flip_write(data: []u8, off: u64) size = {
-	_ = off;
+type stage = enum u8 { IDLE, READY, SHOWING };
+
+let stages: [MAXSURF]stage = [stage::IDLE...];
+let flipw: [MAXSURF]size = [0...];
+let fliph: [MAXSURF]size = [0...];
+let lastflip: size = 0;
+let seenw: [MAXSES]size = [0...];
+let seenh: [MAXSES]size = [0...];
+
+export fn dims_seen(ses: size) void = {
+	if (ses < MAXSES) {
+		seenw[ses] = dimw[ses];
+		seenh[ses] = dimh[ses];
+	};
+};
+
+export fn flip(ses: size, data: []u8) size = {
 	if (len(data) < 8) {
 		return 0;
 	};
-	flipid = get64(data[..], 0);
-	flipseq += 1;
+	const id = get64(data, 0): size;
+	if (id == 0 || id != surface_of(ses) || surface_count(id) == 0) {
+		return 0;
+	};
+	stages[id - 1] = stage::READY;
+	flipw[id - 1] = seenw[ses];
+	fliph[id - 1] = seenh[ses];
+	return id;
+};
+
+export fn flipping(id: size) bool = stages[id - 1] != stage::IDLE;
+
+export fn flip_read(buf: []u8, off: u64, n: size) size = {
+	_ = off;
+	if (n < 24 || len(buf) < 24) {
+		return 0;
+	};
+	if (stages[lastflip] == stage::SHOWING) {
+		stages[lastflip] = stage::IDLE;
+	};
+	for (let i = 1z; i <= MAXSURF; i += 1) {
+		const k = (lastflip + i) % MAXSURF;
+		if (stages[k] == stage::READY) {
+			stages[k] = stage::SHOWING;
+			lastflip = k;
+			put64(buf, 0, (k + 1): u64);
+			put64(buf, 8, flipw[k]: u64);
+			put64(buf, 16, fliph[k]: u64);
+			return 24;
+		};
+	};
+	return 0;
+};
+
+export fn set_dims(ses: size, w: size, h: size) void = {
+	if (ses < MAXSES) {
+		dimw[ses] = w;
+		dimh[ses] = h;
+	};
+};
+
+export fn dims(ses: size, w: *size, h: *size) void = {
+	*w = if (ses < MAXSES) dimw[ses] else 0;
+	*h = if (ses < MAXSES) dimh[ses] else 0;
+};
+
+export fn dims_write(data: []u8, off: u64) size = {
+	_ = off;
+	if (len(data) < 24) {
+		return 0;
+	};
+	set_dims(get64(data, 0): size, get64(data, 8): size,
+		get64(data, 16): size);
 	return len(data);
 };
 
-export fn flip_read(buf: []u8, off: u64, n: size) size = {
-	if (n == 0 || len(buf) == 0 || off >= 16) {
+def MAXPTR: size = 32;
+let ptrs: [MAXPTR]u64 = [0...];
+let ptrhead: size = 0;
+let ptrcount: size = 0;
+let ptrses: size = ~0z;
+
+export fn ptr_write(data: []u8, off: u64) size = {
+	_ = off;
+	if (len(data) < 16) {
 		return 0;
 	};
-	let hdr: [16]u8 = [0...];
-	put64(hdr[..], 0, flipid);
-	put64(hdr[..], 8, flipseq);
-	let k = 0z;
-	for (k < n && k < len(buf) && (k: u64) < 16 - off) {
-		buf[k] = hdr[(off + (k: u64)): size];
-		k += 1;
+	const ses = get64(data, 0): size;
+	const ev = get64(data, 8);
+	if (ses != ptrses) {
+		ptrses = ses;
+		ptrcount = 0;
 	};
-	return k;
+	if (ptrcount > 0) {
+		const last = (ptrhead + ptrcount - 1) % MAXPTR;
+		if (ptrs[last] >> 32 == ev >> 32) {
+			ptrs[last] = ev;
+			return len(data);
+		};
+	};
+	if (ptrcount == MAXPTR) {
+		ptrhead = (ptrhead + 1) % MAXPTR;
+		ptrcount -= 1;
+	};
+	ptrs[(ptrhead + ptrcount) % MAXPTR] = ev;
+	ptrcount += 1;
+	return len(data);
 };
 
-let dimw: size = 0;
-let dimh: size = 0;
-
-export fn set_dims(w: size, h: size) void = {
-	dimw = w;
-	dimh = h;
-};
-
-export fn dims(w: *size, h: *size) void = {
-	*w = dimw;
-	*h = dimh;
+export fn ptr_read(ses: size, buf: []u8, n: size) size = {
+	if (ses != ptrses || ptrcount == 0 || n < 8) {
+		return 0;
+	};
+	put64(buf, 0, ptrs[ptrhead]);
+	ptrhead = (ptrhead + 1) % MAXPTR;
+	ptrcount -= 1;
+	return 8;
 };

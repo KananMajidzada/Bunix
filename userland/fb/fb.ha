@@ -14,6 +14,10 @@ let shadow: uintptr = 0;
 let pitch: size = 0;
 let fbw: size = 0;
 let fbh: size = 0;
+let cx0: size = 0;
+let cy0: size = 0;
+let cx1: size = 0;
+let cy1: size = 0;
 
 export fn active() bool = shadow != 0;
 export fn width() size = fbw;
@@ -54,73 +58,99 @@ export fn init() void = {
 	fbw = w;
 	fbh = h;
 	pitch = w * 4;
+	clip(0, 0, w, h);
 };
 
-fn px(x: size, y: size, c: u32) void = {
-	if (x < fbw && y < fbh) {
+export fn attach(p: uintptr, w: size, h: size) void = {
+	shadow = p;
+	fbw = w;
+	fbh = h;
+	pitch = w * 4;
+	clip(0, 0, w, h);
+};
+
+export fn clip(x: size, y: size, w: size, h: size) void = {
+	cx0 = if (x < fbw) x else fbw;
+	cy0 = if (y < fbh) y else fbh;
+	cx1 = if (x + w < fbw) x + w else fbw;
+	cy1 = if (y + h < fbh) y + h else fbh;
+};
+
+export fn set(x: size, y: size, c: u32) void = {
+	if (x >= cx0 && x < cx1 && y >= cy0 && y < cy1) {
 		*((shadow + (y * pitch + x * 4): uintptr): *u32) = c;
 	};
 };
 
-export fn set(x: size, y: size, c: u32) void = px(x, y, c);
-
 export fn fill(x: size, y: size, w: size, h: size, c: u32) void = {
-	if (x >= fbw || y >= fbh) {
+	const x0 = if (x > cx0) x else cx0;
+	const y0 = if (y > cy0) y else cy0;
+	const x1 = if (x + w < cx1) x + w else cx1;
+	const y1 = if (y + h < cy1) y + h else cy1;
+	if (x0 >= x1) {
 		return;
 	};
-	let ww = w;
-	let hh = h;
-	if (x + ww > fbw) {
-		ww = fbw - x;
-	};
-	if (y + hh > fbh) {
-		hh = fbh - y;
-	};
+	const n = x1 - x0;
 	const pair = ((c: u64) << 32) | (c: u64);
-	for (let j = 0z; j < hh; j += 1) {
-		const row = shadow + ((y + j) * pitch + x * 4): uintptr;
+	for (let j = y0; j < y1; j += 1) {
+		const row = shadow + (j * pitch + x0 * 4): uintptr;
 		let i = 0z;
-		for (i + 1 < ww) {
+		for (i + 1 < n) {
 			*((row + (i * 4): uintptr): *u64) = pair;
 			i += 2;
 		};
-		if (i < ww) {
+		if (i < n) {
 			*((row + (i * 4): uintptr): *u32) = c;
 		};
 	};
 };
 
 export fn blit(x: size, y: size, w: size, h: size, src: uintptr, spitch: size) void = {
-	if (shadow == 0 || w == 0 || h == 0 || x >= fbw || y >= fbh) {
+	const x0 = if (x > cx0) x else cx0;
+	const y0 = if (y > cy0) y else cy0;
+	const x1 = if (x + w < cx1) x + w else cx1;
+	const y1 = if (y + h < cy1) y + h else cy1;
+	if (x0 >= x1) {
 		return;
 	};
-	let ww = w;
-	let hh = h;
-	if (x + ww > fbw) {
-		ww = fbw - x;
-	};
-	if (y + hh > fbh) {
-		hh = fbh - y;
-	};
-	for (let j = 0z; j < hh; j += 1) {
-		const d = (shadow + ((y + j) * pitch + x * 4): uintptr): *opaque;
-		const s = (src + ((j * spitch): uintptr)): *opaque;
-		rt::memcpy(d, s, ww * 4);
+	for (let j = y0; j < y1; j += 1) {
+		const d = (shadow + (j * pitch + x0 * 4): uintptr): *opaque;
+		const s = (src + ((j - y) * spitch + (x0 - x) * 4): uintptr): *opaque;
+		rt::memcpy(d, s, (x1 - x0) * 4);
 	};
 };
 
+fn glyph(ch: u8) *[5]u8 = {
+	const c = if (ch < ' ' || ch > 0x7E) '?': u8 else ch;
+	return &FONT[(c - ' '): size];
+};
+
 export fn cell(x: size, y: size, ch: u8, fg: u32, bg: u32) void = {
-	fill(x, y, CW, CH, bg);
-	let c = ch;
-	if (c < ' ': u8 || c > 0x7E) {
-		c = '?': u8;
+	if (x >= cx1 || y >= cy1 || x + CW <= cx0 || y + CH <= cy0) {
+		return;
 	};
-	const g = FONT[(c - ' ': u8): size];
-	for (let column = 0z; column < 5; column += 1) {
-		for (let row = 0z; row < 7; row += 1) {
-			if (((g[column] >> row) & 1) != 0) {
-				fill(x + 1 + column * 2, y + 1 + row * 2, 2, 2, fg);
+	const g = glyph(ch);
+	if (x < cx0 || y < cy0 || x + CW > cx1 || y + CH > cy1) {
+		fill(x, y, CW, CH, bg);
+		for (let c = 0z; c < 5; c += 1) {
+			for (let r = 0z; r < 7; r += 1) {
+				if (((g[c] >> r: u8) & 1) != 0) {
+					fill(x + 1 + c * 2, y + 1 + r * 2, 2, 2, fg);
+				};
 			};
+		};
+		return;
+	};
+	const paper = ((bg: u64) << 32) | (bg: u64);
+	const ink = ((fg: u64) << 32) | (fg: u64);
+	for (let j = 0z; j < CH; j += 1) {
+		const row = shadow + ((y + j) * pitch + x * 4): uintptr;
+		const bit = if (j > 0 && j < 15) 1u8 << ((j - 1) / 2): u8 else 0u8;
+		*(row: *u32) = bg;
+		*((row + 44): *u32) = bg;
+		for (let c = 0z; c < 5; c += 1) {
+			*((row + (4 + c * 8): uintptr): *u64) =
+				if ((g[c] & bit) != 0) ink else paper;
 		};
 	};
 };

@@ -109,12 +109,14 @@ fn finish(
 		if (frame == 0) {
 			return sched::NOID;
 		};
+		architecture::store64(frame, 0, (PAGE / 8): size);
 		paging::map_user(space, STACK_TOP - (i + 1) * PAGE, frame, true);
 	};
 	const aframe = mem::frames_alloc(1);
 	if (aframe == 0) {
 		return sched::NOID;
 	};
+	architecture::store64(aframe, 0, (PAGE / 8): size);
 	paging::map_user(space, ARG, aframe, true);
 	if (len(payload) > 0) {
 		architecture::memcpy(aframe, (&payload[0]: uintptr), len(payload));
@@ -139,6 +141,7 @@ fn finish(
 def PTLOAD: u32 = 1;
 def ELFCLASS64: u8 = 2;
 def ETEXEC: u16 = 2;
+def EM_X86_64: u16 = 62;
 def ETDYN: u16 = 3;
 def PHENT: u64 = 56;
 def MAXPH: u16 = 64;
@@ -157,25 +160,28 @@ fn looks_executable(path: []u8) bool = {
 // Flat x86-64 image linked at BASE, mapped from its program headers.
 fn run_elf(path: []u8, payload: []u8) size = {
 	let st = fs::filestat { length = 0, isdir = false, mtime = 0, mode = 0 };
-	if (!fs::stat(*(&path: *str), &st) || st.isdir || st.length < 64) {
+	if (!fs::stat(*(&path: *str), &st) || st.isdir || st.length < 64
+			|| st.length > WINDOW) {
 		return sched::NOID;
 	};
-	const bytes = mem::frames_alloc(roundup(st.length) / PAGE);
+	const fpages = roundup(st.length) / PAGE;
+	const bytes = mem::frames_alloc(fpages);
 	if (bytes == 0) {
 		return sched::NOID;
 	};
 	const got = fs::read(*(&path: *str), slice_of(bytes, st.length: size));
 	if (got < 64) {
-		mem::release(bytes);
+		mem::release_run(bytes, fpages);
 		return sched::NOID;
 	};
 	if (*((bytes + 4: uintptr): *u8) != ELFCLASS64) {
-		mem::release(bytes);
+		mem::release_run(bytes, fpages);
 		return sched::NOID;
 	};
 	const etype = *((bytes + 16: uintptr): *u16);
-	if (etype != ETEXEC && etype != ETDYN) {
-		mem::release(bytes);
+	if ((etype != ETEXEC && etype != ETDYN)
+			|| *((bytes + 18: uintptr): *u16) != EM_X86_64) {
+		mem::release_run(bytes, fpages);
 		return sched::NOID;
 	};
 	const entry = *((bytes + 24: uintptr): *u64);
@@ -183,11 +189,12 @@ fn run_elf(path: []u8, payload: []u8) size = {
 	const phnum = *((bytes + 56: uintptr): *u16);
 	const phent = *((bytes + 54: uintptr): *u16);
 	if (phent: u64 < PHENT || phnum == 0 || phnum > MAXPH) {
-		mem::release(bytes);
+		mem::release_run(bytes, fpages);
 		return sched::NOID;
 	};
-	if (phoff + phnum: u64 * phent: u64 > st.length) {
-		mem::release(bytes);
+	const phtab = (phnum: u64) * (phent: u64);
+	if (phoff > st.length || phtab > st.length - phoff) {
+		mem::release_run(bytes, fpages);
 		return sched::NOID;
 	};
 
@@ -198,8 +205,16 @@ fn run_elf(path: []u8, payload: []u8) size = {
 		if (*((ph): *u32) != PTLOAD) {
 			continue;
 		};
-		const start = *((ph + 16: uintptr): *u64) & ~(PAGE - 1);
-		const end = roundup(*((ph + 16: uintptr): *u64) + *((ph + 40: uintptr): *u64));
+		const vaddr = *((ph + 16: uintptr): *u64);
+		const filesz = *((ph + 32: uintptr): *u64);
+		const memsz = *((ph + 40: uintptr): *u64);
+		if (filesz > memsz || memsz > ~0u64 - vaddr
+				|| vaddr + memsz > ~0u64 - (PAGE - 1)) {
+			mem::release_run(bytes, fpages);
+			return sched::NOID;
+		};
+		const start = vaddr & ~(PAGE - 1);
+		const end = roundup(vaddr + memsz);
 		if (start < lo) {
 			lo = start;
 		};
@@ -207,24 +222,25 @@ fn run_elf(path: []u8, payload: []u8) size = {
 			hi = end;
 		};
 	};
-	if (lo >= hi || lo < BASE || hi >= HEAP_END) {
-		mem::release(bytes);
+	if (lo >= hi || lo < BASE || hi >= HEAP_END || entry < lo || entry >= hi) {
+		mem::release_run(bytes, fpages);
 		return sched::NOID;
 	};
 
 	const span = hi - lo;
-	const frames = mem::frames_alloc(span / PAGE);
+	const spages = span / PAGE;
+	const frames = mem::frames_alloc(spages);
 	if (frames == 0) {
-		mem::release(bytes);
+		mem::release_run(bytes, fpages);
 		return sched::NOID;
 	};
 	const space = paging::space_new();
 	if (space == 0) {
-		mem::release(frames);
-		mem::release(bytes);
+		mem::release_run(frames, spages);
+		mem::release_run(bytes, fpages);
 		return sched::NOID;
 	};
-	for (let i = 0u64; i < span / PAGE; i += 1) {
+	for (let i = 0u64; i < spages; i += 1) {
 		paging::map_user(space, lo + i * PAGE, frames + (i * PAGE): uintptr, true);
 	};
 	// Fresh frames are not zeroed: clear the BSS gap.
@@ -252,15 +268,42 @@ fn run_elf(path: []u8, payload: []u8) size = {
 		if (n > room) {
 			n = room;
 		};
-		if (poff + n > st.length) {
-			n = if (poff < st.length) st.length - poff else 0;
+		if (poff >= st.length) {
+			n = 0;
+		} else if (n > st.length - poff) {
+			n = st.length - poff;
 		};
 		if (n > 0) {
 			architecture::memcpy(dst, bytes + (poff: uintptr), n: size);
 		};
 	};
-	mem::release(bytes);
-	return finish(space, entry, hi, payload, false, path);
+	mem::release_run(bytes, fpages);
+	const id = finish(space, entry, hi, payload, false, path);
+	if (id == sched::NOID) {
+		paging::space_free(space);
+	};
+	return id;
+};
+
+def APPS: str = "/mnt/apps/";
+def APPPATH: size = 80;
+
+fn app_path(name: []u8, out: []u8) size = {
+	const dir = *(&APPS: *[]u8);
+	if (len(name) == 0 || len(dir) + 2 * len(name) + 1 > len(out)) {
+		return 0;
+	};
+	for (let i = 0z; i < len(name); i += 1) {
+		if (name[i] == '/') {
+			return 0;
+		};
+	};
+	out[..len(dir)] = dir[..];
+	const at = len(dir) + len(name);
+	out[len(dir)..at] = name[..];
+	out[at] = '/';
+	out[at + 1..at + 1 + len(name)] = name[..];
+	return at + 1 + len(name);
 };
 
 fn run_with(arg: str, fresh: bool) size = {
@@ -273,6 +316,13 @@ fn run_with(arg: str, fresh: bool) size = {
 	};
 
 	const pi = pick(b);
+	if (pi < 0) {
+		let path: [APPPATH]u8 = [0...];
+		const n = app_path(word, path[..]);
+		if (n > 0 && looks_executable(path[..n])) {
+			return run_elf(path[..n], rest_of(b));
+		};
+	};
 
 	let blob = slice_of(&user::prog[0]: uintptr, len(user::prog));
 	let image_end = user::image_end;
@@ -286,7 +336,16 @@ fn run_with(arg: str, fresh: bool) size = {
 		entry = p.entry;
 		payload = rest_of(b);
 	};
-	if (len(payload) > MAXARG) {
+	if (len(payload) >= MAXARG || image_end < BASE
+			|| image_end > ~0u64 - (PAGE - 1)) {
+		return sched::NOID;
+	};
+	const aligned_end = roundup(image_end);
+	if (aligned_end > HEAP_END || entry < BASE || entry >= aligned_end) {
+		return sched::NOID;
+	};
+	const image_bytes = aligned_end - BASE;
+	if ((len(blob): u64) > image_bytes) {
 		return sched::NOID;
 	};
 
@@ -295,10 +354,10 @@ fn run_with(arg: str, fresh: bool) size = {
 		return sched::NOID;
 	};
 
-	const image_bytes = roundup(image_end) - BASE;
 	const image_pages = image_bytes / PAGE;
 	const frames = mem::frames_alloc(image_pages);
 	if (frames == 0) {
+		paging::space_free(space);
 		return sched::NOID;
 	};
 	for (let i = 0u64; i < image_pages; i += 1) {
@@ -315,5 +374,9 @@ fn run_with(arg: str, fresh: bool) size = {
 		*((frames + (i: uintptr)): *u8) = 0;
 	};
 
-	return finish(space, entry, BASE + image_bytes, payload, fresh, b);
+	const id = finish(space, entry, aligned_end, payload, fresh, b);
+	if (id == sched::NOID) {
+		paging::space_free(space);
+	};
+	return id;
 };

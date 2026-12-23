@@ -28,20 +28,25 @@ for a kernel bug.
 - The MBR written by `install` stores a 32-bit LBA and sector count, so disks
   above 2 TiB are out of range. GPT entries use 64-bit LBAs, but stage2 still
   boots through LBA28, so the kernel itself must remain below 2 TiB.
+- The kernel page tables identity map the first 1 GiB of physical memory,
+  apart from the user window, while the frame allocator accounts for all RAM
+  reported by the memory map. Keep machines at 1 GiB or less until that
+  mapping is extended.
 
 ## Storage and filesystem
 
-- The on-disk filesystem is marked `BUNX3`. Older `BUNX2` disks have neither
-  backup superblocks nor checksums and are not read as this format; install
-  fresh or copy files out before upgrading.
-- A directory block holds at most eleven entries. The in-memory trees used by
-  the compiler still hold more; the limit is only for blocks that live on the
-  disk.
-- Data writes go to fresh contiguous blocks instead of overwriting the old
-  run. The old blocks are left behind, so repeated writes to the same file use
-  more space until `fsck --fix` recomputes the next free block. This is what
-  keeps an interrupted write from being visible through the old directory
-  entry.
+- The on-disk filesystem is marked `BUNX4`. Older `BUNX2` and `BUNX3` disks are
+  not read as this format; install fresh or copy files out before upgrading.
+- A directory block holds at most ten 48-byte entries: type, 31-byte name and
+  length, data block, file length, modification time and mode/owner. Directory
+  blocks chain up to 16 blocks. The in-memory tree holds up to 128 children
+  per directory, so that is the practical loaded limit.
+- A rewrite that fits the blocks a file already owns reuses them. Growing a
+  file allocates a fresh contiguous run and leaves the old run behind, and
+  truncation drops its run without reclaiming it; repeated growth or
+  truncation consumes space until `fsck --fix` recomputes the next free block.
+  The logged directory entry still guards the name and length against a torn
+  write.
 - The superblock has two copies with generations and checksums, and each
   directory block has a generation and checksum. A write puts the old and new
   directory entries in a small log before changing the directory. At mount the
@@ -49,7 +54,9 @@ for a kernel bug.
   log and prints a recovery line.
 - `fsck` reads `/dev/disk` directly. It does not need a kernel ioctl or a
   special mount mode. It reports damage instead of guessing file contents;
-  `--fix` only rewrites the superblock sector and asks for a reboot.
+  `--fix` rewrites a checksum-only faulty directory block, rebuilds the
+  superblock (reclaiming leaked blocks when the structure is intact), and asks
+  for a reboot.
 
 ## Compiler sources
 
@@ -117,6 +124,38 @@ for a kernel bug.
   `rt::bell`, `rt::wait` and `rt::sessions`. Passing `~0` for the session
   selects the caller's own session. Nothing here adds a shell command or a
   special path for a particular program.
+
+## Networking
+
+- The only NIC driver is for the Intel 82540EM and 82545EM: PCI vendor `0x8086`,
+  devices `0x100E` and `0x100F`, on any bus. It has been tested with QEMU's
+  models of both and on no real card. e1000e and every other NIC are not
+  recognised. The driver needs a 32-bit memory BAR. A new driver fills in a
+  `nicdev` in `net/` and adds its probe to `net/nic.ha`.
+- The driver is polled, not interrupt-driven. The timer interrupt calls
+  `net::poll()`, so receive, ARP and TCP timers advance while programs compute.
+- RX and TX rings and packet buffers are contiguous physical frames from the
+  frame allocator. The controller accepts its own address and broadcasts, with
+  CRC stripping; multicast and checksum offload are not used. Link state is
+  read from the card and shown in `/dev/netinfo`.
+- Only IPv4 is implemented, with one address, mask, gateway and DNS server.
+  There is no IPv6. Loopback and local delivery are not implemented. IPv4
+  fragmentation and reassembly are absent: outbound packets set DF and
+  fragments are dropped.
+- ARP has 16 entries with a 300-second TTL.
+- UDP sends up to 1400 bytes and each socket queues eight datagrams. Raw ICMP
+  sockets receive echo replies only.
+- There are 32 sockets. Stream sockets have 32 KiB send and receive buffers,
+  out-of-order reassembly, a measured retransmission timeout between 300 ms
+  and 8 s, fast retransmit, slow start and congestion avoidance, zero-window
+  probes and a 30-second TIME_WAIT. A socket belongs to the program that
+  opened it and is closed when that program ends.
+- `/dev/netcfg` reads or writes `ip mask gw dns` as text; a write only changes
+  nonzero fields and configuration is not persisted across reboot. `/dev/netinfo`
+  reports address, MAC, link state, the single default route, live ARP entries
+  and sockets. DHCP, DNS, HTTP and TLS live in userland. DNS handles A records.
+- HTTPS takes its random numbers from RDRAND or RDSEED. A processor with
+  neither cannot make HTTPS connections; plain HTTP still works.
 
 ## Audio
 

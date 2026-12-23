@@ -6,6 +6,7 @@ def PAGE: uintptr = 4096;
 
 let base: uintptr = 0;
 let nframes: u64 = 0;
+let lowest: u64 = 0;
 
 fn byte(i: u64) *u8 = {
 	return (base + (i >> 3): uintptr): *u8;
@@ -24,11 +25,15 @@ fn set(i: u64) void = {
 fn clear(i: u64) void = {
 	const b = byte(i);
 	*b &= ~(1: u8 << ((i & 7): u8));
+	if (i < lowest) {
+		lowest = i;
+	};
 };
 
 export fn init(mb: *boot::info) void = {
 	const top = 0x100000 + (mb.mem_upper: u64) * 1024;
 	nframes = top / (PAGE: u64);
+	lowest = nframes;
 	const bytes = (nframes + 7) / 8;
 
 	base = (&kernel_end: uintptr + PAGE - 1) & ~(PAGE - 1);
@@ -46,9 +51,17 @@ export fn init(mb: *boot::info) void = {
 		const mend = q + (mb.mmap_length: uintptr);
 		for (q < mend) {
 			const e = q: *boot::mmap_entry;
-			if (e.typ == boot::TYPE_AVAILABLE) {
+			if (e.typ == boot::TYPE_AVAILABLE && e.length > 0) {
 				const lo = e.base / (PAGE: u64);
-				let hi = (e.base + e.length) / (PAGE: u64);
+				if (lo >= nframes) {
+					q += (e.sz + 4): uintptr;
+					continue;
+				};
+				let end = ~0u64;
+				if (e.length <= ~0u64 - e.base) {
+					end = e.base + e.length;
+				};
+				let hi = end / (PAGE: u64);
 				if (hi > nframes) {
 					hi = nframes;
 				};
@@ -82,12 +95,15 @@ export fn frame_alloc() uintptr = {
 };
 
 export fn frames_alloc(count: u64) uintptr = {
-	if (count == 0) {
+	if (count == 0 || count > nframes) {
 		return 0;
+	};
+	for (lowest < nframes && test(lowest)) {
+		lowest += 1;
 	};
 	let run = 0u64;
 	let start = 0u64;
-	for (let i = 0u64; i < nframes; i += 1) {
+	for (let i = lowest; i < nframes; i += 1) {
 		if (test(i)) {
 			run = 0;
 			continue;
@@ -107,7 +123,30 @@ export fn frames_alloc(count: u64) uintptr = {
 };
 
 export fn release(addr: uintptr) void = {
-	clear((addr / PAGE): u64);
+	if (addr == 0 || (addr & (PAGE - 1)) != 0) {
+		return;
+	};
+	const idx = (addr / PAGE): u64;
+	if (idx < nframes) {
+		clear(idx);
+	};
+};
+
+export fn release_run(addr: uintptr, count: u64) void = {
+	if (addr == 0 || (addr & (PAGE - 1)) != 0 || count == 0) {
+		return;
+	};
+	const start = (addr / PAGE): u64;
+	if (start >= nframes) {
+		return;
+	};
+	let end = nframes;
+	if (count < nframes - start) {
+		end = start + count;
+	};
+	for (let i = start; i < end; i += 1) {
+		clear(i);
+	};
 };
 
 // Hold a physical range out of the allocator.
@@ -116,7 +155,11 @@ export fn reserve(base: uintptr, count: u64) void = {
 	if (lo >= nframes) {
 		return;
 	};
-	let hi = ((base + (count: uintptr)) / PAGE): u64;
+	let end = ~0u64;
+	if (count <= ~0u64 - (base: u64)) {
+		end = (base: u64) + count;
+	};
+	let hi = end / (PAGE: u64);
 	if (hi > nframes) {
 		hi = nframes;
 	};

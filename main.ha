@@ -69,6 +69,9 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 	if (mbi == 0) {
 		debug::panic("no multiboot information");
 	};
+	if (!rt::data_copied()) {
+		debug::panic("kernel .data exceeds DATACOPY");
+	};
 
 	architecture::outb(0x3F8, 0x21);
 	architecture::outb(0x3F8, 0x0D);
@@ -181,7 +184,8 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 	console::print("net:       ");
 	const netok = net::init();
 	if (netok) {
-		console::print("e1000 ");
+		console::print(net::nic_name());
+		console::print(" ");
 		console::printnum((net::our_ip() >> 24): u64);
 		console::print(".");
 		console::printnum(((net::our_ip() >> 16) & 0xFF): u64);
@@ -193,6 +197,13 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 		console::print("none");
 	};
 	console::println("");
+
+	console::print("rng:       ");
+	if (rt::rng_init()) {
+		console::println(rt::rng_source());
+	} else {
+		console::println("unavailable");
+	};
 
 	console::println("interrupts and timers");
 	architecture::fault_hook = &on_fault;
@@ -216,7 +227,7 @@ export @symbol("main") fn main(mbi: uintptr) void = {
 	console::println("starting user init.");
 	syscall::init();
 	sched::start();
-	architecture::sched_hook = &sched::tick;
+	architecture::sched_hook = &syscall::tick;
 	architecture::sti();
 
 	// wm=/mywm selects another desktop without rebuilding the kernel.

@@ -12,10 +12,13 @@
 @symbol("__image_end") const image_end: [*]u8;
 
 // Keeps a pristine data section for image(), which the installer writes.
-def DATACOPY: size = 512 * 1024;
+// Sized above current .data (~1.5 MiB) so disk installs never write mutated globals.
+def DATACOPY: size = 4 * 1024 * 1024;
 
 let data_copy: [DATACOPY]u8 = [0...];
 let data_ok: bool = false;
+
+export fn data_copied() bool = data_ok;
 
 // Called from rt/start.s in long mode.
 export fn start_hare(mbi: uintptr) never = {

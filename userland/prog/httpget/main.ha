@@ -1,70 +1,85 @@
+use http;
 use lib;
 use rt;
 
-// Fetches a URL over HTTP/1.0 and prints the full reply (headers included).
-// Usage: httpget http://host[:port][/path]
+
+let c: http::conn = http::conn { sock = -1, ... };
+let buf: [16384]u8 = [0...];
+
+fn text(b: []u8) str = *(&b: *str);
+
+fn fetch_failed(url: []u8) never = {
+	rt::print("httpget: cannot fetch ");
+	rt::print(text(url));
+	rt::print(": ");
+	rt::println(c.error);
+	rt::exit_with(1);
+};
+
+fn save_failed(file: str) never = {
+	rt::print("httpget: cannot write ");
+	rt::println(file);
+	rt::exit_with(1);
+};
+
+fn save(file: str, url: []u8) void = {
+	if (c.status != 200) {
+		rt::print("httpget: the server answered ");
+		rt::printnum(c.status);
+		rt::println("");
+		rt::exit_with(1);
+	};
+	if (rt::exists(file) && !rt::remove(file) || !rt::create(file)) {
+		save_failed(file);
+	};
+	for (true) {
+		const n = http::fill(&c, buf[..]);
+		if (n == 0) {
+			return;
+		};
+		if (n < 0) {
+			_ = rt::remove(file);
+			fetch_failed(url);
+		};
+		if (rt::appendto(file, buf[..n: size]) != n: size) {
+			_ = rt::remove(file);
+			save_failed(file);
+		};
+	};
+};
+
 export @symbol("main") fn main() void = {
 	const a = rt::arg();
 	const arg = *(&a: *[]u8);
 	let words: [lib::MAXWORDS][]u8 = [[]...];
 	const n = lib::split(arg, &words);
-	let url: []u8 = words[0][0..0];
-	for (let i = 0z; i < n; i += 1) {
-		if (words[i][0] != ('-': u8)) {
-			url = words[i];
-		};
+	const saving = n == 3 && text(words[0]) == "-o";
+	let line: [http::MAXURL]u8 = [0...];
+	let nurl = 0z;
+	if (n == 1 || saving) {
+		nurl = http::typed(words[n - 1], line[..]);
 	};
-	if (len(url) == 0) {
-		rt::println("usage: httpget <url>");
+	if (nurl == 0) {
+		rt::println("usage: httpget [-o file] <url>");
 		rt::exit_with(1);
 	};
-	// Strip an http:// prefix.
-	const pfx = "http://";
-	const pb = *(&pfx: *[]u8);
-	if (lib::has_prefix(url, pb)) {
-		url = url[len(pb)..];
+	const url = line[..nurl];
+	if (!http::open(&c, url)) {
+		fetch_failed(url);
 	};
-	let host: []u8 = url[0..0];
-	let path: []u8 = url[0..0];
-	let port: u64 = 80;
-	let slash = len(url);
-	for (let i = 0z; i < len(url); i += 1) {
-		if (url[i] == ('/': u8)) {
-			slash = i;
+	if (saving) {
+		save(text(words[1]), url);
+		return;
+	};
+	rt::write(c.head[..c.nhead]);
+	for (true) {
+		const got = http::read(&c, buf[..]);
+		if (got < 0) {
+			fetch_failed(url);
+		};
+		if (got == 0) {
 			break;
 		};
+		rt::write(buf[..got: size]);
 	};
-	path = url[slash..];
-	const authority = url[..slash];
-	let colon = len(authority);
-	for (let i = 0z; i < len(authority); i += 1) {
-		if (authority[i] == (':': u8)) {
-			colon = i;
-			break;
-		};
-	};
-	host = authority[..colon];
-	if (colon < len(authority)) {
-		let v: u64 = 0;
-		if (lib::number(authority[colon + 1..], &v) != 0) {
-			port = v;
-		};
-	};
-	if (len(host) == 0) {
-		rt::println("httpget: bad url");
-		rt::exit_with(1);
-	};
-	let win = rt::page_alloc(16);
-	if (win == 0) {
-		rt::println("httpget: out of memory");
-		rt::exit_with(1);
-	};
-	const buf = (win: *[65536]u8)[..];
-	const total = lib::http_get(host, port, path, buf[..]);
-	if (total == 0) {
-		rt::print("httpget: cannot fetch ");
-		rt::println(*(&host: *str));
-		rt::exit_with(1);
-	};
-	rt::write(buf[..total]);
 };

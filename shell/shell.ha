@@ -24,9 +24,16 @@ export fn monitor(id: size) never = {
 	for (true) {
 		if (!sched::alive(id)) {
 			console::println("init exited, restarting");
+			const flags = architecture::irq_save();
 			id = loader::run("/sh");
+			architecture::irq_restore(flags);
 		};
-		architecture::pause();
+		architecture::nap(50);
+		const flags = architecture::irq_save();
+		if (sched::idle()) {
+			architecture::wait();
+		};
+		architecture::irq_restore(flags);
 	};
 };
 

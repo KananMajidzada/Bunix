@@ -191,12 +191,11 @@ export fn close(fd: int) int = {
 		return -1;
 	};
 	const j = fd: size;
-	if (wronly[j]) {
-		_ = rt::writefile(path[j], as_slice(base[j], length[j]));
-	};
+	const saved = !wronly[j]
+		|| rt::writefile(path[j], as_slice(base[j], length[j])) == length[j];
 	rt::free_((base[j]: *opaque));
 	used[j] = false;
-	return 0;
+	return if (saved) 0 else -1;
 };
 
 export fn lseek(fd: int, off: int, whence: int) int = {

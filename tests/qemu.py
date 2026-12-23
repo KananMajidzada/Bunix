@@ -1,5 +1,6 @@
 """QEMU harness for the Bunix suite; each boot owns its sockets and process."""
 import os
+import re
 import select
 import socket
 import subprocess
@@ -130,8 +131,10 @@ class Boot:
         self.cmd("screendump " + path, 0.8)
         for _ in range(40):
             if os.path.exists(path) and os.path.getsize(path):
-                self.shot_path = path
-                return path
+                want = ppm_expected_size(path)
+                if want > 0 and os.path.getsize(path) >= want:
+                    self.shot_path = path
+                    return path
             time.sleep(0.1)
         return None
 
@@ -232,6 +235,69 @@ def ppm_pixels(path):
     return data[pos + 1:]
 
 
+def ppm_expected_size(path):
+    """Byte size of a complete P6 image, or -1 while the header is short."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if not data.startswith(b"P6"):
+        return -1
+    pos = 2
+    vals = []
+    while len(vals) < 3:
+        while pos < len(data) and data[pos] in b" \t\r\n":
+            pos += 1
+        if pos < len(data) and data[pos] == 0x23:  # '#'
+            while pos < len(data) and data[pos] != 0x0a:
+                pos += 1
+            continue
+        start = pos
+        while pos < len(data) and data[pos] not in b" \t\r\n":
+            pos += 1
+        if start == pos:
+            return -1
+        try:
+            vals.append(int(data[start:pos]))
+        except ValueError:
+            return -1
+    width, height, _ = vals
+    return pos + 1 + width * height * 3
+
+
+def ppm_size(path):
+    with open(path, "rb") as f:
+        return tuple(int(n) for n in f.read(32).split()[1:3])
+
+
+def font():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "fb", "font.ha")) as f:
+        rows = re.findall(r"\[((?:0x[0-9A-F]{2}(?:, )?){5})\]", f.read())
+    return {tuple(int(n, 16) for n in row.split(", ")): chr(32 + i)
+            for i, row in enumerate(rows)}
+
+
+def ppm_text(path, lines, cols):
+    pixels = ppm_pixels(path)
+    width = ppm_size(path)[0]
+    glyphs = font()
+
+    def at(x, y):
+        i = (y * width + x) * 3
+        return pixels[i:i + 3]
+
+    out = []
+    for x, y in lines:
+        row = ""
+        for i in range(cols):
+            left = x + 12 * i
+            paper = at(left, y)
+            bits = tuple(sum((at(left + 1 + 2 * c, y + 1 + 2 * r) != paper)
+                             << r for r in range(7)) for c in range(5))
+            row += glyphs.get(bits, "~")
+        out.append(row.rstrip())
+    return out
+
+
 def ppm_color_count(path, rgb):
     """Count pixels whose RGB triple is exactly rgb in a QEMU screendump."""
     pixels = ppm_pixels(path)
@@ -243,6 +309,14 @@ def ppm_color_count(path, rgb):
         if pixels[i] == r and pixels[i + 1] == g and pixels[i + 2] == b:
             n += 1
     return n
+
+
+def ppm_near(path, rgb):
+    pixels = ppm_pixels(path)
+    r, g, b = rgb
+    return sum(1 for i in range(0, len(pixels) - 2, 3)
+               if abs(pixels[i] - r) < 6 and abs(pixels[i + 1] - g) < 6
+               and abs(pixels[i + 2] - b) < 6)
 
 
 def ppm_colored(path):
@@ -290,7 +364,7 @@ def ppm_gray(path):
     n = 0
     for i in range(0, len(pixels) - 2, 3):
         r, g, b = pixels[i], pixels[i + 1], pixels[i + 2]
-        if r == g == b and 150 < r < 230:
+        if r == g == b and 100 < r < 230:
             n += 1
     return n
 

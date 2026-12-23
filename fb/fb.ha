@@ -123,6 +123,13 @@ export fn present_rect(x: size, y: size, w: size, h: size) void = {
 	};
 };
 
+export fn scroll(by: size, high: size, c: u32) void = {
+	architecture::memcpy(addr, addr + (by * pitch): uintptr,
+		(high - by) * pitch);
+	fill(0, high - by, fbw, by, c);
+	present();
+};
+
 // Blit packed pixels into the shadow; nothing reaches the card until present.
 export fn blit(x: size, y: size, w: size, h: size, src: uintptr, spitch: size) void = {
 	if (addr == 0 || w == 0 || h == 0 || x >= fbw || y >= fbh) {
@@ -205,7 +212,7 @@ export fn dev_write(data: []u8, off: u64) size = {
 		return 0;
 	};
 	let n = (len(data): u64);
-	if (off + n > total) {
+	if (n > total - off) {
 		n = total - off;
 	};
 	let p = (off / 4): u64;
@@ -223,7 +230,7 @@ export fn dev_write(data: []u8, off: u64) size = {
 		p += room / 4;
 	};
 	const first = (off / 4) / (fbw: u64);
-	const last = (p - 1) / (fbw: u64);
+	const last = ((off + n - 1) / 4) / (fbw: u64);
 	present_rect(0, first: size, fbw, (last - first + 1): size);
 	return n: size;
 };
@@ -234,7 +241,7 @@ export fn dev_read(buf: []u8, off: u64, n: size) size = {
 		return 0;
 	};
 	let got = (n: u64);
-	if (off + got > total) {
+	if (got > total - off) {
 		got = total - off;
 	};
 	let p = (off / 4): u64;
@@ -309,9 +316,26 @@ export fn dev_present(data: []u8, off: u64) size = {
 		return 0;
 	};
 	let n = (len(data): u64);
-	if (off + n > (pitch * fbh): u64) {
+	if (n > (pitch * fbh): u64 - off) {
 		n = (pitch * fbh): u64 - off;
 	};
-	architecture::memcpy(real + (off: uintptr), (&data[0]: uintptr), n: size);
+	const src = &data[0]: uintptr;
+	const line = (fbw * 4): u64;
+	if (pitch: u64 == line) {
+		architecture::memcpy(real + (off: uintptr), src, n: size);
+		return n: size;
+	};
+	let at = 0u64;
+	for (at < n) {
+		const y = (off + at) / line;
+		const x = (off + at) % line;
+		const k = if (n - at < line - x) n - at else line - x;
+		if (y >= fbh: u64) {
+			break;
+		};
+		architecture::memcpy(real + (y * pitch: u64 + x): uintptr,
+			src + at: uintptr, k: size);
+		at += k;
+	};
 	return n: size;
 };

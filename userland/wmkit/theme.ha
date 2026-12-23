@@ -6,11 +6,12 @@ use rt;
 def PATH: str = "/usr/etc/theme";
 def RELOAD: str = "/usr/etc/theme.reload";
 
-const DEFAULT: str = "# Bunix theme\ndesktop=0xC9C9C9\nwindow_bg=0xFFFFFF\nterm_fg=0x000000\ncursor_fg=0xFFFFFF\ncursor_bg=0x000000\ntitle_bg=0x3B3B3B\ntitle_active_fg=0xFFFFFF\ntitle_inactive_fg=0xB0B0B0\nborder_active=0x000000\nborder_inactive=0x5A5A5A\nmenu_bg=0xFFFFFF\nmenu_fg=0x000000\nmenu_selected_bg=0x3B3B3B\nmenu_selected_fg=0xFFFFFF\nmenu_border=0x000000\npointer_edge=0xFFFFFF\npointer_fill=0x000000\ntrack=0xDCDCDC\nthumb=0x8C8C8C\n";
+const DEFAULT: str = "# Bunix theme\ndesktop=0x777777\nwindow_bg=0xFFFFFF\nterm_fg=0x000000\ncursor_fg=0xFFFFFF\ncursor_bg=0x000000\nborder_active=0x55AAAA\nborder_inactive=0x9EEEEE\nmenu_bg=0xEAFFEA\nmenu_fg=0x000000\nmenu_selected_bg=0x448844\nmenu_selected_fg=0xEAFFEA\nmenu_border=0x88CC88\npointer_edge=0xFFFFFF\npointer_fill=0x000000\ntrack=0x999999\nthumb=0xFFFFFF\n";
 
 let curbuf: [4096]u8 = [0...];
 let lastbuf: [4096]u8 = [0...];
 let lastlen: size = 0;
+let nextpoll: u64 = 0;
 
 fn hex(c: u8) u64 = {
 	if (c >= ('0': u8) && c <= ('9': u8)) {
@@ -78,9 +79,6 @@ fn parse(b: []u8) bool = {
 	let termfg = TERMFG;
 	let cursorfg = CURSORFG;
 	let cursor_bg = CURSORBG;
-	let title_bg = TITLEBG;
-	let title_fg = TITLEFG;
-	let title_idle = TITLEIDLE;
 	let border_active = FRAMEHI;
 	let border_inactive = FRAME;
 	let menu_bg = MENUBG;
@@ -135,12 +133,6 @@ fn parse(b: []u8) bool = {
 			cursorfg = c;
 		} else if (eqstr(key, "cursor_bg")) {
 			cursor_bg = c;
-		} else if (eqstr(key, "title_bg")) {
-			title_bg = c;
-		} else if (eqstr(key, "title_active_fg")) {
-			title_fg = c;
-		} else if (eqstr(key, "title_inactive_fg")) {
-			title_idle = c;
 		} else if (eqstr(key, "border_active")) {
 			border_active = c;
 		} else if (eqstr(key, "border_inactive")) {
@@ -172,9 +164,6 @@ fn parse(b: []u8) bool = {
 	apply(&TERMFG, termfg, &changed);
 	apply(&CURSORFG, cursorfg, &changed);
 	apply(&CURSORBG, cursor_bg, &changed);
-	apply(&TITLEBG, title_bg, &changed);
-	apply(&TITLEFG, title_fg, &changed);
-	apply(&TITLEIDLE, title_idle, &changed);
 	apply(&FRAMEHI, border_active, &changed);
 	apply(&FRAME, border_inactive, &changed);
 	apply(&MENUBG, menu_bg, &changed);
@@ -191,6 +180,10 @@ fn parse(b: []u8) bool = {
 
 // Poll the file each WM loop; the marker forces a read when bytes did not change.
 export fn poll() void = {
+	if (rt::millis() < nextpoll) {
+		return;
+	};
+	nextpoll = rt::millis() + 200;
 	const force = rt::exists(RELOAD);
 	const n = rt::readfile(PATH, curbuf[..]);
 	let same = n == lastlen;
@@ -213,7 +206,7 @@ export fn poll() void = {
 	};
 	lastlen = n;
 	if (parse(curbuf[..n])) {
-		repaint();
+		damage_all();
 	};
 };
 

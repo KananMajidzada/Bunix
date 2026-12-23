@@ -2,26 +2,27 @@ use fb;
 use rt;
 
 // kit: desktop window manager. Terminals are flat rectangles; drawing windows show program pixels.
-// Window changes repaint whole desktop; terminal output batches into one frame.
 
-// main installs this; kit does not know process IDs.
-export let close_hook: nullable *fn(id: size) void = null;
+export let exit_hook: nullable *fn() never = null;
 export def MAXWIN: size = 6;
 def MAXCOLS: size = 120;
-def MAXROWS: size = 40;
+def MAXROWS: size = 48;
 def HIST: size = 256;
-def BORD: size = 3;
-def TITLE: size = 22;
 def SB: size = 12;
-def EDGE: size = 6;
+def CORNER: size = 20;
 def MINCOLS: size = 16;
 def MINROWS: size = 4;
 export def NONE: size = 1000;
 
 // Bao mode: windows tile instead of floating; focus is the big master pane.
 export let tiling = false;
+let bord: size = 4;
+let head: size = 0;
+
 export fn set_tiling(v: bool) void = {
 	tiling = v;
+	bord = if (v) 3 else 4;
+	head = if (v) 22 else 0;
 };
 
 export fn nz_count() size = return nz;
@@ -35,50 +36,42 @@ export fn swap_zlist(a: size, b: size) void = {
 	zlist[b] = ta;
 };
 export fn close_window(wi: size) void = {
-	if (wi == NONE || wi >= MAXWIN || !wins[wi].used) { return; };
-	wins[wi].used = false;
-	if (wins[wi].graphic) { gfree(wi); };
-	if (focus == wi) {
-		focus = if (nz > 0) zlist[nz - 1] else NONE;
+	if (wi >= MAXWIN || !wins[wi].used) {
+		return;
 	};
-	// Remove from zlist
-	let k = 0z;
-	for (let i = 0z; i < nz; i += 1) {
-		if (zlist[i] != wi) {
-			zlist[k] = zlist[i];
-			k += 1;
-		};
+	stop(wi);
+	delete_window(wi);
+};
+
+fn stop(wi: size) void = {
+	if (wins[wi].graphic) {
+		rt::kill(wins[wi].owner: u64);
+		return;
 	};
-	nz = k;
-	match (close_hook) {
-	case null => void;
-	case let f: *fn(id: size) void => f(wins[wi].owner);
-	};
-	repaint();
+	const one: [1]u8 = [wi: u8];
+	_ = rt::writefile("/dev/sessionkill", one[..]);
 };
 def BARH: size = 28;
 let BAOBG: u32 = 0xC9C9C9;
 let BARBG: u32 = 0xFFFFFF;
 let ACCENT: u32 = 0x000000;
 
-let DESKTOP: u32 = 0xC9C9C9;
-let FRAME: u32 = 0x5A5A5A;
-let FRAMEHI: u32 = 0x000000;
-let TITLEBG: u32 = (0x3B3B3B: u32);
-let TITLEIDLE: u32 = (0xB0B0B0: u32);
-let TRACK: u32 = (0xDCDCDC: u32);
-let THUMB: u32 = 0x8C8C8C;
-let MENUSEL: u32 = (0x3B3B3B: u32);
+let DESKTOP: u32 = 0x777777;
+let FRAME: u32 = 0x9EEEEE;
+let FRAMEHI: u32 = 0x55AAAA;
+let TRACK: u32 = 0x999999;
+let THUMB: u32 = 0xFFFFFF;
+let MENUSEL: u32 = 0x448844;
+def BAND: u32 = 0xDD0000;
 
 let WINDOW_BG: u32 = fb::WHITE;
 let TERMFG: u32 = fb::BLACK;
 let CURSORFG: u32 = fb::WHITE;
 let CURSORBG: u32 = fb::BLACK;
-let TITLEFG: u32 = fb::WHITE;
-let MENUBG: u32 = fb::WHITE;
+let MENUBG: u32 = 0xEAFFEA;
 let MENUFG: u32 = fb::BLACK;
-let MENUSELFG: u32 = fb::WHITE;
-let MENUBORDER: u32 = fb::BLACK;
+let MENUSELFG: u32 = 0xEAFFEA;
+let MENUBORDER: u32 = 0x88CC88;
 let PTREDGE: u32 = fb::WHITE;
 let PTRFILL: u32 = fb::BLACK;
 
@@ -88,15 +81,17 @@ def IH: size = 20;
 def GDEFW: size = 640;
 def GDEFH: size = 400;
 
-const MITEMS: [6]str = ["new", "resize", "move", "delete", "hide", "exit"];
+type act = enum u8 { NONE, NEW, RESIZE, MOVE, DELETE, HIDE, EXIT };
 
-// 14x14 arrow, top-left hotspot. 0 keep, 1 edge, 2 fill.
+const MITEMS: [MI]str = ["New", "Resize", "Move", "Delete", "Hide", "Exit"];
+
 def PW: size = 14;
 def PH: size = 14;
 def CUR_EDGE: u8 = 1;
 def CUR_FILL: u8 = 2;
 
-const CUR: [196]u8 = [
+const CURS: [6][196]u8 = [
+[
 	1,1,1,1,1,1,1,1,1,0,0,0,0,0,
 	1,2,2,2,2,2,2,2,1,0,0,0,0,0,
 	1,2,2,2,2,2,2,2,1,0,0,0,0,0,
@@ -111,6 +106,87 @@ const CUR: [196]u8 = [
 	0,0,0,0,0,0,0,0,1,1,2,2,2,1,
 	0,0,0,0,0,0,0,0,0,1,1,2,1,1,
 	0,0,0,0,0,0,0,0,0,0,1,1,1,0,
+],
+[
+	0,0,0,0,1,1,1,1,1,0,0,0,0,0,
+	0,0,0,0,1,2,2,2,1,0,0,0,0,0,
+	0,0,0,0,1,2,2,2,1,0,0,0,0,0,
+	0,0,0,0,1,2,2,2,1,0,0,0,0,0,
+	1,1,1,1,1,2,2,2,1,1,1,1,1,0,
+	1,2,2,2,2,2,2,2,2,2,2,2,1,0,
+	1,2,2,2,2,2,2,2,2,2,2,2,1,0,
+	1,2,2,2,2,2,2,2,2,2,2,2,1,0,
+	1,1,1,1,1,2,2,2,1,1,1,1,1,0,
+	0,0,0,0,1,2,2,2,1,0,0,0,0,0,
+	0,0,0,0,1,2,2,2,1,0,0,0,0,0,
+	0,0,0,0,1,2,2,2,1,0,0,0,0,0,
+	0,0,0,0,1,1,1,1,1,0,0,0,0,0,
+	0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+],
+[
+	1,1,1,1,1,1,0,1,1,1,1,1,1,0,
+	1,2,2,2,2,1,0,1,2,2,2,2,1,0,
+	1,2,2,1,1,1,0,1,1,1,2,2,1,0,
+	1,2,1,2,1,1,0,1,1,2,1,2,1,0,
+	1,2,1,1,2,1,1,1,2,1,1,2,1,0,
+	1,1,1,1,1,2,1,2,1,1,1,1,1,0,
+	0,0,0,0,1,1,2,1,1,0,0,0,0,0,
+	1,1,1,1,1,2,1,2,1,1,1,1,1,0,
+	1,2,1,1,2,1,1,1,2,1,1,2,1,0,
+	1,2,1,2,1,1,0,1,1,2,1,2,1,0,
+	1,2,2,1,1,1,0,1,1,1,2,2,1,0,
+	1,2,2,2,2,1,0,1,2,2,2,2,1,0,
+	1,1,1,1,1,1,0,1,1,1,1,1,1,0,
+	0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+],
+[
+	0,0,0,0,0,1,1,1,0,0,0,0,0,0,
+	0,0,0,0,1,1,2,1,1,0,0,0,0,0,
+	0,0,0,1,1,2,2,2,1,1,0,0,0,0,
+	0,0,1,1,2,2,2,2,2,1,1,0,0,0,
+	0,1,1,2,1,1,2,1,1,2,1,1,0,0,
+	1,1,2,2,1,1,2,1,1,2,2,1,1,0,
+	1,2,2,2,2,2,2,2,2,2,2,2,1,0,
+	1,1,2,2,1,1,2,1,1,2,2,1,1,0,
+	0,1,1,2,1,1,2,1,1,2,1,1,0,0,
+	0,0,1,1,2,2,2,2,2,1,1,0,0,0,
+	0,0,0,1,1,2,2,2,1,1,0,0,0,0,
+	0,0,0,0,1,1,2,1,1,0,0,0,0,0,
+	0,0,0,0,0,1,1,1,0,0,0,0,0,0,
+	0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+],
+[
+	0,0,1,1,1,1,1,1,1,1,1,0,0,0,
+	0,1,1,2,2,2,2,2,2,2,1,1,0,0,
+	1,1,2,2,2,2,2,2,2,2,2,1,1,0,
+	1,2,2,2,2,2,2,2,2,2,2,2,1,0,
+	1,2,1,1,1,2,2,2,1,1,1,2,1,0,
+	1,2,1,0,1,2,2,2,1,0,1,2,1,0,
+	1,2,1,1,1,2,2,2,1,1,1,2,1,0,
+	1,2,2,2,2,2,1,2,2,2,2,2,1,0,
+	1,1,2,2,2,2,1,2,2,2,2,1,1,0,
+	0,1,1,2,2,2,2,2,2,2,1,1,0,0,
+	0,0,1,2,1,2,1,2,1,2,1,0,0,0,
+	0,0,1,2,1,2,1,2,1,2,1,0,0,0,
+	0,0,1,1,1,1,1,1,1,1,1,0,0,0,
+	0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+],
+[
+	0,0,0,0,1,1,2,1,1,0,0,0,0,0,
+	0,0,1,1,2,2,2,2,2,1,1,0,0,0,
+	0,1,1,2,2,1,2,1,2,2,1,1,0,0,
+	0,1,2,1,1,1,2,1,1,1,2,1,0,0,
+	1,2,2,1,0,1,2,1,0,1,2,2,1,0,
+	1,2,1,1,1,1,2,1,1,1,1,2,1,0,
+	2,2,2,2,2,2,2,2,2,2,2,2,2,0,
+	1,2,1,1,1,1,2,1,1,1,1,2,1,0,
+	1,2,2,1,0,1,2,1,0,1,2,2,1,0,
+	0,1,2,1,1,1,2,1,1,1,2,1,0,0,
+	0,1,1,2,2,1,2,1,2,2,1,1,0,0,
+	0,0,1,1,2,2,2,2,2,1,1,0,0,0,
+	0,0,0,0,1,1,2,1,1,0,0,0,0,0,
+	0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+],
 ];
 
 type win = struct {
@@ -120,15 +196,29 @@ type win = struct {
 	cols: size, rows: size,
 	total: size, top: size, crow: size, ccol: size,
 	graphic: bool,
-	gbuf: uintptr,
-	gpages: size,
-	gsurf: size,
-	gcapw: size, gcaph: size,
 	gw: size, gh: size,
+	sw: size, sh: size,
 	gname: [16]u8, gnlen: size,
 	owner: size,
 	gterm: size,
+	esc: int,
+	param: [16]u8, nparam: size,
+	lo: size,
+	hi: size,
 };
+
+type rect = struct {
+	x: size, y: size, w: size, h: size,
+};
+
+type canvas = struct {
+	surf: size,
+	pixels: uintptr,
+	shown: uintptr,
+	room: size,
+};
+
+let pics: [MAXWIN]canvas = [canvas { ... }...];
 
 let on = false;
 let wins: [MAXWIN]win = [win { ... }...];
@@ -140,31 +230,40 @@ let focus: size = NONE;
 let mx = 0z;
 let my = 0z;
 let lastbtn: u8 = 0;
-let hover: size = NONE;
-
 let appbtn: u8 = 0;
+let ownbtn: u8 = 0;
+let shape: size = ARROW;
 
-let grab: u8 = 0;	// 1 move, 2 resize
+def ARROW: size = 0;
+def CROSS: size = 1;
+def SIZE: size = 2;
+def MOVE: size = 3;
+
+let grab: u8 = 0;
 let gwin: size = NONE;
 let gedge: u8 = 0;
 let gox = 0z;
 let goy = 0z;
-let gwx = 0z;
-let gwy = 0z;
-let gww = 0z;
-let gwh = 0z;
-let grx = 0z;	// pointer where the resize grab began
+let gat = rect { ... };
+let grx = 0z;
 let gry = 0z;
-let fmode: u8 = 0;	// 1 move, 2 resize, driven from the menu
+let band = rect { ... };
+let picked = false;
+let loose = false;
+let moved = false;
 let sbdrag = false;
 let sbwin: size = NONE;
 
 let menu_open = false;
-let menu_btn: u8 = 0;
+let menu_ready = false;
 let menu_sel = -1;
-let menu_win: size = NONE;
 let menu_x = 0z;
 let menu_y = 0z;
+let picking: act = act::NONE;
+
+def MAXDIRT: size = 24;
+let dirt: [MAXDIRT]rect = [rect { ... }...];
+let ndirt: size = 0;
 
 // Focused window: keystrokes go here.
 export fn focus_win() size = return focus;
@@ -207,43 +306,34 @@ export fn out_target() size = {
 	return wi;
 };
 
-// Drawing window for the running thread, or NONE for the screen itself.
-export fn gfx_window() size = {
-	if (on && out_win != NONE && out_win < MAXWIN && wins[out_win].used
-			&& wins[out_win].graphic) {
-		return out_win;
-	};
-	return NONE;
-};
-
 // The size of the picture the running thread draws into, in pixels, and zero
 // by zero for a thread that draws at the screen itself - which is how a
 // program is told it has no window of its own.
-export fn gfx_dims(w: *size, h: *size) void = {
-	const wi = gfx_window();
-	if (wi == NONE) {
-		*w = 0;
-		*h = 0;
+export fn gfx_dims(wi: size, w: *size, h: *size) void = {
+	*w = 0;
+	*h = 0;
+	if (is_graphic(wi)) {
+		*w = wins[wi].gw;
+		*h = wins[wi].gh;
+	};
+};
+
+export fn is_graphic(wi: size) bool = wi < MAXWIN && wins[wi].used
+	&& wins[wi].graphic;
+
+export fn gfx_pointer(x: *size, y: *size) void = {
+	if (!is_graphic(focus)) {
 		return;
 	};
-	*w = wins[wi].gw;
-	*h = wins[wi].gh;
+	const w = &wins[focus];
+	*x = clampv(mx: int - (w.wx + bord): int, 0, w.gw: int - 1): size;
+	*y = clampv(my: int - (w.wy + head + bord): int, 0,
+		w.gh: int - 1): size;
 };
 
 // The shared surface behind the drawing window, handed to the program that
 // owns it when the compositor answers its /dev/win request.
-export fn gfx_surface() size = {
-	const wi = gfx_window();
-	if (wi == NONE) {
-		return 0;
-	};
-	return wins[wi].gsurf;
-};
-
-// Set to the window whose contents changed. Terminal output only ever affects
-// the window it was written to, so redrawing the desktop behind it for every
-// keystroke is what makes a full-screen program flicker.
-let dirty_win: size = NONE;
+export fn gfx_surface(wi: size) size = if (is_graphic(wi)) pics[wi].surf else 0;
 
 // Set when a window is created after boot, so the shell knows to greet the new
 // terminal. Cleared by take_fresh once the prompt has been drawn.
@@ -270,21 +360,20 @@ fn tile_place(wi: size, x: size, y: size, w: size, h: size) void = {
 	wins[wi].wx = x;
 	wins[wi].wy = y;
 	if (wins[wi].graphic) {
-		const cw = if (w > 2 * BORD) w - 2 * BORD else 16z;
-		const ch = if (h > TITLE + 2 * BORD) h - TITLE - 2 * BORD else 16z;
-		if (wins[wi].gw > cw || wins[wi].gh > ch) {
-			_ = galloc(wi, if (wins[wi].gw < cw) wins[wi].gw else cw,
-				if (wins[wi].gh < ch) wins[wi].gh else ch);
+		const cw = if (w > 2 * bord) w - 2 * bord else 16z;
+		const ch = if (h > head + 2 * bord) h - head - 2 * bord else 16z;
+		if (wins[wi].gw != cw || wins[wi].gh != ch) {
+			_ = galloc(wi, cw, ch);
 		};
 		glayout(wi);
 		return;
 	};
-	if (w > 2 * BORD + SB + fb::CW) {
-		wins[wi].cols = clampv(((w - 2 * BORD - SB) / fb::CW): int,
+	if (w > 2 * bord + SB + fb::CW) {
+		wins[wi].cols = clampv(((w - 2 * bord - SB) / fb::CW): int,
 			MINCOLS: int, MAXCOLS: int): size;
 	};
-	if (h > TITLE + 2 * BORD + fb::CH) {
-		wins[wi].rows = clampv(((h - TITLE - 2 * BORD) / fb::CH): int,
+	if (h > head + 2 * bord + fb::CH) {
+		wins[wi].rows = clampv(((h - head - 2 * bord) / fb::CH): int,
 			MINROWS: int, MAXROWS: int): size;
 	};
 	layout(wi);
@@ -330,7 +419,7 @@ export fn retile() void = {
 			tile_place(order[i], mw, y, W - mw, hh);
 		};
 	};
-	need_repaint = true;
+	damage_all();
 };
 
 let barbuf: [24]u8 = [0...];
@@ -371,12 +460,14 @@ fn draw_bar() void = {
 };
 
 fn layout(wi: size) void = {
-	wins[wi].ww = wins[wi].cols * fb::CW + 2 * BORD + SB;
-	wins[wi].wh = TITLE + 2 * BORD + wins[wi].rows * fb::CH;
+	wins[wi].ww = wins[wi].cols * fb::CW + 2 * bord + SB;
+	wins[wi].wh = head + 2 * bord + wins[wi].rows * fb::CH;
 };
 
-fn sbx(wi: size) size = wins[wi].wx + BORD + wins[wi].cols * fb::CW;
-fn sby(wi: size) size = wins[wi].wy + TITLE + BORD;
+fn sbx(wi: size) size = wins[wi].wx + bord
+	+ (if (tiling) wins[wi].cols * fb::CW else 0z);
+fn textx(wi: size) size = wins[wi].wx + bord + (if (tiling) 0z else SB);
+fn sby(wi: size) size = wins[wi].wy + head + bord;
 
 fn clamp(n: int, hi: int) int = {
 	if (n < 0) {
@@ -398,15 +489,69 @@ fn clampv(v: int, lo: int, hi: int) int = {
 	return v;
 };
 
-type rect = struct {
-	x: size, y: size, w: size, h: size,
-};
-
 fn drawn(wi: size) rect = {
 	if (wins[wi].hidden) {
-		return rect { x = wins[wi].wx, y = wins[wi].wy, w = wins[wi].ww, h = TITLE };
+		return rect { x = wins[wi].wx, y = wins[wi].wy, w = wins[wi].ww, h = head };
 	};
 	return rect { x = wins[wi].wx, y = wins[wi].wy, w = wins[wi].ww, h = wins[wi].wh };
+};
+
+fn content(wi: size) rect = rect {
+	x = wins[wi].wx + bord,
+	y = wins[wi].wy + head + bord,
+	w = wins[wi].ww - 2 * bord,
+	h = wins[wi].wh - head - 2 * bord,
+};
+
+fn on_screen(wi: size) bool = wins[wi].used && (tiling || !wins[wi].hidden);
+
+fn joined(a: *rect, b: *rect) rect = {
+	const x = if (a.x < b.x) a.x else b.x;
+	const y = if (a.y < b.y) a.y else b.y;
+	const x1 = if (a.x + a.w > b.x + b.w) a.x + a.w else b.x + b.w;
+	const y1 = if (a.y + a.h > b.y + b.h) a.y + a.h else b.y + b.h;
+	return rect { x = x, y = y, w = x1 - x, h = y1 - y };
+};
+
+fn damage(r: rect) void = {
+	if (r.x >= fb::width() || r.y >= fb::height() || r.w == 0 || r.h == 0) {
+		return;
+	};
+	if (r.x + r.w > fb::width()) {
+		r.w = fb::width() - r.x;
+	};
+	if (r.y + r.h > fb::height()) {
+		r.h = fb::height() - r.y;
+	};
+	for (let i = 0z; i < ndirt; i += 1) {
+		const u = joined(&dirt[i], &r);
+		if (ndirt == MAXDIRT
+				|| u.w * u.h <= dirt[i].w * dirt[i].h + r.w * r.h) {
+			dirt[i] = u;
+			return;
+		};
+	};
+	dirt[ndirt] = r;
+	ndirt += 1;
+};
+
+fn damage_all() void = {
+	ndirt = 0;
+	damage(rect { x = 0, y = 0, w = fb::width(), h = fb::height() });
+};
+
+fn mark(wi: size, li: size) void = {
+	if (wins[wi].lo > li) {
+		wins[wi].lo = li;
+	};
+	if (wins[wi].hi < li + 1) {
+		wins[wi].hi = li + 1;
+	};
+};
+
+fn mark_all(wi: size) void = {
+	wins[wi].lo = 0;
+	wins[wi].hi = HIST;
 };
 
 let titlebuf: [16]u8 = [0...];
@@ -442,152 +587,60 @@ fn set_name(wi: size, name: []u8) void = {
 
 // The frame that goes around a picture of the given size.
 fn glayout(wi: size) void = {
-	wins[wi].ww = wins[wi].gw + 2 * BORD;
-	wins[wi].wh = TITLE + 2 * BORD + wins[wi].gh;
+	wins[wi].ww = wins[wi].gw + 2 * bord;
+	wins[wi].wh = head + 2 * bord + wins[wi].gh;
 };
 
-// Hands back the shared frames a picture was held in.
-fn gfree(wi: size) void = {
-	if (wins[wi].gsurf != 0) {
-		rt::surface_release(wins[wi].gsurf);
-	};
-	wins[wi].gbuf = 0;
-	wins[wi].gpages = 0;
-	wins[wi].gsurf = 0;
-	wins[wi].gcapw = 0;
-	wins[wi].gcaph = 0;
-	wins[wi].gw = 0;
-	wins[wi].gh = 0;
-};
-
-// Clears pixels that the old picture covered but the new one does not. The
-// surface keeps its old row stride until the program's next flip, so the
-// spans are walked in the old picture's shape.
-fn clear_gone(p: uintptr, x: size, y: size, w: size, h: size, stride: size) void = {
-	if (w == 0 || h == 0 || stride == 0) {
-		return;
-	};
-	for (let j = 0z; j < h; j += 1) {
-		const row = p + ((((y + j) * stride) + x) * 4): uintptr;
-		for (let i = 0z; i < w; i += 1) {
-			*((row + ((i * 4): uintptr)): *u32) = 0;
-		};
-	};
-};
-
-// Makes a picture of w by h pixels for the window. The frames are sized for
-// the whole screen once, so dragging the window only changes what part of them
-// is used: the drawing program's mapping and surface id never go stale.
 fn galloc(wi: size, w: size, h: size) bool = {
-	if (w < 16 || h < 16) {
+	const full = fb::width() * fb::height();
+	if (w < 16 || h < 16 || w > fb::width() || h > fb::height()) {
 		return false;
 	};
-	// The kernel hands out zeroed frames, so a brand-new surface needs no
-	// second pass. A resize only has to clear the strips the old picture
-	// covered and the new one no longer does; wiping the whole surface made
-	// every drag edge copy megabytes for nothing.
-	if (wins[wi].gsurf == 0) {
-		const cw = fb::width();
-		const ch = fb::height();
-		if (w > cw || h > ch) {
-			return false;
-		};
-		const id: size = rt::surface_new(cw, ch): size;
+	const c = &pics[wi];
+	if (c.surf == 0) {
+		const id = rt::surface_new(fb::width(), fb::height()): size;
 		if (id == 0) {
 			return false;
 		};
-		const p = rt::surface_map(id);
-		if (p == 0) {
+		c.pixels = rt::surface_map(id);
+		if (c.pixels == 0) {
 			rt::surface_release(id);
 			return false;
 		};
-		wins[wi].gsurf = id;
-		wins[wi].gbuf = p;
-		wins[wi].gpages = ((cw * ch * 4 + 4095) / 4096);
-		wins[wi].gcapw = cw;
-		wins[wi].gcaph = ch;
-	} else {
-		if (w > wins[wi].gcapw || h > wins[wi].gcaph) {
+		c.surf = id;
+	};
+	if (c.room < w * h) {
+		const n = if (c.room == 0) w * h else full;
+		const p = rt::page_alloc(((n * 4 + 4095) / 4096): u64);
+		if (p == 0) {
 			return false;
 		};
-		const ow = wins[wi].gw;
-		const oh = wins[wi].gh;
-		const rows = if (h < oh) h else oh;
-		clear_gone(wins[wi].gbuf, w, 0,
-			if (ow > w) ow - w else 0, rows, ow);
-		if (oh > h) {
-			clear_gone(wins[wi].gbuf, 0, h, ow, oh - h, ow);
-		};
+		c.shown = p;
+		c.room = n;
+		wins[wi].sw = 0;
+		wins[wi].sh = 0;
 	};
 	wins[wi].gw = w;
 	wins[wi].gh = h;
 	return true;
 };
 
-fn over_content(wi: size, x: size, y: size) bool = {
-	return x >= wins[wi].wx + BORD
-		&& x < wins[wi].wx + BORD + wins[wi].gw
-		&& y >= wins[wi].wy + TITLE + BORD
-		&& y < wins[wi].wy + TITLE + BORD + wins[wi].gh;
-};
-
 fn show(wi: size) void = {
-	if (wins[wi].hidden || wins[wi].gbuf == 0) {
-		return;
-	};
-	const cx = wins[wi].wx + BORD;
-	const cy = wins[wi].wy + TITLE + BORD;
-	const cw = wins[wi].gw;
-	const ch = wins[wi].gh;
-	fb::blit(cx, cy, cw, ch, wins[wi].gbuf, cw * 4);
-	// Windows raised above this one were drawn over the picture in z order,
-	// so they go back in the same order and still come out on top.
-	let zi = 0z;
-	let found = false;
-	for (let i = 0z; i < nz; i += 1) {
-		if (zlist[i] == wi) {
-			zi = i;
-			found = true;
-			break;
-		};
-	};
-	if (found) {
-		for (let j = zi + 1; j < nz; j += 1) {
-			const wj = zlist[j];
-			const r = drawn(wj);
-			if (r.x >= cx + cw || r.x + r.w <= cx
-					|| r.y >= cy + ch || r.y + r.h <= cy) {
-				continue;
-			};
-			draw_window(wj);
-		};
-	};
-	// The menu and the pointer are above everything, and were possibly under
-	// the frame just shown.
-	if (menu_open) {
-		draw_menu();
-	};
-	draw_pointer();
-	// Present only this picture when menu does not overlap it.
-	if (menu_open) {
-		fb::present();
-	} else {
-		fb::present_rect(cx, cy, cw, ch);
+	if (on_screen(wi) && !wins[wi].hidden) {
+		damage(content(wi));
 	};
 };
 
-// A program has finished a frame in a shared surface. Find the window using
-// that surface and show exactly its picture; no frame bytes travel anywhere.
-export fn surface_show(surf: size) bool = {
-	if (surf == 0) {
-		return false;
-	};
+export fn surface_show(surf: size, w: size, h: size) bool = {
 	for (let i = 0z; i < MAXWIN; i += 1) {
-		if (wins[i].used && wins[i].graphic && wins[i].gsurf == surf) {
-			// show() already puts the new picture, the windows above it, the
-			// menu, and the pointer on the card. Marking this dirty as well
-			// made every flip repaint and present the whole desktop a second
-			// time at the end of the loop.
+		if (is_graphic(i) && pics[i].surf == surf) {
+			if (w * h > pics[i].room) {
+				return false;
+			};
+			rt::memcpy(pics[i].shown: *opaque, pics[i].pixels: *opaque,
+				w * h * 4);
+			wins[i].sw = w;
+			wins[i].sh = h;
 			show(i);
 			return true;
 		};
@@ -595,75 +648,26 @@ export fn surface_show(surf: size) bool = {
 	return false;
 };
 
-// Puts a frame the program wrote into its window. The pixels are packed
-// 32-bit, w by h with no padding, and off names a byte of that picture: the
-// same shape /dev/fb has, only the picture is the window's own.
-export fn draw_frame(wi: size, data: []u8, off: u64) size = {
-	if (!on || wi == NONE || !wins[wi].used || !wins[wi].graphic) {
+export fn frame_room(wi: size, off: u64) size = {
+	if (!is_graphic(wi)) {
 		return 0;
 	};
-	const gw = (wins[wi].gw: u64);
-	const gh = (wins[wi].gh: u64);
-	const total = gw * gh * 4;
-	if (off >= total || len(data) == 0 || wins[wi].gbuf == 0) {
-		return 0;
-	};
-	let n = (len(data): u64);
-	if (off + n > total) {
-		n = total - off;
-	};
-	const base = wins[wi].gbuf;
-	let p = off / 4;
-	let src = 0z;
-	for (p < gw * gh && (src: u64) < n) {
-		const y = p / gw;
-		const x = p % gw;
-		const dst = base + ((y * gw + x) * 4): uintptr;
-		let room = (gw - x) * 4;
-		if (room > n - (src: u64)) {
-			room = n - (src: u64);
-		};
-		rt::memcpy(dst: *opaque, (&data[src]: uintptr): *opaque, room: size);
-		src += room: size;
-		p += room / 4;
-	};
-	show(wi);
-	return n: size;
+	const total = wins[wi].gw * wins[wi].gh * 4;
+	return if (off < total: u64) total - off: size else 0;
 };
 
-// Takes the picture back out of a window, packed the same way, which is how a
-// program saves what it drew and puts it back later.
-export fn read_frame(wi: size, buf: []u8, off: u64, n: size) size = {
-	if (!on || wi == NONE || !wins[wi].used || !wins[wi].graphic
-			|| wins[wi].gbuf == 0) {
-		return 0;
-	};
-	const gw = (wins[wi].gw: u64);
-	const gh = (wins[wi].gh: u64);
-	const total = gw * gh * 4;
-	if (off >= total || n == 0) {
-		return 0;
-	};
-	let got = (n: u64);
-	if (off + got > total) {
-		got = total - off;
-	};
-	const base = wins[wi].gbuf;
-	let p = off / 4;
-	let dst = 0z;
-	for (p < gw * gh && (dst: u64) < got) {
-		const y = p / gw;
-		const x = p % gw;
-		const src = base + ((y * gw + x) * 4): uintptr;
-		let room = (gw - x) * 4;
-		if (room > got - (dst: u64)) {
-			room = got - (dst: u64);
-		};
-		rt::memcpy((&buf[dst]: uintptr): *opaque, src: *opaque, room: size);
-		dst += room: size;
-		p += room / 4;
-	};
-	return dst;
+export fn frame_at(wi: size, off: u64) uintptr = pics[wi].shown + off: uintptr;
+
+export fn frame_ready(wi: size) void = {
+	wins[wi].sw = wins[wi].gw;
+	wins[wi].sh = wins[wi].gh;
+	show(wi);
+};
+
+export fn text_size(wi: size, rows: *size, cols: *size) void = {
+	const term = wins[wi].used && !wins[wi].graphic;
+	*rows = if (term) wins[wi].rows else 0;
+	*cols = if (term) wins[wi].cols else 0;
 };
 
 // Makes a drawing window for a program that asked for one by writing its name
@@ -675,10 +679,11 @@ export fn claim_gfx(name: []u8, id: size, from: size) size = {
 		return NONE;
 	};
 	// Asking twice gives the same window; only the name changes.
-	const have = gfx_window();
-	if (have != NONE) {
-		set_name(have, name);
-		return have;
+	for (let i = 0z; i < MAXWIN; i += 1) {
+		if (is_graphic(i) && wins[i].owner == id) {
+			set_name(i, name);
+			return i;
+		};
 	};
 	let wi = NONE;
 	for (let i = 0z; i < MAXWIN; i += 1) {
@@ -699,10 +704,8 @@ export fn claim_gfx(name: []u8, id: size, from: size) size = {
 	wins[wi].crow = 0;
 	wins[wi].ccol = 0;
 	wins[wi].graphic = true;
-	wins[wi].gbuf = 0;
-	wins[wi].gpages = 0;
-	wins[wi].gw = 0;
-	wins[wi].gh = 0;
+	wins[wi].sw = 0;
+	wins[wi].sh = 0;
 	wins[wi].owner = id;
 	wins[wi].gterm = if (from == wi) NONE else from;
 	set_name(wi, name);
@@ -714,52 +717,47 @@ export fn claim_gfx(name: []u8, id: size, from: size) size = {
 	// Over the middle of the screen, where the picture is easy to look at.
 	wins[wi].wx = (fb::width() - wins[wi].ww) / 2;
 	wins[wi].wy = (fb::height() - wins[wi].wh) / 2;
-	zlist[nz] = wi;
-	nz += 1;
-	focus = wi;
+	set_current(wi);
 	appbtn = 0;
-	repaint();
+	retile();
 	return wi;
 };
 
-// The thread a drawing window was made for has stopped, so the window has
-// nothing left to draw in it and goes: quitting a drawing program leaves the
-// desktop exactly as it was found.
-export fn release_owner(id: size) void = {
-	if (!on) {
+export fn release_owner(id: size, wi: size) void = {
+	if (wi >= MAXWIN || !wins[wi].used || wins[wi].owner != id) {
 		return;
 	};
-	let gone = false;
-	for (let i = 0z; i < MAXWIN; i += 1) {
-		if (wins[i].used && wins[i].graphic && wins[i].owner == id) {
-			delete_window(i);
-			gone = true;
-		};
-	};
-	if (gone) {
-		appbtn = 0;
-		if (out_win != NONE && !wins[out_win].used) {
-			out_win = NONE;
-		};
-		repaint();
+	close_window(wi);
+	appbtn = 0;
+	if (out_win != NONE && !wins[out_win].used) {
+		out_win = NONE;
 	};
 };
 
-
-fn outline(x: size, y: size, w: size, h: size, c: u32) void = {
-	fb::fill(x, y, w, 1, c);
-	fb::fill(x, y + h - 1, w, 1, c);
-	fb::fill(x, y, 1, h, c);
-	fb::fill(x + w - 1, y, 1, h, c);
+fn outline(r: *rect, n: size, c: u32) void = {
+	fb::fill(r.x, r.y, r.w, n, c);
+	fb::fill(r.x, r.y + r.h - n, r.w, n, c);
+	fb::fill(r.x, r.y, n, r.h, c);
+	fb::fill(r.x + r.w - n, r.y, n, r.h, c);
 };
+
+fn damage_outline(r: *rect, n: size) void = {
+	damage(rect { x = r.x, y = r.y, w = r.w, h = n });
+	damage(rect { x = r.x, y = r.y + r.h - n, w = r.w, h = n });
+	damage(rect { x = r.x, y = r.y, w = n, h = r.h });
+	damage(rect { x = r.x + r.w - n, y = r.y, w = n, h = r.h });
+};
+
+fn halfway(a: u32, b: u32) u32 = (a & b) + (((a ^ b) >> 1) & 0x7F7F7F);
 
 fn line(wi: size, r: size) void = {
 	const li = wins[wi].top + r;
+	const fg = if (tiling || wi == focus) TERMFG
+		else halfway(TERMFG, WINDOW_BG);
+	const y = sby(wi) + r * fb::CH;
 	for (let c = 0z; c < wins[wi].cols; c += 1) {
-		const ch = if (li < HIST) bufs[at(wi, li, c)] else (' ': u8);
-		fb::cell(wins[wi].wx + BORD + c * fb::CW,
-			wins[wi].wy + TITLE + BORD + r * fb::CH,
-			ch, TERMFG, WINDOW_BG);
+		const ch = if (li < HIST) bufs[at(wi, li, c)] else ' ': u8;
+		fb::cell(textx(wi) + c * fb::CW, y, ch, fg, WINDOW_BG);
 	};
 };
 
@@ -772,14 +770,14 @@ fn draw_tcursor(wi: size) void = {
 		return;
 	};
 	const r = cw - wins[wi].top;
-	fb::cell(wins[wi].wx + BORD + wins[wi].ccol * fb::CW,
-		wins[wi].wy + TITLE + BORD + r * fb::CH,
+	fb::cell(textx(wi) + wins[wi].ccol * fb::CW, sby(wi) + r * fb::CH,
 		bufs[at(wi, cw, wins[wi].ccol)], CURSORFG, CURSORBG);
 };
 
 fn draw_scrollbar(wi: size) void = {
 	const sh = wins[wi].rows * fb::CH;
-	fb::fill(sbx(wi), sby(wi), SB, sh, TRACK);
+	const w = if (tiling) SB else SB - 2;
+	fb::fill(sbx(wi), sby(wi), w, sh, TRACK);
 	if (wins[wi].total > wins[wi].rows) {
 		let th = sh * wins[wi].rows / wins[wi].total;
 		if (th < 20) {
@@ -799,143 +797,177 @@ fn draw_scrollbar(wi: size) void = {
 		if (ty > sby(wi) + span) {
 			ty = sby(wi) + span;
 		};
-		fb::fill(sbx(wi) + 1, ty, SB - 2, th, THUMB);
+		fb::fill(sbx(wi) + 1, ty, w - 2, th, THUMB);
 	};
 };
 
 fn draw_shade(wi: size) void = {
-	const fc = if (tiling) (0xB0B0B0: u32) else if (hover == wi) FRAMEHI else FRAME;
-	const sbg = if (tiling) (0xDCDCDC: u32) else TITLEBG;
-	const sfg = if (tiling) (0x3B3B3B: u32) else TITLEIDLE;
-	fb::fill(wins[wi].wx, wins[wi].wy, wins[wi].ww, TITLE, sbg);
-	fb::fill(wins[wi].wx, wins[wi].wy + TITLE - BORD, wins[wi].ww, BORD, fc);
-	fb::text(wins[wi].wx + 6, wins[wi].wy + 3, title_of(wi), sfg, sbg);
+	const w = &wins[wi];
+	fb::fill(w.wx, w.wy, w.ww, head, TILEBG);
+	fb::fill(w.wx, w.wy + head - bord, w.ww, bord, TILEIDLE);
+	fb::text(w.wx + 6, w.wy + 3, title_of(wi), TILEFG, TILEBG);
 };
 
-// A drawing window: the frame of a terminal, with the program's picture inside
-// it instead of a grid of text, and the button that grows it over the screen.
-fn draw_gfx(wi: size) void = {
-	if (wins[wi].hidden) {
-		draw_shade(wi);
-		return;
-	};
-	const fc = if (tiling && wi == focus) ACCENT else if (tiling) (0xB0B0B0: u32) else if (hover == wi) FRAMEHI else FRAME;
-	const tbg = if (tiling && wi == focus) ACCENT else if (tiling) (0xDCDCDC: u32) else TITLEBG;
-	fb::fill(wins[wi].wx, wins[wi].wy, wins[wi].ww, TITLE, tbg);
-	if (!tiling && hover == wi) {
-		fb::fill(wins[wi].wx, wins[wi].wy, wins[wi].ww, 1, FRAMEHI);
-	};
-	fb::fill(wins[wi].wx, wins[wi].wy + TITLE, BORD, wins[wi].wh - TITLE, fc);
-	fb::fill(wins[wi].wx + wins[wi].ww - BORD, wins[wi].wy + TITLE, BORD,
-		wins[wi].wh - TITLE, fc);
-	fb::fill(wins[wi].wx, wins[wi].wy + wins[wi].wh - BORD, wins[wi].ww, BORD,
-		fc);
-	if (wins[wi].gbuf != 0) {
-		fb::blit(wins[wi].wx + BORD, wins[wi].wy + TITLE + BORD,
-			wins[wi].gw, wins[wi].gh, wins[wi].gbuf, wins[wi].gw * 4);
-	} else {
-		fb::fill(wins[wi].wx + BORD, wins[wi].wy + TITLE + BORD,
-			wins[wi].ww - 2 * BORD, wins[wi].wh - TITLE - 2 * BORD,
-			WINDOW_BG);
-	};
-	const tc = if (wi == focus) fb::WHITE else if (tiling) (0x3B3B3B: u32) else TITLEIDLE;
-	fb::text(wins[wi].wx + 6, wins[wi].wy + 3, title_of(wi), tc, tbg);
-};
+def TILEBG: u32 = 0xDCDCDC;
+def TILEFG: u32 = 0x3B3B3B;
+def TILEIDLE: u32 = 0xB0B0B0;
 
 fn draw_window(wi: size) void = {
-	if (wins[wi].graphic) {
-		draw_gfx(wi);
-		return;
-	};
 	if (wins[wi].hidden) {
 		draw_shade(wi);
 		return;
 	};
-	const fc = if (tiling && wi == focus) ACCENT else if (tiling) (0xB0B0B0: u32) else if (hover == wi) FRAMEHI else FRAME;
-	const tbg = if (tiling && wi == focus) ACCENT else if (tiling) (0xDCDCDC: u32) else TITLEBG;
-	fb::fill(wins[wi].wx, wins[wi].wy, wins[wi].ww, TITLE, tbg);
-	if (!tiling && hover == wi) {
-		fb::fill(wins[wi].wx, wins[wi].wy, wins[wi].ww, 1, FRAMEHI);
+	const w = &wins[wi];
+	const mine = wi == focus;
+	if (tiling) {
+		const bg = if (mine) ACCENT else TILEBG;
+		fb::fill(w.wx, w.wy, w.ww, head, bg);
+		fb::text(w.wx + 6, w.wy + 3, title_of(wi),
+			if (mine) fb::WHITE else TILEFG, bg);
 	};
-	fb::fill(wins[wi].wx, wins[wi].wy + TITLE, BORD, wins[wi].wh - TITLE, fc);
-	fb::fill(wins[wi].wx + wins[wi].ww - BORD, wins[wi].wy + TITLE, BORD,
-		wins[wi].wh - TITLE, fc);
-	fb::fill(wins[wi].wx, wins[wi].wy + wins[wi].wh - BORD, wins[wi].ww, BORD,
-		fc);
-	fb::fill(wins[wi].wx + BORD, wins[wi].wy + TITLE + BORD,
-		wins[wi].ww - 2 * BORD, wins[wi].wh - TITLE - 2 * BORD, WINDOW_BG);
-	const tc = if (wi == focus) fb::WHITE else if (tiling) (0x3B3B3B: u32) else TITLEIDLE;
-	fb::text(wins[wi].wx + 6, wins[wi].wy + 3, title_of(wi), tc, tbg);
-	for (let r = 0z; r < wins[wi].rows; r += 1) {
-		line(wi, r);
+	const edge = if (tiling) (if (mine) ACCENT else TILEIDLE)
+		else if (mine) FRAMEHI else FRAME;
+	const r = rect { x = w.wx, y = w.wy + head, w = w.ww, h = w.wh - head };
+	outline(&r, bord, edge);
+	const c = content(wi);
+	if (w.graphic) {
+		const sw = if (w.sw < c.w) w.sw else c.w;
+		const sh = if (w.sh < c.h) w.sh else c.h;
+		fb::blit(c.x, c.y, sw, sh, pics[wi].shown, w.sw * 4);
+		fb::fill(c.x + sw, c.y, c.w - sw, sh, WINDOW_BG);
+		fb::fill(c.x, c.y + sh, c.w, c.h - sh, WINDOW_BG);
+		return;
+	};
+	fb::fill(c.x, c.y, c.w, c.h, WINDOW_BG);
+	for (let i = 0z; i < w.rows; i += 1) {
+		line(wi, i);
 	};
 	draw_scrollbar(wi);
-	if (wi == focus) {
+	if (mine) {
 		draw_tcursor(wi);
 	};
 };
 
+fn menu_count() size = {
+	let n = MI;
+	for (let i = 0z; i < nz && !tiling; i += 1) {
+		if (wins[zlist[i]].hidden) {
+			n += 1;
+		};
+	};
+	return n;
+};
+
+fn hidden_at(k: size) size = {
+	let n = 0z;
+	for (let i = 0z; i < nz; i += 1) {
+		if (wins[zlist[i]].hidden) {
+			if (n == k) {
+				return zlist[i];
+			};
+			n += 1;
+		};
+	};
+	return NONE;
+};
+
+let itembuf: [24]u8 = [0...];
+
+fn item_name(i: size) str = {
+	if (i < MI) {
+		return MITEMS[i];
+	};
+	const wi = hidden_at(i - MI);
+	const t = title_of(wi);
+	const b = *(&t: *[]u8);
+	itembuf[..len(b)] = b;
+	itembuf[len(b)] = ' ';
+	itembuf[len(b) + 1] = '1' + wi: u8;
+	return *(&itembuf[..len(b) + 2]: *str);
+};
+
+fn menu_rect() rect = rect {
+	x = menu_x, y = menu_y, w = menu_w(), h = menu_h(),
+};
+
 fn draw_menu() void = {
-	const mw = menu_w();
-	const mh = menu_h();
-	fb::fill(menu_x, menu_y, mw, mh, MENUBG);
-	outline(menu_x, menu_y, mw, mh, MENUBORDER);
-	for (let i = 0z; i < MI; i += 1) {
-		const iy = menu_y + 4 + i * IH;
-		const sel = (i: int) == menu_sel;
+	const m = menu_rect();
+	fb::fill(m.x, m.y, m.w, m.h, MENUBG);
+	outline(&m, 2, MENUBORDER);
+	for (let i = 0z; i < menu_count(); i += 1) {
+		const y = m.y + 4 + i * IH;
+		const sel = i: int == menu_sel;
 		const bg = if (sel) MENUSEL else MENUBG;
-		const fg = if (sel) MENUSELFG else MENUFG;
-		fb::fill(menu_x + 1, iy, mw - 2, IH, bg);
-		fb::text(menu_x + 8, iy + 2, MITEMS[i], fg, bg);
+		fb::fill(m.x + 2, y, m.w - 4, IH, bg);
+		fb::text(m.x + 8, y + 2, item_name(i),
+			if (sel) MENUSELFG else MENUFG, bg);
 	};
 };
 
-fn ptr_ox() size = mx;
-fn ptr_oy() size = my;
+fn pointer_rect() rect = {
+	const hot = if (shape == ARROW) 0z else 6z;
+	const x = if (mx > hot) mx - hot else 0z;
+	const y = if (my > hot) my - hot else 0z;
+	return rect { x = x, y = y, w = PW, h = PH };
+};
 
-fn ptr_lo_x() int = 0;
-fn ptr_hi_x() int = (fb::width() - PW): int;
-fn ptr_lo_y() int = 0;
-fn ptr_hi_y() int = (fb::height() - PH): int;
-
-// 0 keeps the desktop pixel.
 fn draw_pointer() void = {
-	const x = ptr_ox();
-	const y = ptr_oy();
+	const hot = if (shape == ARROW) 0z else 6z;
 	for (let j = 0z; j < PH; j += 1) {
 		for (let i = 0z; i < PW; i += 1) {
-			const c = CUR[j * PW + i];
-			if (c == CUR_EDGE) {
-				fb::set(x + i, y + j, PTREDGE);
-			} else if (c == CUR_FILL) {
-				fb::set(x + i, y + j, PTRFILL);
+			const c = CURS[shape][j * PW + i];
+			if (c != 0 && mx + i >= hot && my + j >= hot) {
+				fb::set(mx + i - hot, my + j - hot,
+					if (c == CUR_EDGE) PTREDGE else PTRFILL);
 			};
 		};
 	};
 };
 
-// Repaints the desktop into the shadow and presents one whole frame.
-fn repaint() void = {
-	dirty_win = NONE;
-	hover = hovered();
-	fb::fill(0, 0, fb::width(), fb::height(), if (tiling) BAOBG else DESKTOP);
-	if (tiling) {
-		draw_bar();
+fn meets(a: *rect, b: *rect) bool = a.x < b.x + b.w && b.x < a.x + a.w
+	&& a.y < b.y + b.h && b.y < a.y + a.h;
+
+fn covers(a: *rect, b: *rect) bool = a.x <= b.x && a.y <= b.y
+	&& a.x + a.w >= b.x + b.w && a.y + a.h >= b.y + b.h;
+
+fn paint(r: *rect) void = {
+	fb::clip(r.x, r.y, r.w, r.h);
+	let from = nz;
+	for (from > 0) {
+		const d = drawn(zlist[from - 1]);
+		if (on_screen(zlist[from - 1]) && covers(&d, r)) {
+			break;
+		};
+		from -= 1;
 	};
-	for (let i = 0z; i < nz; i += 1) {
-		draw_window(zlist[i]);
+	if (from == 0) {
+		fb::fill(r.x, r.y, r.w, r.h, if (tiling) BAOBG else DESKTOP);
+		if (tiling) {
+			draw_bar();
+		};
+	} else {
+		from -= 1;
+	};
+	for (let i = from; i < nz; i += 1) {
+		const d = drawn(zlist[i]);
+		if (on_screen(zlist[i]) && meets(&d, r)) {
+			draw_window(zlist[i]);
+		};
+	};
+	if (grab > 1) {
+		outline(&band, 2, BAND);
 	};
 	if (menu_open) {
 		draw_menu();
 	};
 	draw_pointer();
-	fb::present();
+	fb::present_rect(r.x, r.y, r.w, r.h);
 };
 
 fn menu_w() size = {
 	let n = 0z;
-	for (let i = 0z; i < MI; i += 1) {
-		const l = slen(MITEMS[i]);
+	for (let i = 0z; i < menu_count(); i += 1) {
+		const l = slen(item_name(i));
 		if (l > n) {
 			n = l;
 		};
@@ -943,7 +975,7 @@ fn menu_w() size = {
 	return n * fb::CW + 16;
 };
 
-fn menu_h() size = MI * IH + 8;
+fn menu_h() size = menu_count() * IH + 8;
 
 fn menu_hit(x: size, y: size) int = {
 	const mw = menu_w();
@@ -956,73 +988,42 @@ fn menu_hit(x: size, y: size) int = {
 		rel = 4;
 	};
 	const i = ((rel - 4) / IH): int;
-	if (i < 0 || i >= (MI: int)) {
+	if (i < 0 || i >= menu_count(): int) {
 		return -1;
 	};
 	return i;
 };
 
 fn find_at(x: size, y: size) size = {
-	let i = nz;
-	for (i > 0) {
-		i -= 1;
-		const wi = zlist[i];
-		const hh = if (wins[wi].hidden) TITLE else wins[wi].wh;
-		if (x >= wins[wi].wx && x < wins[wi].wx + wins[wi].ww
-				&& y >= wins[wi].wy && y < wins[wi].wy + hh) {
-			return wi;
+	const p = rect { x = x, y = y, w = 1, h = 1 };
+	for (let i = nz; i > 0; i -= 1) {
+		const d = drawn(zlist[i - 1]);
+		if (on_screen(zlist[i - 1]) && covers(&d, &p)) {
+			return zlist[i - 1];
 		};
 	};
 	return NONE;
 };
 
 fn edge_of(wi: size, x: size, y: size) u8 = {
-	if (wins[wi].hidden) {
+	const p = rect { x = x, y = y, w = 1, h = 1 };
+	const c = content(wi);
+	if (covers(&c, &p)) {
 		return 0;
 	};
-	if (x < wins[wi].wx || x >= wins[wi].wx + wins[wi].ww
-			|| y < wins[wi].wy || y >= wins[wi].wy + wins[wi].wh) {
-		return 0;
-	};
+	const w = &wins[wi];
 	let e: u8 = 0;
-	if (x < wins[wi].wx + EDGE) {
+	if (x < w.wx + CORNER) {
 		e |= 1;
-	};
-	// The right and bottom edges have to stay within the pointer's own
-	// reach, which stops a little short of the screen's edge because the
-	// pointer's art has to stay on it. A window grown over the whole screen
-	// has both of those edges out past that reach, so without this a user
-	// who had filled the screen could not take the window back down again
-	// by the corner they got there with.
-	let rz = wins[wi].wx + wins[wi].ww - EDGE;
-	if (rz > (ptr_hi_x(): size)) {
-		rz = ptr_hi_x(): size;
-	};
-	if (x >= rz) {
+	} else if (x >= w.wx + w.ww - CORNER) {
 		e |= 2;
 	};
-	if (y < wins[wi].wy + EDGE) {
+	if (y < w.wy + CORNER) {
 		e |= 4;
-	};
-	let bz = wins[wi].wy + wins[wi].wh - EDGE;
-	if (bz > (ptr_hi_y(): size)) {
-		bz = ptr_hi_y(): size;
-	};
-	if (y >= bz) {
+	} else if (y >= w.wy + w.wh - CORNER) {
 		e |= 8;
 	};
 	return e;
-};
-
-fn hovered() size = {
-	const wi = find_at(mx, my);
-	if (wi == NONE) {
-		return NONE;
-	};
-	if (edge_of(wi, mx, my) != 0) {
-		return wi;
-	};
-	return NONE;
 };
 
 fn raise(wi: size) void = {
@@ -1037,31 +1038,61 @@ fn raise(wi: size) void = {
 	nz = k + 1;
 };
 
+fn set_current(wi: size) void = {
+	if (wi == focus && nz > 0 && zlist[nz - 1] == wi) {
+		return;
+	};
+	if (focus != NONE) {
+		damage(drawn(focus));
+	};
+	raise(wi);
+	focus = wi;
+	damage(drawn(wi));
+};
+
 fn blank(wi: size) void = {
 	for (let i = 0z; i < HIST * MAXCOLS; i += 1) {
 		bufs[base(wi) + i] = (' ': u8);
 	};
 };
 
-let need_repaint = false;
-
 export fn flush() void = {
-	if (need_repaint) {
-		need_repaint = false;
-		repaint();
+	for (let i = 0z; i < MAXWIN; i += 1) {
+		const w = &wins[i];
+		const lo = if (w.lo > w.top) w.lo - w.top else 0z;
+		const hi = if (w.hi > w.top + w.rows) w.rows
+			else if (w.hi > w.top) w.hi - w.top else 0z;
+		w.lo = HIST;
+		w.hi = 0;
+		if (!on_screen(i) || w.hidden || w.graphic || lo >= hi) {
+			continue;
+		};
+		const c = content(i);
+		damage(rect {
+			x = c.x,
+			y = c.y + lo * fb::CH,
+			w = c.w,
+			h = (hi - lo) * fb::CH,
+		});
 	};
+	for (let i = 0z; i < ndirt; i += 1) {
+		paint(&dirt[i]);
+	};
+	ndirt = 0;
 };
 
 // Set by the kernel. A terminal window is no use without something running in
 // it, so making one asks for a shell to be started there.
-export let new_win_hook: nullable *fn(wi: size) void = null;
+export let new_win_hook: nullable *fn(wi: size) size = null;
 
 // True while begin() is making the very first window, which must not ask for a
 // shell because the kernel is already about to start one. A desktop started
 // later from a shell passes false so the first window asks for its own shell.
 let booting = true;
 
-export fn new_window(x: size, y: size) void = {
+export fn new_window(x: size, y: size) void = open_window(x, y, 80, 22);
+
+fn open_window(x: size, y: size, cols: size, rows: size) void = {
 	let wi = NONE;
 	for (let i = 0z; i < MAXWIN; i += 1) {
 		if (!wins[i].used) {
@@ -1074,8 +1105,9 @@ export fn new_window(x: size, y: size) void = {
 	};
 	wins[wi].used = true;
 	wins[wi].hidden = false;
-	wins[wi].cols = 80;
-	wins[wi].rows = 22;
+	wins[wi].cols = cols;
+	wins[wi].rows = rows;
+	wins[wi].owner = NONE;
 	layout(wi);
 	const nx = clamp(x: int, (fb::width() - wins[wi].ww): int);
 	const ny = clamp(y: int, (fb::height() - wins[wi].wh): int);
@@ -1085,17 +1117,16 @@ export fn new_window(x: size, y: size) void = {
 	wins[wi].top = 0;
 	wins[wi].crow = 0;
 	wins[wi].ccol = 0;
+	wins[wi].esc = 0;
 	blank(wi);
-	zlist[nz] = wi;
-	nz += 1;
-	focus = wi;
+	set_current(wi);
 	retile();
 	fresh = true;
 	if (!booting) {
 		match (new_win_hook) {
 		case null => void;
-		case let f: *fn(wi: size) void =>
-			f(wi);
+		case let f: *fn(wi: size) size =>
+			wins[wi].owner = f(wi);
 		};
 	};
 };
@@ -1104,11 +1135,16 @@ fn delete_window(wi: size) void = {
 	if (wi == NONE || !wins[wi].used) {
 		return;
 	};
-	if (wins[wi].graphic) {
-		gfree(wi);
-	};
+	damage(drawn(wi));
 	wins[wi].graphic = false;
+	wins[wi].hidden = false;
 	wins[wi].used = false;
+	if (gwin == wi) {
+		end_grab(false);
+	};
+	if (sbwin == wi) {
+		sbdrag = false;
+	};
 	let k = 0z;
 	for (let i = 0z; i < nz; i += 1) {
 		if (zlist[i] != wi) {
@@ -1118,23 +1154,29 @@ fn delete_window(wi: size) void = {
 	};
 	nz = k;
 	if (focus == wi) {
-		focus = if (nz > 0) zlist[nz - 1] else NONE;
+		focus = NONE;
+		give_focus(top_visible());
 	};
 	retile();
+};
+
+fn give_focus(wi: size) void = {
+	if (wi != NONE) {
+		set_current(wi);
+	};
 };
 
 fn hide_window(wi: size) void = {
 	if (wi == NONE) {
 		return;
 	};
+	damage(drawn(wi));
 	wins[wi].hidden = !wins[wi].hidden;
-	if (wins[wi].hidden) {
-		if (focus == wi) {
-			focus = top_visible();
-		};
-	} else {
-		raise(wi);
-		focus = wi;
+	if (!wins[wi].hidden) {
+		set_current(wi);
+	} else if (focus == wi) {
+		focus = NONE;
+		give_focus(top_visible());
 	};
 	retile();
 };
@@ -1204,6 +1246,7 @@ fn scroll_to(wi: size, y: size) void = {
 		rel = span + th / 2z;
 	};
 	wins[wi].top = (rel - th / 2z) * (wins[wi].total - wins[wi].rows) / span;
+	mark_all(wi);
 };
 
 fn on_scrollbar(wi: size, x: size, y: size) bool = {
@@ -1214,39 +1257,147 @@ fn on_scrollbar(wi: size, x: size, y: size) bool = {
 		&& y >= sby(wi) && y < sby(wi) + wins[wi].rows * fb::CH;
 };
 
-fn begin_move(wi: size, x: size, y: size) void = {
-	grab = 1;
+fn begin_grab(kind: u8, wi: size, pick: bool) void = {
+	grab = kind;
 	gwin = wi;
-	gox = x - wins[wi].wx;
-	goy = y - wins[wi].wy;
-};
-
-fn begin_resize(wi: size, e: u8) void = {
-	grab = 2;
-	gwin = wi;
-	gedge = e;
-	gwx = wins[wi].wx;
-	gwy = wins[wi].wy;
-	gww = wins[wi].ww;
-	gwh = wins[wi].wh;
-	// The size follows the pointer from wherever the grab began. Taking the
-	// pointer's absolute position instead would make the window jump as soon
-	// as the button went down, because an edge is grabbed a pixel or two
-	// inside the frame and the size would snap to that.
+	picked = pick;
+	loose = false;
+	moved = false;
 	grx = mx;
 	gry = my;
 };
 
-fn move_drag() void = {
-	const wi = gwin;
-	if (wi == NONE || !wins[wi].used) {
-		grab = 0;
+fn begin_move(wi: size, pick: bool) void = {
+	begin_grab(1, wi, pick);
+	gox = mx - wins[wi].wx;
+	goy = my - wins[wi].wy;
+};
+
+fn begin_resize(wi: size, e: u8, pick: bool) void = {
+	begin_grab(2, wi, pick);
+	gedge = e;
+	gat = drawn(wi);
+	band = gat;
+	damage_outline(&band, 2);
+};
+
+fn begin_sweep() void = {
+	begin_grab(3, NONE, false);
+	band = rect { x = mx, y = my, w = 2, h = 2 };
+};
+
+fn end_grab(keep: bool) void = {
+	const was = grab;
+	grab = 0;
+	if (was < 2) {
 		return;
 	};
-	const nx = clamp((mx: int) - (gox: int), (fb::width() - wins[wi].ww): int);
-	const ny = clamp((my: int) - (goy: int), (fb::height() - wins[wi].wh): int);
-	wins[wi].wx = nx: size;
-	wins[wi].wy = ny: size;
+	damage_outline(&band, 2);
+	if (!keep) {
+		return;
+	};
+	if (was == 2) {
+		take_size(gwin);
+		return;
+	};
+	const small = fitted(band.w, band.h, false);
+	if (small.w > band.w || small.h > band.h) {
+		new_window(grx, gry);
+		return;
+	};
+	open_window(band.x, band.y, (small.w - 2 * bord - SB) / fb::CW,
+		(small.h - 2 * bord) / fb::CH);
+};
+
+fn move_drag() void = {
+	const w = &wins[gwin];
+	const was = drawn(gwin);
+	w.wx = clamp(mx: int - gox: int, fb::width(): int - w.ww: int): size;
+	w.wy = clamp(my: int - goy: int, fb::height(): int - w.wh: int): size;
+	if (w.wx != was.x || w.wy != was.y) {
+		damage(was);
+		damage(drawn(gwin));
+	};
+};
+
+fn fitted(w: size, h: size, graphic: bool) rect = {
+	const fw = 2 * bord + (if (graphic) 0z else SB);
+	const fh = 2 * bord + head;
+	const iw = if (w > fw) w - fw else 0z;
+	const ih = if (h > fh) h - fh else 0z;
+	if (graphic) {
+		return rect {
+			w = fw + (if (iw > 64) iw else 64z),
+			h = fh + (if (ih > 48) ih else 48z),
+			...
+		};
+	};
+	return rect {
+		w = fw + clampv((iw / fb::CW): int, MINCOLS: int,
+			MAXCOLS: int): size * fb::CW,
+		h = fh + clampv((ih / fb::CH): int, MINROWS: int,
+			MAXROWS: int): size * fb::CH,
+		...
+	};
+};
+
+fn resize_drag() void = {
+	const x1 = (gat.x + gat.w): int;
+	const y1 = (gat.y + gat.h): int;
+	const dx = mx: int - grx: int;
+	const dy = my: int - gry: int;
+	let w = gat.w: int;
+	let h = gat.h: int;
+	if ((gedge & 1) != 0) {
+		w = x1 - clamp(gat.x: int + dx, x1);
+	} else if ((gedge & 2) != 0) {
+		w = clamp(w + dx, fb::width(): int - gat.x: int);
+	};
+	if ((gedge & 4) != 0) {
+		h = y1 - clamp(gat.y: int + dy, y1);
+	} else if ((gedge & 8) != 0) {
+		h = clamp(h + dy, fb::height(): int - gat.y: int);
+	};
+	let to = fitted(w: size, h: size, wins[gwin].graphic);
+	to.x = if ((gedge & 1) != 0) clamp(x1 - to.w: int, x1): size else gat.x;
+	to.y = if ((gedge & 4) != 0) clamp(y1 - to.h: int, y1): size else gat.y;
+	set_band(to);
+};
+
+fn set_band(to: rect) void = {
+	if (to.x == band.x && to.y == band.y && to.w == band.w
+			&& to.h == band.h) {
+		return;
+	};
+	damage_outline(&band, 2);
+	band = to;
+	damage_outline(&band, 2);
+};
+
+fn sweep_drag() void = {
+	const x = if (mx < grx) mx else grx;
+	const y = if (my < gry) my else gry;
+	const x1 = if (mx < grx) grx else mx;
+	const y1 = if (my < gry) gry else my;
+	set_band(rect { x = x, y = y, w = x1 - x + 2, h = y1 - y + 2 });
+};
+
+fn take_size(wi: size) void = {
+	const was = drawn(wi);
+	if (was.w == band.w && was.h == band.h) {
+		return;
+	};
+	const iw = band.w - 2 * bord;
+	const ih = band.h - 2 * bord - head;
+	if (!wins[wi].graphic) {
+		apply_size(wi, (iw - SB) / fb::CW, ih / fb::CH, band.x, band.y);
+	} else if (galloc(wi, iw, ih)) {
+		glayout(wi);
+		wins[wi].wx = band.x;
+		wins[wi].wy = band.y;
+	};
+	damage(was);
+	damage(drawn(wi));
 };
 
 fn apply_size(wi: size, nc: size, nr: size, nwx: size, nwy: size) void = {
@@ -1275,257 +1426,152 @@ fn apply_size(wi: size, nc: size, nr: size, nwx: size, nwy: size) void = {
 	};
 };
 
-// Resizes from the grabbed frame edge; the opposite edges stay put, and the
-// result snaps to whole character cells.
-fn resize_drag() void = {
-	const wi = gwin;
-	if (wi == NONE || !wins[wi].used) {
-		grab = 0;
-		return;
-	};
-	if (wins[wi].graphic) {
-		resize_gfx(wi);
-		return;
-	};
-	const cw = (fb::CW: int);
-	const ch = (fb::CH: int);
-	const bd = ((2 * BORD): int);
-	const sbi = (SB: int);
-	const minw = (MINCOLS: int) * cw + bd + sbi;
-	const minh = (TITLE: int) + bd + (MINROWS: int) * ch;
-	const px = mx: int;
-	const py = my: int;
-	const rx1 = (gwx + gww): int;
-	const ry1 = (gwy + gwh): int;
-	// Each edge follows the pointer by how far it has moved since the grab,
-	// so pressing on an edge does not resize anything on its own.
-	let nww = gww: int;
-	let nwh = gwh: int;
-	if ((gedge & 1) != 0) {
-		nww = (gww: int) - (px - (grx: int));
-	};
-	if ((gedge & 2) != 0) {
-		nww = (gww: int) + (px - (grx: int));
-	};
-	if ((gedge & 4) != 0) {
-		nwh = (gwh: int) - (py - (gry: int));
-	};
-	if ((gedge & 8) != 0) {
-		nwh = (gwh: int) + (py - (gry: int));
-	};
-	if (nww < minw) {
-		nww = minw;
-	};
-	if (nwh < minh) {
-		nwh = minh;
-	};
-	const nc = ((nww - bd - sbi) / cw): size;
-	const nr = ((nwh - (TITLE: int) - bd) / ch): size;
-	const fww = (nc: int) * cw + bd + sbi;
-	const fwh = (nr: int) * ch + (TITLE: int) + bd;
-	let nwx = gwx: int;
-	let nwy = gwy: int;
-	if ((gedge & 1) != 0) {
-		nwx = rx1 - fww;
-	};
-	if ((gedge & 4) != 0) {
-		nwy = ry1 - fwh;
-	};
-	if (nwx + fww > (fb::width(): int)) {
-		nwx = (fb::width(): int) - fww;
-	};
-	if (nwy + fwh > (fb::height(): int)) {
-		nwy = (fb::height(): int) - fwh;
-	};
-	if (nwx < 0) {
-		nwx = 0;
-	};
-	if (nwy < 0) {
-		nwy = 0;
-	};
-	if (nc == wins[wi].cols && nr == wins[wi].rows
-			&& (nwx: size) == wins[wi].wx && (nwy: size) == wins[wi].wy) {
-		return;
-	};
-	apply_size(wi, nc, nr, nwx: size, nwy: size);
-};
-
-// Resizes a drawing window by whole pixels instead of character cells: what
-// counts is how much picture fits, and a program's picture need not be a
-// multiple of any letter's width. The frame keeps its frame, the opposite edges stay put,
-// and the picture is made to fit whatever is left.
-fn resize_gfx(wi: size) void = {
-	const bd = ((2 * BORD): int);
-	const tb = ((TITLE + 2 * BORD): int);
-	const px = mx: int;
-	const py = my: int;
-	const rx1 = (gwx + gww): int;
-	const ry1 = (gwy + gwh): int;
-	let nww = gww: int;
-	let nwh = gwh: int;
-	if ((gedge & 1) != 0) {
-		nww = (gww: int) - (px - (grx: int));
-	};
-	if ((gedge & 2) != 0) {
-		nww = (gww: int) + (px - (grx: int));
-	};
-	if ((gedge & 4) != 0) {
-		nwh = (gwh: int) - (py - (gry: int));
-	};
-	if ((gedge & 8) != 0) {
-		nwh = (gwh: int) + (py - (gry: int));
-	};
-	// Small enough to be useless as a window is not worth having.
-	if (nww < bd + 64) {
-		nww = bd + 64;
-	};
-	if (nwh < tb + 48) {
-		nwh = tb + 48;
-	};
-	let nwx = gwx: int;
-	let nwy = gwy: int;
-	if ((gedge & 1) != 0) {
-		nwx = rx1 - nww;
-	};
-	if ((gedge & 4) != 0) {
-		nwy = ry1 - nwh;
-	};
-	// An edge being dragged stops at the screen's own edge, so a window can
-	// be grown until it fills the screen - that is how the user asks for a
-	// drawing program to fill it: there is no other way, and none needed. The
-	// pointer itself stops a little short of the edge - its art has to stay
-	// on the screen - so once it has been pushed out as far as it goes, the
-	// window's edge goes the rest of the way and lands on the screen's.
-	if ((gedge & 2) != 0) {
-		if (px >= (fb::width(): int) - (PW: int)) {
-			nww = (fb::width(): int) - (gwx: int);
-		} else if (nww > (fb::width(): int) - (gwx: int)) {
-			nww = (fb::width(): int) - (gwx: int);
-		};
-	};
-	if ((gedge & 8) != 0) {
-		if (py >= (fb::height(): int) - (PH: int)) {
-			nwh = (fb::height(): int) - (gwy: int);
-		} else if (nwh > (fb::height(): int) - (gwy: int)) {
-			nwh = (fb::height(): int) - (gwy: int);
-		};
-	};
-	if (nwx < 0) {
-		nwx = 0;
-	};
-	if (nwy < 0) {
-		nwy = 0;
-	};
-	// Left/top drags keep the far edge fixed.
-	if ((gedge & 1) != 0 && nww > rx1 - nwx) {
-		nww = rx1 - nwx;
-	};
-	if ((gedge & 4) != 0 && nwh > ry1 - nwy) {
-		nwh = ry1 - nwy;
-	};
-	if (nww == (gww: int) && nwh == (gwh: int)
-			&& (nwx: size) == gwx && (nwy: size) == gwy) {
-		return;
-	};
-	const nw = (nww: size) - 2 * BORD;
-	const nh = (nwh: size) - TITLE - 2 * BORD;
-	if (!galloc(wi, nw, nh)) {
-		return;
-	};
-	wins[wi].wx = nwx: size;
-	wins[wi].wy = nwy: size;
-	wins[wi].ww = nww: size;
-	wins[wi].wh = nwh: size;
-};
-
-fn open_menu(which: u8) void = {
-	const mw = menu_w();
-	const mh = menu_h();
-	menu_x = clamp(mx: int, (fb::width() - mw): int): size;
-	menu_y = clamp(my: int, (fb::height() - mh): int): size;
-	menu_btn = which;
-	menu_win = find_at(mx, my);
+fn open_menu() void = {
+	menu_x = clamp(mx: int, fb::width(): int - menu_w(): int): size;
+	menu_y = clamp(my: int, fb::height(): int - menu_h(): int): size;
 	menu_open = true;
-	menu_sel = menu_hit(mx, my);
+	menu_ready = false;
+	menu_sel = -1;
+	grx = mx;
+	gry = my;
+	damage(menu_rect());
 };
 
-fn menu_activate(sel: int) void = {
-	const wi = menu_win;
-	if (sel == 0) {
-		new_window(mx, my);
-	} else if (sel == 1) {
-		if (wi == NONE) {
-			return;
+fn close_menu() void = {
+	damage(menu_rect());
+	menu_open = false;
+};
+
+fn far(a: size, b: size) bool = a > b + 4 || b > a + 4;
+
+fn menu_step(down: u8, up: u8) void = {
+	if (down != 0 || far(mx, grx) || far(my, gry)) {
+		menu_ready = true;
+	};
+	const sel = if (menu_ready) menu_hit(mx, my) else -1;
+	if (sel != menu_sel) {
+		menu_sel = sel;
+		damage(menu_rect());
+	};
+	if (down != 0 && sel < 0) {
+		close_menu();
+	} else if (up != 0 && menu_ready) {
+		close_menu();
+		if (sel >= 0) {
+			choose(sel: size);
 		};
-		raise(wi);
-		focus = wi;
-		fmode = 2;
-		gwin = wi;
-		gedge = 2 | 8;
-		gwx = wins[wi].wx;
-		gwy = wins[wi].wy;
-		gww = wins[wi].ww;
-		gwh = wins[wi].wh;
-		grx = mx;
-		gry = my;
-	} else if (sel == 2) {
-		if (wi == NONE) {
-			return;
-		};
-		raise(wi);
-		focus = wi;
-		fmode = 1;
-		gwin = wi;
-		gox = mx - wins[wi].wx;
-		goy = my - wins[wi].wy;
-	} else if (sel == 3) {
-		// A graphic window belongs to a running program. Deleting it
-		// without ending that program would leave it drawing in a window
-		// nobody can see.
-		if (wi != NONE && wins[wi].used && wins[wi].graphic) {
-			const owner = wins[wi].owner;
-			delete_window(wi);
-			match (close_hook) {
-			case let f: *fn(id: size) void =>
-				f(owner);
-			case null => void;
-			};
-		} else {
-			delete_window(wi);
-		};
-		repaint();
-	} else if (sel == 4) {
-		hide_window(wi);
-	} else if (sel == 5) {
-		rt::haltsys();
 	};
 };
 
-fn press1(x: size, y: size) void = {
-	const wi = find_at(x, y);
+fn choose(i: size) void = {
+	if (i >= MI) {
+		hide_window(hidden_at(i - MI));
+		return;
+	};
+	const a = (i + 1): act;
+	if (a == act::EXIT) {
+		match (exit_hook) {
+		case null =>
+			rt::haltsys();
+		case let f: *fn() never =>
+			f();
+		};
+	} else if (!tiling) {
+		picking = a;
+	} else if (a == act::NEW) {
+		new_window(mx, my);
+	} else {
+		act_on(a, find_at(menu_x, menu_y));
+	};
+};
+
+fn act_on(a: act, wi: size) void = {
 	if (wi == NONE) {
 		return;
 	};
-	raise(wi);
-	focus = wi;
-	if (wins[wi].hidden) {
-		wins[wi].hidden = false;
+	switch (a) {
+	case act::DELETE =>
+		close_window(wi);
+	case act::HIDE =>
+		hide_window(wi);
+	case act::MOVE =>
+		set_current(wi);
+		begin_move(wi, true);
+	case act::RESIZE =>
+		set_current(wi);
+		const w = &wins[wi];
+		begin_resize(wi, (if (mx < w.wx + w.ww / 2) 1u8 else 2u8)
+			| (if (my < w.wy + w.wh / 2) 4u8 else 8u8), true);
+	case => void;
+	};
+};
+
+fn grab_step(down: u8, btn: u8) void = {
+	if (mx != grx || my != gry) {
+		moved = true;
+	};
+	switch (grab) {
+	case 1 =>
+		move_drag();
+	case 2 =>
+		resize_drag();
+	case =>
+		sweep_drag();
+	};
+	if (loose) {
+		if (down != 0) {
+			end_grab(true);
+		};
+	} else if (btn == 0) {
+		if (picked && !moved) {
+			loose = true;
+		} else {
+			end_grab(true);
+		};
+	};
+};
+
+fn press(down: u8) void = {
+	const wi = find_at(mx, my);
+	if (wi == NONE) {
+		if ((down & 2) != 0) {
+			open_menu();
+		};
 		return;
 	};
-	if (on_scrollbar(wi, x, y)) {
+	set_current(wi);
+	const e = edge_of(wi, mx, my);
+	if (e != 0) {
+		if ((down & 2) != 0) {
+			begin_move(wi, false);
+		} else {
+			begin_resize(wi, e, false);
+		};
+	} else if ((down & 1) != 0 && on_scrollbar(wi, mx, my)) {
 		sbdrag = true;
 		sbwin = wi;
-		scroll_to(wi, y);
-		return;
+		scroll_to(wi, my);
 	};
-	const e = edge_of(wi, x, y);
-	if (e != 0) {
-		begin_resize(wi, e);
-		return;
+};
+
+fn wanted_shape() size = {
+	if (picking != act::NONE) {
+		return picking: size;
 	};
-	if (y < wins[wi].wy + TITLE) {
-		begin_move(wi, x, y);
+	switch (grab) {
+	case 1 =>
+		return MOVE;
+	case 2 =>
+		return SIZE;
+	case 3 =>
+		return CROSS;
+	case => void;
 	};
+	if (menu_open || sbdrag || tiling) {
+		return ARROW;
+	};
+	const wi = find_at(mx, my);
+	return if (wi != NONE && edge_of(wi, mx, my) != 0) SIZE else ARROW;
 };
 
 // Where a mouse event belongs: the drawing program when the pointer is on its
@@ -1547,132 +1593,100 @@ export fn mouse(dx: int, dy: int, btn: u8) route = {
 		// the screen is the only one who can want it.
 		return route { app = true, dx = dx, dy = dy };
 	};
-	mx = clampv((mx: int) + dx, ptr_lo_x(), ptr_hi_x()): size;
-	my = clampv((my: int) + dy, ptr_lo_y(), ptr_hi_y()): size;
-
-	const b1 = (btn & 1u8) != 0;
-	const w1 = (lastbtn & 1u8) != 0;
-	const b2 = (btn & 2u8) != 0;
-	const w2 = (lastbtn & 2u8) != 0;
-	const b3 = (btn & 4u8) != 0;
-	const w3 = (lastbtn & 4u8) != 0;
-
-	// Bao: no dragging. A click makes that tile the master pane; the
-	// menus still work the same way.
-	if (tiling) {
-		grab = 0;
-		fmode = 0;
-		sbdrag = false;
-		if (menu_open) {
-			menu_sel = menu_hit(mx, my);
-			const held = if (menu_btn == 2u8) b2 else b3;
-			if (!held) {
-				const sel = menu_sel;
-				menu_open = false;
-				menu_sel = -1;
-				if (sel >= 0) {
-					menu_activate(sel);
-				};
-			};
-		} else if (b3 && !w3) {
-			open_menu(4u8);
-		} else if (b2 && !w2) {
-			open_menu(2u8);
-		} else if (b1 && !w1) {
-			const wi = find_at(mx, my);
-			if (wi != NONE && wins[wi].used && !wins[wi].hidden) {
-				focus = wi;
-				raise(wi);
-				retile();
-			};
-		};
-		lastbtn = btn;
-		need_repaint = true;
-		return route { app = false, dx = 0, dy = 0 };
+	if ((btn & WHEEL) != 0) {
+		return route { app = wheel(btn), dx = 0, dy = 0 };
 	};
-
-	// Is the pointer on the picture of the drawing window that has the focus?
-	// That, with nothing else in the way, is what makes this the program's.
-	let here = false;
-	if (!menu_open && grab == 0 && fmode == 0 && !sbdrag) {
-		const g = focus;
-		here = g != NONE && g < MAXWIN && wins[g].used && wins[g].graphic
-			&& !wins[g].hidden && find_at(mx, my) == g
-			&& over_content(g, mx, my);
-	};
-	// A button pressed on the picture stays the program's until it comes up,
-	// so the release always reaches the program even if the pointer has left
-	// the window by then: losing it would leave the program's button stuck.
-	let app = here;
-	if (here) {
-		appbtn = btn;
-	} else if ((appbtn & btn) != appbtn) {
-		app = true;
-	};
-	const mdx = if (here) dx else 0;
-	const mdy = if (here) dy else 0;
-	appbtn = appbtn & btn;
-
-	if (menu_open) {
-		menu_sel = menu_hit(mx, my);
-		const held = if (menu_btn == 2u8) b2 else b3;
-		if (!held) {
-			const sel = menu_sel;
-			menu_open = false;
-			menu_sel = -1;
-			if (sel >= 0) {
-				menu_activate(sel);
-			};
-		};
-	} else if (here) {
-		// The picture belongs to the program: its buttons are not the
-		// desktop's to act on, and its window is already at hand.
-		void;
-	} else if (b3 && !w3) {
-		open_menu(4u8);
-	} else if (b2 && !w2) {
-		open_menu(2u8);
-	} else if (fmode != 0) {
-		if (b1 && !w1) {
-			fmode = 0;
-		} else if (fmode == 1) {
-			move_drag();
-		} else {
-			resize_drag();
-		};
-	} else {
-		if (b1 && !w1) {
-			press1(mx, my);
-		};
-		if (!b1 && w1) {
-			grab = 0;
-			sbdrag = false;
-		};
-		if (grab == 1) {
-			move_drag();
-		} else if (grab == 2) {
-			resize_drag();
-		} else if (sbdrag && b1) {
-			scroll_to(sbwin, my);
-		};
-	};
-
+	const was = pointer_rect();
+	mx = clamp(mx: int + dx, fb::width(): int - 1): size;
+	my = clamp(my: int + dy, fb::height(): int - 1): size;
+	const down = btn & ~lastbtn;
+	const up = lastbtn & ~btn;
+	const app = if (tiling) tile_mouse(down, up)
+		else float_mouse(btn, down, up);
 	lastbtn = btn;
-	// A drag can deliver many edges in one slice. Painting the whole
-	// desktop for each one would copy megabytes per event, so just mark it
-	// and let the caller flush once after the queue is empty.
-	// Motion over a drawing program's picture changes only the pointer,
-	// which that program's next frame puts back. The desktop itself did not
-	// change, so there is no reason to repaint the whole screen.
-	if (!app) {
-		need_repaint = true;
+	const old = shape;
+	shape = wanted_shape();
+	const now = pointer_rect();
+	if (shape != old || now.x != was.x || now.y != was.y) {
+		damage(was);
+		damage(now);
 	};
-	return route { app = app, dx = mdx, dy = mdy };
+	return route { app = app, dx = dx, dy = dy };
 };
 
-let csi_state: int = 0;		// 0 plain, 1 ESC, 2 CSI
-let csi_param: [16]u8 = [0...];
-let csi_n: size = 0;
+def WHEEL: u8 = 0x18;
+def NOTCH: size = 3;
+
+fn wheel(btn: u8) bool = {
+	const wi = find_at(mx, my);
+	if (wi == NONE || menu_open || grab != 0) {
+		return false;
+	};
+	const w = &wins[wi];
+	if (w.graphic) {
+		return wi == focus;
+	};
+	const last = if (w.total > w.rows) w.total - w.rows else 0z;
+	if ((btn & 0x08) != 0) {
+		w.top = if (w.top > NOTCH) w.top - NOTCH else 0;
+	} else {
+		w.top = if (w.top + NOTCH < last) w.top + NOTCH else last;
+	};
+	mark_all(wi);
+	return false;
+};
+
+fn tile_mouse(down: u8, up: u8) bool = {
+	if (menu_open) {
+		menu_step(down, up);
+	} else if ((down & 6) != 0) {
+		open_menu();
+	} else if ((down & 1) != 0) {
+		const wi = find_at(mx, my);
+		if (wi != NONE && !wins[wi].hidden) {
+			set_current(wi);
+			retile();
+		};
+	};
+	grab = 0;
+	return false;
+};
+
+fn float_mouse(btn: u8, down: u8, up: u8) bool = {
+	const idle = !menu_open && picking == act::NONE && grab == 0 && !sbdrag;
+	const here = idle && (ownbtn & btn) == 0 && is_graphic(focus)
+		&& find_at(mx, my) == focus && edge_of(focus, mx, my) == 0;
+	const app = here || (idle && appbtn != 0);
+	appbtn = if (here) btn else appbtn & btn;
+	if (app) {
+		return true;
+	};
+	ownbtn = (ownbtn | down) & btn;
+	if (menu_open) {
+		menu_step(down, up);
+	} else if (picking != act::NONE) {
+		if (down != 0) {
+			const a = picking;
+			picking = act::NONE;
+			if (a == act::NEW) {
+				begin_sweep();
+			} else {
+				act_on(a, find_at(mx, my));
+			};
+		};
+	} else if (grab != 0) {
+		grab_step(down, btn);
+	} else if (sbdrag) {
+		if (btn == 0) {
+			sbdrag = false;
+		} else {
+			scroll_to(sbwin, my);
+		};
+	} else if (down != 0) {
+		press(down);
+	};
+	return false;
+};
 
 fn csi_number(final: u8) void = {
 	const wi = out_target();
@@ -1682,8 +1696,8 @@ fn csi_number(final: u8) void = {
 	let a = 0z;
 	let b = 0z;
 	let seen = 0;
-	for (let i = 0z; i < csi_n; i += 1) {
-		const c = csi_param[i];
+	for (let i = 0z; i < wins[wi].nparam; i += 1) {
+		const c = wins[wi].param[i];
 		if (c == (';': u8)) {
 			seen += 1;
 			continue;
@@ -1763,34 +1777,6 @@ fn clear_window(wi: size) void = {
 	wins[wi].total = 1;
 };
 
-// Draws one cell of a window into the shadow and marks the window for one
-// present at the end of the manager's turn. A printed line used to push every
-// cell onto the card as it was written, which fought with drawing frames for the
-// screen and left the pointer blinking.
-fn put_cell(wi: size, li: size, col: size, cursor: bool) void = {
-	if (li < wins[wi].top || li >= wins[wi].top + wins[wi].rows) {
-		return;
-	};
-	if (col >= wins[wi].cols) {
-		return;
-	};
-	const ch = bufs[at(wi, li, col)];
-	const x = wins[wi].wx + BORD + col * fb::CW;
-	const y = wins[wi].wy + TITLE + BORD + (li - wins[wi].top) * fb::CH;
-	if (cursor) {
-		fb::cell(x, y, ch, CURSORFG, CURSORBG);
-	} else {
-		fb::cell(x, y, ch, TERMFG, WINDOW_BG);
-	};
-	dirty_win = wi;
-};
-
-// Where the cursor block is currently painted, so it can be lifted off the
-// cell it was sitting on before the cursor moves.
-let cur_painted = false;
-let cur_li: size = 0;
-let cur_col: size = 0;
-
 export fn putc(ch: u8) void = {
 	if (!on) {
 		return;
@@ -1799,36 +1785,39 @@ export fn putc(ch: u8) void = {
 	if (wi == NONE || !wins[wi].used) {
 		return;
 	};
-	if (csi_state == 1) {
-		csi_state = 0;
+	if (wins[wi].esc == 1) {
+		wins[wi].esc = 0;
 		if (ch == ('[': u8)) {
-			csi_state = 2;
-			csi_n = 0;
+			wins[wi].esc = 2;
+			wins[wi].nparam = 0;
 		};
 		return;
 	};
-	if (csi_state == 2) {
+	if (wins[wi].esc == 2) {
 		if ((ch >= ('0': u8) && ch <= ('9': u8)) || ch == (';': u8)) {
-			if (csi_n < len(csi_param)) {
-				csi_param[csi_n] = ch;
-				csi_n += 1;
+			if (wins[wi].nparam < len(wins[wi].param)) {
+				wins[wi].param[wins[wi].nparam] = ch;
+				wins[wi].nparam += 1;
 			};
 			return;
 		};
-		csi_state = 0;
+		wins[wi].esc = 0;
+		const top = wins[wi].top;
+		mark(wi, wins[wi].crow);
 		csi_number(ch);
-		cur_painted = false;
-		dirty_win = wi;
+		mark(wi, wins[wi].crow);
+		if (ch == 'J' || wins[wi].top != top) {
+			mark_all(wi);
+		};
 		return;
 	};
 	if (ch == 0x1B) {
-		csi_state = 1;
+		wins[wi].esc = 1;
 		return;
 	};
-	const was_top = wins[wi].top;
-	let wrote = false;
-	let wli = 0z;
-	let wcl = 0z;
+	const top = wins[wi].top;
+	const total = wins[wi].total;
+	mark(wi, wins[wi].crow);
 	if (ch == ('\n': u8)) {
 		wins[wi].crow += 1;
 		wins[wi].ccol = 0;
@@ -1845,10 +1834,7 @@ export fn putc(ch: u8) void = {
 			wins[wi].ccol = wins[wi].cols - 1;
 		};
 	} else {
-		wli = wins[wi].crow;
-		wcl = wins[wi].ccol;
-		bufs[at(wi, wli, wcl)] = ch;
-		wrote = true;
+		bufs[at(wi, wins[wi].crow, wins[wi].ccol)] = ch;
 		wins[wi].ccol += 1;
 		if (wins[wi].ccol >= wins[wi].cols) {
 			wins[wi].ccol = 0;
@@ -1865,50 +1851,10 @@ export fn putc(ch: u8) void = {
 		};
 	};
 	follow(wi);
-	if (wins[wi].top != was_top) {
-		// The window scrolled, so everything in it moved: redraw it whole.
-		cur_painted = false;
-		dirty_win = wi;
-		return;
-	};
-	// Lift the cursor off the cell it was painted on, show the character, and
-	// put the cursor where it now belongs.
-	if (cur_painted) {
-		put_cell(wi, cur_li, cur_col, false);
-	};
-	if (wrote) {
-		put_cell(wi, wli, wcl, false);
-	};
-	cur_li = wins[wi].crow;
-	cur_col = wins[wi].ccol;
-	put_cell(wi, cur_li, cur_col, true);
-	cur_painted = true;
-};
-
-// The size of the focused window, so a full-screen program can lay itself out
-// to the screen Bunix actually has. The window is smaller than the display
-// behind it, and reporting the display's size instead would push the bottom of
-// the program off the bottom of the window.
-export fn screen_rows() size = {
-	if (!on || focus == NONE || !wins[focus].used || wins[focus].graphic) {
-		return 0;
-	};
-	return wins[focus].rows;
-};
-
-export fn screen_cols() size = {
-	if (!on || focus == NONE || !wins[focus].used || wins[focus].graphic) {
-		return 0;
-	};
-	return wins[focus].cols;
-};
-
-// Draws any terminal output written since the last frame. The window is
-// painted in the desktop's z order: an old terminal behind a drawing window
-// must not drop its text over the picture until the next frame arrives.
-export fn sync() void = {
-	if (dirty_win != NONE) {
-		repaint();
+	mark(wi, wins[wi].crow);
+	if (wins[wi].top != top || wins[wi].total != total
+			|| wins[wi].crow == HIST - 1) {
+		mark_all(wi);
 	};
 };
 
@@ -1922,25 +1868,22 @@ export fn begin(kernel_shell: bool) void = {
 	nz = 0;
 	focus = NONE;
 	grab = 0;
-	fmode = 0;
 	menu_open = false;
 	sbdrag = false;
 	for (let i = 0z; i < MAXWIN; i += 1) {
-		if (wins[i].graphic && wins[i].gbuf != 0) {
-			gfree(i);
-		};
 		wins[i].graphic = false;
 		wins[i].used = false;
+		wins[i].lo = HIST;
 	};
 	appbtn = 0;
 
-	const ww = 80 * fb::CW + 2 * BORD + SB;
-	const wh = TITLE + 2 * BORD + 22 * fb::CH;
+	const ww = 80 * fb::CW + 2 * bord + SB;
+	const wh = head + 2 * bord + 22 * fb::CH;
 	mx = fb::width() / 2;
 	my = fb::height() / 2;
 	booting = kernel_shell;
 	new_window((fb::width() - ww) / 2, (fb::height() - wh) / 2);
 	booting = false;
 	fresh = false;		// the shell prints the first prompt itself
-	repaint();
+	damage_all();
 };

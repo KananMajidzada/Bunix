@@ -65,6 +65,9 @@ typedef long ssize_t;
 #define SYS_POLLNET     55
 #define SYS_NETINFO     56
 #define SYS_NETSET      57
+#define SYS_GETRANDOM  58
+#define SYS_SHUTDOWN   59
+#define SYS_RENAME     60
 
 #define BUNIX_PANIC_MAGIC 0x42554E49u
 
@@ -98,15 +101,12 @@ static inline uint64_t syscall4(uint64_t n, uint64_t a1, uint64_t a2, uint64_t a
     return ret;
 }
 
-// The fifth argument rides in r8, which no constraint names, so a register
-// variable pins it there.
 static inline uint64_t syscall5(uint64_t n, uint64_t a1, uint64_t a2,
                                 uint64_t a3, uint64_t a4, uint64_t a5) {
-    register uint64_t r8 __asm__("r8") = a5;
     uint64_t ret;
-    __asm__ volatile ("int $0x80" : "=a"(ret)
-                      : "a"(n), "D"(a1), "S"(a2), "d"(a3), "c"(a4), "r"(r8)
-                      : "r11", "memory");
+    __asm__ volatile ("movq %6, %%r8; int $0x80" : "=a"(ret)
+                      : "a"(n), "D"(a1), "S"(a2), "d"(a3), "c"(a4), "r"(a5)
+                      : "r8", "r11", "memory");
     return ret;
 }
 
@@ -187,10 +187,12 @@ static inline int bunix_screen(uint32_t *rows, uint32_t *cols) {
     return (int)syscall2(SYS_SCREEN, (uint64_t)rows, (uint64_t)cols);
 }
 
+uint64_t bunix_sys_stat(uint64_t path, uint64_t len, uint64_t sizep,
+                        uint64_t modep);
+
 static inline int bunix_stat(const char *path, struct bunix_stat *st) {
-    uint64_t n = path_len(path);
-    return (int)syscall4(SYS_STAT, (uint64_t)path, n,
-                         (uint64_t)&st->size, (uint64_t)&st->mode);
+    return (int)bunix_sys_stat((uint64_t)path, path_len(path),
+                               (uint64_t)&st->size, (uint64_t)&st->mode);
 }
 
 static inline int bunix_readdir(const char *path, void *buf, size_t count) {
@@ -400,6 +402,10 @@ static inline long bunix_recvfrom(uint64_t sock, void *buf, size_t len,
                                   uint32_t *ip_out, uint16_t *port_out) {
     return (long)syscall5(SYS_RECVFROM, sock, (uint64_t)buf, len,
                           (uint64_t)ip_out, (uint64_t)port_out);
+}
+
+static inline int bunix_sock_shutdown(uint64_t sock, uint64_t how) {
+    return (int)syscall2(SYS_SHUTDOWN, sock, how);
 }
 
 static inline int bunix_sockclose(uint64_t sock) {

@@ -160,6 +160,8 @@ let filebuf: [BUFSZ]u8 = [0...];
 def DROOT: u32 = 1;
 def DBLK: u32 = 4;
 let dnext: u32 = DROOT + 1;
+let dwhole: bool = true;
+def DTAIL: u64 = 33;
 let mntroot: size = 0;
 
 // Two superblock headers plus a write-ahead log for directory entries. Recover
@@ -205,6 +207,8 @@ fn default_sect() u32 = {
 };
 
 def RECOFF: size = 0x180;
+def MIBSECT: u32 = 2048;
+def DSPOTS: u32 = 64;
 
 fn dsect(blk: u32) u64 = {
 	return (sb_sect + blk): u64;
@@ -279,16 +283,26 @@ fn link_into(parent: size, name: []u8, content: []u8) void = {
 	};
 };
 
-fn wcopy(dst: uintptr, src: uintptr, n: size) void = {
-	for (let i = 0z; i < n; i += 1) {
-		*((dst + i): *u8) = *((src + i): *u8);
-	};
-};
-
 fn wzero(p: uintptr, n: size) void = {
 	for (let i = 0z; i < n; i += 1) {
 		*((p + i): *u8) = 0;
 	};
+};
+
+fn wfit(nd: *node, need: size) bool = {
+	const pages = (need + 4095) / 4096;
+	const p = mem::frames_alloc(pages);
+	if (p == 0) {
+		return false;
+	};
+	if (nd.wbuf != 0) {
+		architecture::memcpy(p, nd.wbuf, nd.wlen);
+		wzero(p + nd.wcap, pages * 4096 - nd.wcap);
+		mem::release_run(nd.wbuf, nd.wcap / 4096);
+	};
+	nd.wbuf = p;
+	nd.wcap = pages * 4096;
+	return true;
 };
 
 // Memory manager hands out whole pages.
@@ -296,28 +310,18 @@ fn wreserve(nd: *node, need: size) bool = {
 	if (need <= nd.wcap) {
 		return true;
 	};
-	const want = ((need + 4096 - 1) / 4096) * 4096;
-	const p = mem::frames_alloc(want / 4096);
-	if (p == 0) {
-		return false;
-	};
-	if (nd.wbuf != 0) {
-		wcopy(p, nd.wbuf, nd.wlen);
-		wzero(p + nd.wcap, want - nd.wcap);
-		mem::release(nd.wbuf);
-	};
-	nd.wbuf = p;
-	nd.wcap = want;
-	return true;
+	const more = nd.wcap + nd.wcap / 2;
+	return (more > need && wfit(nd, more)) || wfit(nd, need);
 };
 
 fn free_node(id: size) void = {
 	const nd = &nodes[id];
 	if (nd.wbuf != 0) {
-		mem::release(nd.wbuf);
+		mem::release_run(nd.wbuf, nd.wcap / 4096);
 		nd.wbuf = 0;
 		nd.wcap = 0;
 	};
+	nd.disk = false;
 	nextfree[id] = freehead;
 	freehead = id;
 	nused -= 1;
@@ -488,10 +492,10 @@ fn put_num2(buf: []u8, n: u64) size = {
 // when the clock says nothing sensible, which reads as 1970 in listings.
 fn now_unix() u32 = {
 	const c = architecture::read_clock();
-	if (c.year < 1970 || c.month < 1 || c.month > 12 || c.day < 1) {
+	if (!architecture::clock_valid(c)) {
 		return 0;
 	};
-	let y = c.year: i64 - 1;
+	let y = c.year: i64;
 	if (c.month <= 2) {
 		y -= 1;
 	};
@@ -550,7 +554,7 @@ fn gen_millis(buf: []u8) size = {
 fn gen_fbgeom(buf: []u8) size = {
 	let w: size = 0;
 	let h: size = 0;
-	gfx::dims(&w, &h);
+	gfx::dims(sched::current_session(), &w, &h);
 	if (w == 0 || h == 0) {
 		fb::dev_dims(&w, &h);
 	};
@@ -661,38 +665,14 @@ fn zero_read(buf: []u8, off: u64, n: size) size = {
 	return m;
 };
 
-let rng_state: u64 = 0x9E3779B97F4A7C15;
-
-fn rng_next() u64 = {
-	if (rng_state == 0) {
-		rng_state = architecture::ticks() ^ 0xA5A5A5A5A5A5A5A5;
-	};
-	rng_state ^= rng_state << 13;
-	rng_state ^= rng_state >> 7;
-	rng_state ^= rng_state << 17;
-	return rng_state ^ architecture::ticks();
-};
-
 fn random_read(buf: []u8, off: u64, n: size) size = {
 	_ = off;
 	let m = n;
 	if (m > len(buf)) {
 		m = len(buf);
 	};
-	let i = 0z;
-	for (i + 8 <= m) {
-		const v = rng_next();
-		for (let j = 0z; j < 8; j += 1) {
-			buf[i + j] = ((v >> ((j * 8): u64)) & 0xFF): u8;
-		};
-		i += 8;
-	};
-	if (i < m) {
-		const v = rng_next();
-		for (let j = 0z; i < m; i += 1) {
-			buf[i] = ((v >> ((j * 8): u64)) & 0xFF): u8;
-			j += 1;
-		};
+	if (!rt::getrandom(buf[..m])) {
+		return 0;
 	};
 	return m;
 };
@@ -832,7 +812,8 @@ fn win_read(buf: []u8, off: u64, n: size) size = {
 	};
 	let w = 0z;
 	let h = 0z;
-	gfx::dims(&w, &h);
+	gfx::dims(sched::current_session(), &w, &h);
+	gfx::dims_seen(sched::current_session());
 	let k = put_num(buf, w: u64);
 	buf[k] = ' ': u8;
 	k += 1;
@@ -840,7 +821,7 @@ fn win_read(buf: []u8, off: u64, n: size) size = {
 	// Third number names the shared surface.
 	buf[k] = ' ': u8;
 	k += 1;
-	k += put_num(buf[k..], gfx::reply_surface(): u64);
+	k += put_num(buf[k..], gfx::surface_of(sched::current_session()): u64);
 	buf[k] = '\n': u8;
 	k += 1;
 	return k;
@@ -874,7 +855,7 @@ fn win_write(data: []u8, off: u64) size = {
 	const manager = compositor;
 	architecture::sti();
 	for (!gfx::answered() && manager == compositor) {
-		architecture::pause();
+		architecture::resched();
 	};
 	architecture::cli();
 	if (compositor != manager) {
@@ -887,6 +868,22 @@ fn win_write(data: []u8, off: u64) size = {
 	session::set_target(wi);
 	sched::bind_session(id, wi);
 	sched::set_gfx(id, true);
+	return len(data);
+};
+
+fn flip_write(data: []u8, off: u64) size = {
+	_ = off;
+	const manager = compositor;
+	if (manager == NOSESSION || manager == sched::current_id()) {
+		return 0;
+	};
+	const id = gfx::flip(sched::current_session(), data);
+	if (id == 0) {
+		return 0;
+	};
+	for (manager == compositor && gfx::flipping(id)) {
+		architecture::resched();
+	};
 	return len(data);
 };
 
@@ -906,7 +903,26 @@ fn fb_console_write(data: []u8, off: u64) size = {
 		return 0;
 	};
 	compositor = if (data[0] == 0) sched::current_id() else NOSESSION;
+	session::watch(compositor != NOSESSION);
 	console::use_framebuffer(data[0] != 0);
+	return len(data);
+};
+
+export fn await_desktop(n: size) void = {
+	const manager = compositor;
+	if (manager == NOSESSION || manager == sched::current_id()) {
+		return;
+	};
+	for (manager == compositor && session::room() < n) {
+		architecture::resched();
+	};
+};
+
+fn session_kill_write(data: []u8, off: u64) size = {
+	_ = off;
+	if (len(data) < 1 || !sched::kill_session(data[0]: size)) {
+		return 0;
+	};
 	return len(data);
 };
 
@@ -1175,19 +1191,9 @@ fn dock_release(owner: size) void = {
 	};
 };
 
-fn gfx_dims_write(data: []u8, off: u64) size = {
+fn winmouse_read(buf: []u8, off: u64, n: size) size = {
 	_ = off;
-	if (len(data) < 16) {
-		return 0;
-	};
-	let w = 0u64;
-	let h = 0u64;
-	for (let i = 0z; i < 8; i += 1) {
-		w |= (data[i]: u64) << ((i * 8): u64);
-		h |= (data[8 + i]: u64) << ((i * 8): u64);
-	};
-	gfx::set_dims(w: size, h: size);
-	return len(data);
+	return gfx::ptr_read(sched::current_session(), buf, n);
 };
 
 // /dev/speaker: "duration_ms hz" pairs; 0 hz is a rest. The write blocks until
@@ -1256,7 +1262,7 @@ fn spk_ws(c: u8) bool = {
 
 // On-disk format: two checked superblock headers and one directory log.
 // BUNX4 carries times and modes in each entry and chains full
-// directories over several blocks; BUNX3 disks are not read.
+// directories over several blocks; older disks are not read.
 fn wle(b: []u8, off: size, v: u32) void = {
 	b[off] = v: u8;
 	b[off + 1] = (v >> 8): u8;
@@ -1464,11 +1470,70 @@ fn recover_log() void = {
 	log_done(gen + 1);
 };
 
-fn dalloc() u32 = {
-	const blk = dnext;
-	dnext += 1;
-	_ = sb_write();
-	return blk;
+fn blocks(n: size) u32 = ((n + 511) / 512): u32;
+
+fn dtaken(blk: u64, need: u64) u64 = {
+	for (let i = 0z; i < nnodes; i += 1) {
+		const nd = &nodes[i];
+		if (!nd.disk) {
+			continue;
+		};
+		if (!nd.isdir) {
+			const start = nd.dblock: u64;
+			const end = start + blocks(nd.dlen);
+			if (nd.dlen > 0 && start < blk + need && end > blk) {
+				return end;
+			};
+			continue;
+		};
+		for (let k = 0z; k < nd.nchain; k += 1) {
+			const b = nd.dchain[k]: u64;
+			if (b >= blk && b < blk + need) {
+				return b + 1;
+			};
+		};
+	};
+	return 0;
+};
+
+fn dfits(end: u64) bool = sb_sect: u64 + end + DTAIL <= block::nsect();
+
+fn dreach(end: u64) bool = {
+	if (end <= dnext: u64) {
+		return true;
+	};
+	const old = dnext;
+	dnext = end: u32;
+	if (!sb_write()) {
+		dnext = old;
+		return false;
+	};
+	return true;
+};
+
+fn dalloc(need: u32) u32 = {
+	let blk = if (dwhole) DROOT: u64 + 1 else dnext: u64;
+	for (dfits(blk + need)) {
+		const end = dtaken(blk, need);
+		if (end == 0) {
+			return if (dreach(blk + need)) blk: u32 else 0;
+		};
+		blk = end;
+	};
+	return 0;
+};
+
+fn dextend(nd: *node, have: u32, need: u32) bool = {
+	const at = nd.dblock: u64 + have;
+	const end = nd.dblock: u64 + need;
+	if (need <= have) {
+		return true;
+	};
+	if (have == 0 || !dfits(end) || (!dwhole && at < dnext: u64)
+			|| dtaken(at, need - have) != 0) {
+		return false;
+	};
+	return dreach(end);
 };
 
 fn dfind_parent(id: size) size = {
@@ -1512,9 +1577,7 @@ fn dir_build_block(id: size, b: []u8, gen: u32, start: size, cnt: size,
 };
 
 // Writes every block in the directory chain, growing it with fresh
-// blocks when the entries no longer fit. Extra blocks from a shrink
-// stay allocated (the allocator only ever moves forward) but leave
-// the chain.
+// blocks when the entries no longer fit.
 fn dsave_dir_gen(id: size, gen: u32) bool = {
 	const nd = &nodes[id];
 	let need = (nd.nchild + DENTS - 1) / DENTS;
@@ -1525,14 +1588,21 @@ fn dsave_dir_gen(id: size, gen: u32) bool = {
 		return false;
 	};
 	if (nd.dblock == 0) {
-		nd.dblock = dalloc();
+		nd.dblock = dalloc(1);
+		if (nd.dblock == 0) {
+			return false;
+		};
 	};
 	if (nd.nchain == 0) {
 		nd.dchain[0] = nd.dblock;
 		nd.nchain = 1;
 	};
 	for (nd.nchain < need) {
-		nd.dchain[nd.nchain] = dalloc();
+		const blk = dalloc(1);
+		if (blk == 0) {
+			return false;
+		};
+		nd.dchain[nd.nchain] = blk;
 		nd.nchain += 1;
 	};
 	let b: [512]u8 = [0...];
@@ -1564,8 +1634,13 @@ fn dpull(id: size) void = {
 	if (nd.dlen == 0) {
 		return;
 	};
-	// Reserve the whole buffer before copying sectors in.
 	const todo = nd.dlen: size;
+	const need = ((nd.dlen: u64) + 511) / 512;
+	if (nd.dblock < 2 || nd.dblock >= dnext
+			|| need > (dnext: u64) - (nd.dblock: u64)) {
+		return;
+	};
+	// Reserve the whole buffer before copying sectors in.
 	if (!wreserve(nd, todo)) {
 		return;
 	};
@@ -1590,7 +1665,15 @@ fn dload_dir(id: size, blk: u32) void = {
 	let cur = blk;
 	let first = true;
 	for (cur != 0) {
+		if (cur != DROOT && (cur < 2 || cur >= dnext)) {
+			console::print("fs: directory block out of range ");
+			console::printnum(cur: u64);
+			console::println("");
+			dwhole = false;
+			return;
+		};
 		if (dseenn >= DSEEN || nnodes >= MAXNODE - 8) {
+			dwhole = false;
 			return;
 		};
 		let seen = false;
@@ -1603,12 +1686,14 @@ fn dload_dir(id: size, blk: u32) void = {
 			console::print("fs: directory loop at block ");
 			console::printnum(cur: u64);
 			console::println("");
+			dwhole = false;
 			return;
 		};
 		dseen[dseenn] = cur;
 		dseenn += 1;
 		let b: [512]u8 = [0...];
 		if (!block::read(dsect(cur), b[..])) {
+			dwhole = false;
 			return;
 		};
 		const cnt = b[0]: size;
@@ -1616,6 +1701,7 @@ fn dload_dir(id: size, blk: u32) void = {
 			console::print("fs: bad directory block ");
 			console::printnum(cur: u64);
 			console::println("");
+			dwhole = false;
 			return;
 		};
 		if (first) {
@@ -1632,6 +1718,7 @@ fn dload_dir(id: size, blk: u32) void = {
 			const isdir = b[off] == 2;
 			const nlen = b[off + 1]: size;
 			if (nlen == 0 || nlen > 31) {
+				dwhole = false;
 				continue;
 			};
 			const nm = b[off + 2..off + 2 + nlen];
@@ -1657,8 +1744,7 @@ fn dload_dir(id: size, blk: u32) void = {
 	};
 };
 
-fn dstore(id: size) bool = {
-	const nd = &nodes[id];
+fn dentry(id: size, oldent: []u8) bool = {
 	const parent = dfind_parent(id);
 	if (parent == NOCHILD) {
 		return false;
@@ -1667,58 +1753,86 @@ fn dstore(id: size) bool = {
 	if (idx == NOCHILD || idx >= MAXCHILD) {
 		return false;
 	};
-	let oldent: [DENTSZ]u8 = [0...];
-	entry_from_node(oldent[..], 0, id);
 	let newent: [DENTSZ]u8 = [0...];
-	// Zero length truncates. A rewrite that fits the blocks the file
-	// already owns goes back into them instead of leaking a fresh run;
-	// the logged directory entry still guards the name and length, so a
-	// torn rewrite can only show fewer bytes through the old entry.
-	const need = ((nd.wlen + 511) / 512): u32;
-	let first = 0u32;
-	if (need == 0) {
-		nd.dblock = 0;
-		nd.dlen = 0;
-	};
-	if (need > 0) {
-		const have = ((nd.dlen + 511) / 512): u32;
-		if (nd.dblock != 0 && nd.dlen != 0 && need <= have) {
-			first = nd.dblock;
-		} else {
-			first = dnext;
-			dnext += need;
-		};
-		_ = sb_write();
-		nd.dblock = first;
-	};
-	let b: [512]u8 = [0...];
-	let pos = 0z;
-	for (let blk = first; blk < first + need; blk += 1) {
-		for (let j = 0z; j < 512; j += 1) {
-			b[j] = 0;
-		};
-		const take = if (512z < nd.wlen - pos) 512z else nd.wlen - pos;
-		for (let j = 0z; j < take; j += 1) {
-			b[j] = *((nd.wbuf + (pos + j)): *u8);
-		};
-		if (!block::write(dsect(blk), b[..])) {
-			return false;
-		};
-		pos += take;
-		if (pos >= nd.wlen) {
-			break;
-		};
-	};
-	nd.dlen = nd.wlen: u32;
 	entry_from_node(newent[..], 0, id);
 	const gen = nodes[parent].dgen + 1;
-	log_set(gen, nodes[parent].dblock, idx, oldent[..], newent[..],
+	log_set(gen, nodes[parent].dblock, idx, oldent, newent[..],
 		nodes[parent].nchild, nodes[parent].nchild);
 	if (!dsave_dir_gen(parent, gen)) {
+		log_zero();
 		return false;
 	};
 	log_done(gen + 1);
 	return true;
+};
+
+fn dwrite(nd: *node, first: u32, from: size, end: size) bool = {
+	for (let i = from / 512; i * 512 < end; i += 1) {
+		const left = nd.wlen - i * 512;
+		const take = if (left < 512) left else 512z;
+		let b: [512]u8 = [0...];
+		copy_out(b[..take], nd.wbuf + i * 512, take);
+		if (!block::write(dsect(first + i: u32), b[..])) {
+			return false;
+		};
+	};
+	return true;
+};
+
+fn dstore(id: size, from: size, end: size) bool = {
+	const nd = &nodes[id];
+	let oldent: [DENTSZ]u8 = [0...];
+	entry_from_node(oldent[..], 0, id);
+	const oldblk = nd.dblock;
+	const oldlen = nd.dlen;
+	const need = blocks(nd.wlen);
+	const have = if (oldblk == 0) 0u32 else blocks(oldlen);
+	const whole = from == 0 && end == nd.wlen;
+	let first = 0u32;
+	let at = from;
+	let stop = end;
+	if (need > 0) {
+		if (!whole && dextend(nd, have, need)) {
+			first = oldblk;
+		} else {
+			at = 0;
+			stop = nd.wlen;
+			first = dalloc(need);
+			if (first == 0) {
+				if (have < need) {
+					return false;
+				};
+				first = oldblk;
+			};
+		};
+		if (!dwrite(nd, first, at, stop)) {
+			return false;
+		};
+	};
+	nd.dblock = first;
+	nd.dlen = nd.wlen: u32;
+	if (!dentry(id, oldent[..])) {
+		nd.dblock = oldblk;
+		nd.dlen = oldlen;
+		return false;
+	};
+	return true;
+};
+
+fn dsearch() bool = {
+	const own = sb_sect;
+	const first = (rt::image_base() / 512): u32;
+	for (let i = 0u32; i < DSPOTS; i += 1) {
+		sb_sect = first + i * MIBSECT;
+		if (sb_sect: u64 + 1 >= block::nsect()) {
+			break;
+		};
+		if (sb_read()) {
+			return true;
+		};
+	};
+	sb_sect = own;
+	return false;
 };
 
 fn dmount() void = {
@@ -1730,17 +1844,20 @@ fn dmount() void = {
 	nodes[mntroot].dblock = DROOT;
 	link(root, mntroot);
 	let rec: [512]u8 = [0...];
+	let recorded = false;
 	sb_sect = default_sect();
 	if (block::read(0, rec[..])) {
 		if (rec[RECOFF] == 'B' && rec[RECOFF + 1] == 'U'
 				&& rec[RECOFF + 2] == 'N' && rec[RECOFF + 3] == 'I'
 				&& rec[RECOFF + 4] == 'X') {
 			sb_sect = rle(rec, RECOFF + 0x10);
+			recorded = true;
 		};
 	};
-	if (sb_read()) {
+	if (sb_read() || (!recorded && dsearch())) {
 		recover_log();
 		dseenn = 0;
+		dwhole = true;
 		dload_dir(mntroot, DROOT);
 	} else {
 		sbgen = 1;
@@ -1767,24 +1884,6 @@ export fn init() void = {
 	// Ported programs expect /tmp to exist.
 	link(root, mknode("tmp", true));
 
-	// /apps/<name> holds each program's image and data. Names match by last
-	// path element.
-	const apps = mknode("apps", true);
-	link(root, apps);
-	const doomdir = mknode("doom", true);
-	link(apps, doomdir);
-	const wad = mknode("doom1.wad", false);
-	nodes[wad].content = user::wad();
-	link(doomdir, wad);
-	const doomimg = mknode("doom", false);
-	nodes[doomimg].content = [];
-	for (let i = 0z; i < len(user::programs); i += 1) {
-		if (user::programs[i].nam == "doom") {
-			nodes[doomimg].fsize = user::programs[i].bytes: u64;
-		};
-	};
-	link(doomdir, doomimg);
-
 	// /usr/include and /usr/src come from tools/embed.py.
 	const usr = mknode("usr", true);
 	link(root, usr);
@@ -1807,6 +1906,10 @@ export fn init() void = {
 		nodes[id].content = user::libcs[i].bytes;
 		link(lib, id);
 	};
+
+	const ca = mknode("cacert.pem", false);
+	nodes[ca].content = user::cacert();
+	link(lib, ca);
 
 	const share = mknode("src", true);
 	link(usr, share);
@@ -1919,7 +2022,7 @@ export fn init() void = {
 
 	const flip = mknode("flip", false);
 	nodes[flip].gdsk = &gfx::flip_read;
-	nodes[flip].wdsk = &gfx::flip_write;
+	nodes[flip].wdsk = &flip_write;
 	link(dev, flip);
 
 	const sessionfocus = mknode("sessionfocus", false);
@@ -1942,9 +2045,22 @@ export fn init() void = {
 	nodes[dockctl].wdsk = &dock_write;
 	link(dev, dockctl);
 
+	const winmouse = mknode("winmouse", false);
+	nodes[winmouse].gdsk = &winmouse_read;
+	nodes[winmouse].wdsk = &gfx::ptr_write;
+	link(dev, winmouse);
+
 	const gfxdims = mknode("gfxdims", false);
-	nodes[gfxdims].wdsk = &gfx_dims_write;
+	nodes[gfxdims].wdsk = &gfx::dims_write;
 	link(dev, gfxdims);
+
+	const sessionsize = mknode("sessionsize", false);
+	nodes[sessionsize].wdsk = &session::size_write;
+	link(dev, sessionsize);
+
+	const sessionkill = mknode("sessionkill", false);
+	nodes[sessionkill].wdsk = &session_kill_write;
+	link(dev, sessionkill);
 
 	const sessionfresh = mknode("sessionfresh", false);
 	nodes[sessionfresh].wdsk = &session_fresh_write;
@@ -2096,9 +2212,15 @@ fn bound(id: size) bool = {
 };
 
 export fn ns_reap(id: size) void = {
+	net::reap_owner(id: u64);
 	if (compositor == id) {
 		compositor = NOSESSION;
+		session::watch(false);
+		session::set_focus(0);
 		gfx::req_clear();
+		sched::drop_desktop(id);
+		gfx::surface_drop();
+		console::use_framebuffer(true);
 	};
 	sound::audio_release(id);
 	dock_release(id);
@@ -2589,17 +2711,52 @@ export fn write_file(path: str, data: []u8) size = {
 	if (!nd.writable) {
 		return 0;
 	};
+	const wbuf = nd.wbuf;
+	const wcap = nd.wcap;
+	const wlen = nd.wlen;
+	const mtime = nd.mtime;
+	if (nd.disk) {
+		nd.wbuf = 0;
+		nd.wcap = 0;
+		nd.wlen = 0;
+	};
 	if (!wreserve(nd, len(data))) {
+		nd.wbuf = wbuf;
+		nd.wcap = wcap;
+		nd.wlen = wlen;
 		return 0;
 	};
 	copy_in(nd.wbuf, data, len(data));
 	// Truncate any longer previous version.
 	nd.wlen = len(data);
 	nd.mtime = now_unix();
-	if (nd.disk) {
-		_ = dstore(id);
+	if (!nd.disk) {
+		return len(data);
 	};
+	if (!dstore(id, 0, len(data))) {
+		mem::release_run(nd.wbuf, nd.wcap / 4096);
+		nd.wbuf = wbuf;
+		nd.wcap = wcap;
+		nd.wlen = wlen;
+		nd.mtime = mtime;
+		return 0;
+	};
+	mem::release_run(wbuf, wcap / 4096);
 	return len(data);
+};
+
+fn wdone(id: size, off: size, end: size, n: size) size = {
+	const nd = &nodes[id];
+	const wlen = nd.wlen;
+	if (end > wlen) {
+		nd.wlen = end;
+	};
+	nd.mtime = now_unix();
+	if (nd.disk && !dstore(id, if (off < wlen) off else wlen, end)) {
+		nd.wlen = wlen;
+		return 0;
+	};
+	return n;
 };
 
 export fn write_at(path: str, data: []u8, off: u64) size = {
@@ -2620,10 +2777,10 @@ export fn write_at(path: str, data: []u8, off: u64) size = {
 	if (n == 0) {
 		return 0;
 	};
-	const end = off + (n: u64);
-	if (end > 0x7FFFFFFFu64) {
+	if (off > 0x7FFFFFFFu64 || (n: u64) > 0x7FFFFFFFu64 - off) {
 		return 0;
 	};
+	const end = off + (n: u64);
 	if (!wreserve(nd, end: size)) {
 		return 0;
 	};
@@ -2635,14 +2792,7 @@ export fn write_at(path: str, data: []u8, off: u64) size = {
 	for (let i = 0z; i < n; i += 1) {
 		*((nd.wbuf + (off + (i: u64)): uintptr): *u8) = data[i];
 	};
-	if (end > (nd.wlen: u64)) {
-		nd.wlen = end: size;
-	};
-	nd.mtime = now_unix();
-	if (nd.disk) {
-		_ = dstore(id);
-	};
-	return n;
+	return wdone(id, off: size, end: size, n);
 };
 
 export fn append_at(path: str, data: []u8, off: u64) size = {
@@ -2659,6 +2809,9 @@ export fn append_at(path: str, data: []u8, off: u64) size = {
 	if (!nd.writable) {
 		return 0;
 	};
+	if (off > 0x7FFFFFFFu64 || (len(data): u64) > 0x7FFFFFFFu64 - off) {
+		return 0;
+	};
 	const end = off + (len(data): u64);
 	if (!wreserve(nd, end: size)) {
 		return 0;
@@ -2666,14 +2819,7 @@ export fn append_at(path: str, data: []u8, off: u64) size = {
 	for (let i = 0z; i < len(data); i += 1) {
 		*((nd.wbuf + (off + (i: u64)): uintptr): *u8) = data[i];
 	};
-	if (end > (nd.wlen: u64)) {
-		nd.wlen = end: size;
-	nd.mtime = now_unix();
-	};
-	if (nd.disk) {
-		_ = dstore(id);
-	};
-	return len(data);
+	return wdone(id, off: size, end: size, len(data));
 };
 
 export fn append_file(path: str, data: []u8) size = {
@@ -2682,6 +2828,15 @@ export fn append_file(path: str, data: []u8) size = {
 		return write_file(path, data);
 	};
 	return append_at(path, data, (nodes[id].wlen: u64));
+};
+
+fn nodes_full() bool = freehead == NOCHILD && nnodes >= MAXNODE;
+
+fn uncreate(id: size) bool = {
+	log_zero();
+	unlink(id);
+	free_node(id);
+	return false;
 };
 
 export fn create(path: str, isdir: bool) bool = {
@@ -2711,7 +2866,7 @@ export fn create(path: str, isdir: bool) bool = {
 	if (pid == NOCHILD || !nodes[pid].isdir) {
 		return false;
 	};
-	if (nodes[pid].nchild >= MAXCHILD || nnodes >= MAXNODE) {
+	if (nodes[pid].nchild >= MAXCHILD || nodes_full()) {
 		return false;
 	};
 	if (find(pid, base) != NOCHILD) {
@@ -2724,8 +2879,9 @@ export fn create(path: str, isdir: bool) bool = {
 	if (nodes[pid].disk) {
 		nodes[child].disk = true;
 		if (isdir) {
-			nodes[child].dblock = dalloc();
-			_ = dsave_dir(child);
+			if (!dsave_dir(child)) {
+				return uncreate(child);
+			};
 		};
 		// Log the empty old entry; recovery works either way.
 		let oldent: [DENTSZ]u8 = [0...];
@@ -2735,7 +2891,7 @@ export fn create(path: str, isdir: bool) bool = {
 		const gen = nodes[pid].dgen + 1;
 		log_set(gen, nodes[pid].dblock, idx, oldent[..], newent[..], idx, idx + 1);
 		if (!dsave_dir_gen(pid, gen)) {
-			return false;
+			return uncreate(child);
 		};
 		log_done(gen + 1);
 	};
@@ -2773,7 +2929,7 @@ export fn symlink(target: str, path: str) bool = {
 	if (pid == NOCHILD || !nodes[pid].isdir) {
 		return false;
 	};
-	if (nodes[pid].nchild >= MAXCHILD || nnodes >= MAXNODE) {
+	if (nodes[pid].nchild >= MAXCHILD || nodes_full()) {
 		return false;
 	};
 	if (find(pid, base) != NOCHILD) {
@@ -2783,6 +2939,7 @@ export fn symlink(target: str, path: str) bool = {
 	nodes[child].islink = true;
 	nodes[child].writable = true;
 	if (!wreserve(&nodes[child], len(tb))) {
+		free_node(child);
 		return false;
 	};
 	copy_in(nodes[child].wbuf, tb, len(tb));
@@ -2791,8 +2948,8 @@ export fn symlink(target: str, path: str) bool = {
 	nodes[pid].mtime = now_unix();
 	if (nodes[pid].disk) {
 		nodes[child].disk = true;
-		if (!dstore(child)) {
-			return false;
+		if (!dstore(child, 0, len(tb))) {
+			return uncreate(child);
 		};
 	};
 	return true;
@@ -2867,4 +3024,65 @@ export fn remove(path: str) bool = {
 		log_done(gen + 1);
 	};
 	return true;
+};
+
+fn plain(id: size) bool = {
+	const nd = &nodes[id];
+	return nd.writable && !nd.isdir && !nd.islink && nd.alias == 0
+		&& nd.wdev == null && nd.wdsk == null;
+};
+
+export fn rename(from: str, to: str) bool = {
+	const src = lookup(*(&from: *[]u8));
+	if (src == NOCHILD || !plain(src)) {
+		return false;
+	};
+	let dst = lookup(*(&to: *[]u8));
+	if (dst == NOCHILD) {
+		if (!create(to, false)) {
+			return false;
+		};
+		dst = lookup(*(&to: *[]u8));
+	};
+	const s = &nodes[src];
+	const d = &nodes[dst];
+	if (dst == src || !plain(dst) || s.disk != d.disk) {
+		return false;
+	};
+	if (s.disk) {
+		let sent: [DENTSZ]u8 = [0...];
+		let dent: [DENTSZ]u8 = [0...];
+		entry_from_node(sent[..], 0, src);
+		entry_from_node(dent[..], 0, dst);
+		const blk = s.dblock;
+		const n = s.dlen;
+		const oldblk = d.dblock;
+		const oldlen = d.dlen;
+		s.dblock = 0;
+		s.dlen = 0;
+		if (!dentry(src, sent[..])) {
+			s.dblock = blk;
+			s.dlen = n;
+			return false;
+		};
+		d.dblock = blk;
+		d.dlen = n;
+		if (!dentry(dst, dent[..])) {
+			d.dblock = oldblk;
+			d.dlen = oldlen;
+			s.dblock = blk;
+			s.dlen = n;
+			return false;
+		};
+	};
+	mem::release_run(d.wbuf, d.wcap / 4096);
+	d.wbuf = s.wbuf;
+	d.wcap = s.wcap;
+	d.wlen = s.wlen;
+	d.mtime = s.mtime;
+	d.mode = s.mode;
+	s.wbuf = 0;
+	s.wcap = 0;
+	s.wlen = 0;
+	return remove(from);
 };
